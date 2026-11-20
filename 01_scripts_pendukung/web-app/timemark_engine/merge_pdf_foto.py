@@ -51,6 +51,10 @@ except ImportError:
     extract_missing_no_sc = None
     get_roster_sets = None
 from date_changer_engine import _get_date_cell_bounds, _get_date_font
+from selection_filter import load_excluded, is_selected
+
+# ponytail: global set dibaca thread worker (read-only setelah main() set). Ganti ke parameter bila process_pdf dipanggil lintas proses.
+_EXCLUDED: set = set()
 
 import pytesseract
 TESSERACT_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
@@ -958,6 +962,12 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
     MULTI_ROW_CATEGORIES = {"SINYAL", "WESEL", "AXC"}
     is_multi_row = (category in MULTI_ROW_CATEGORIES) or any(item[2] in MULTI_ROW_CATEGORIES for item in asset_entries)
 
+    if _EXCLUDED:
+        before = len(asset_entries)
+        asset_entries = [it for it in asset_entries if is_selected(_EXCLUDED, it[1], it[2], it[0])]
+        if not asset_entries:
+            return f"skipped: no selected asset ({before} aset dikecualikan)"
+
     for item in asset_entries:
         identifier, btp, photo_category, loc_id = item[0], item[1], item[2], item[3] if len(item) > 3 else None
 
@@ -1519,6 +1529,7 @@ def parse_args():
     p.add_argument("--split-multi-asset", action="store_true", help="Bagi foto dan jam sesuai jumlah baris aset")
     p.add_argument("--file", default=None, help="Nama atau path berkas PDF spesifik untuk diproses saja")
     p.add_argument("--period-filter", default="", help="Filter periode (misal '01. JANUARI' atau '2025/01. JANUARI')")
+    p.add_argument("--exclude-file", default=None, help="photo_selection.json: aset yang dikecualikan")
     return p.parse_args()
 
 
@@ -1545,6 +1556,10 @@ def main(override_args=None):
     sap_mapping = load_sap_mapping(sap_path)
 
     args = parse_args() if override_args is None else override_args
+    global _EXCLUDED
+    _EXCLUDED = load_excluded(getattr(args, "exclude_file", None))
+    if _EXCLUDED:
+        print(f"[Seleksi] {len(_EXCLUDED)} aset dikecualikan dari merge", flush=True)
     input_dir = Path(args.input).resolve()
     photos_dir = Path(args.photos).resolve()
     output_dir = Path(args.output).resolve()
@@ -1801,11 +1816,11 @@ def main(override_args=None):
             "files": [p.name for p in pdf_files],
             "outputs": merged_outputs,
             "outputPath": out_p,
-            "status": "ok" if success > 0 else "failed"
+            "status": "ok" if (success > 0 or skipped > 0) else "failed"
         }
         print(f"__SUMMARY__:{json.dumps(summary)}", flush=True)
         log(f"\n[SPECIFIC-FILES DONE] Selesai memproses {len(pdf_files)} berkas: {success} sukses, {failed} gagal.")
-        return 0 if success > 0 else 1
+        return 0 if (success > 0 or skipped > 0) else 1
 
     # Export Excel logs
     logs_dir = Path("logs")

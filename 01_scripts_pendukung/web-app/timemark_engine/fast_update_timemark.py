@@ -39,7 +39,10 @@ from edit_timemark_ide1 import (
     get_font,
     BOX_HEIGHT_RATIO,
     BOX_WIDTH_RATIO,
+    date_font_size,
+    clean_base_is_valid,
 )
+from selection_filter import load_excluded, is_selected
 
 
 def _strip_date_suffix(ident: str) -> str:
@@ -153,7 +156,8 @@ def fast_update(
     force: bool = False,
     asset_filter: str | None = None,
     include_time: bool = True,
-    detector: str = "auto"
+    detector: str = "auto",
+    excluded: set | None = None,
 ) -> int:
     start_time = time.time()
     print("=" * 60, flush=True)
@@ -233,6 +237,8 @@ def fast_update(
         ident = normalize_schedule_identifier(raw_ident)
         if asset_filter and asset_filter.lower() not in ident.lower():
             continue
+        if excluded and not is_selected(excluded, sched.get("btp", "BTP JAK"), sched.get("category", "UNKNOWN"), ident):
+            continue
         total_to_process += len(sched.get("photos", {}))
 
     cur_idx = 0
@@ -245,6 +251,8 @@ def fast_update(
         photos = sched.get("photos", {})
 
         if asset_filter and asset_filter.lower() not in ident.lower():
+            continue
+        if excluded and not is_selected(excluded, btp, cat, ident):
             continue
 
         for pname, iso_ts in photos.items():
@@ -305,6 +313,16 @@ def fast_update(
                 if is_lama_mode:
                     # Mode LaMa AI (Virtual Layer): foto tetap bersih tanpa box HSV, hanya perbarui tanggal di meta.json
                     clean_dest = dest_file.parent / f"{dest_file.stem}.clean.jpg"
+                    # Tolak clean base warisan yang cacat (dimensi beda / lebih tua dari sumber).
+                    if found_clean and found_clean.is_file():
+                        try:
+                            if src_photo and src_photo.is_file():
+                                with Image.open(src_photo) as _si:
+                                    sw, sh = _si.size
+                                if not clean_base_is_valid(found_clean, src_photo, sw, sh):
+                                    found_clean = None
+                        except Exception:
+                            found_clean = None
                     if found_clean and found_clean.is_file():
                         if found_clean.resolve() != clean_dest.resolve():
                             shutil.copy2(found_clean, clean_dest)
@@ -338,7 +356,7 @@ def fast_update(
                     box_h = max(18, int(h * BOX_HEIGHT_RATIO))
                     y2 = min(h, y1 + box_h)
 
-                    font_size = max(9, min(160, int(w * 0.038)))
+                    font_size = date_font_size(w)
                     font = get_font(font_size)
                     dummy = ImageDraw.Draw(Image.new("L", (1, 1)))
                     fit_stroke = 1 if font_size >= 28 else 0
@@ -445,7 +463,9 @@ def main():
     parser.add_argument("--filter", type=str, default=None, help="Filter specific asset name")
     parser.add_argument("--no-time", dest="include_time", action="store_false", default=True, help="Jangan sertakan jam (HH:MM)")
     parser.add_argument("--detector", type=str, default="auto", help="Detector mode (paddle_ocr, timpa_tanggal, google_vision, auto)")
+    parser.add_argument("--exclude-file", type=Path, default=None, help="photo_selection.json: aset yang dikecualikan")
     args = parser.parse_args()
+    excluded = load_excluded(args.exclude_file)
 
     from export_pdf_foto import discover_period_workspaces, split_export_base_and_subdir
     inp = args.input.resolve()
@@ -470,12 +490,13 @@ def main():
                 args.filter,
                 include_time=args.include_time,
                 detector=args.detector,
+                excluded=excluded,
             )
             if res != 0:
                 rc = res
         return rc
 
-    return fast_update(args.schedule, args.input, args.temp, args.output, args.force, args.filter, include_time=args.include_time, detector=args.detector)
+    return fast_update(args.schedule, args.input, args.temp, args.output, args.force, args.filter, include_time=args.include_time, detector=args.detector, excluded=excluded)
 
 
 if __name__ == "__main__":

@@ -68,6 +68,20 @@ ocr_engine = get_ocr()
 t1 = time.perf_counter()
 print(f"[Resident Service] PaddleOCR engine siap di RAM ({t1 - t0:.2f} detik)", flush=True)
 
+# Warm inference LaMa: memindahkan autotune kernel CUDA ke saat app dibuka, bukan ke foto pertama Step 4.
+# Ditaruh paling akhir agar PaddleOCR tidak tertunda oleh warm-up ini.
+try:
+    import numpy as _np
+    from timemark_engine.edit_timemark_ide1 import lama_inpaint, _standard_date_box
+    _warm_img = _np.zeros((300, 300, 3), dtype=_np.uint8)
+    t0 = time.perf_counter()
+    with _INFERENCE_LOCK:
+        lama_inpaint(_warm_img, _standard_date_box(300, 300))
+    t1 = time.perf_counter()
+    print(f"[Resident Service] LaMa warm inference selesai ({t1 - t0:.2f} detik)", flush=True)
+except Exception as _e:
+    print(f"[Resident Service] LaMa warm inference dilewati: {_e}", flush=True)
+
 
 class ResidentRequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
@@ -124,6 +138,8 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
             x_override = payload.get("x_override")
             detector = payload.get("detector", "paddle_ocr")
             ignore_manual = payload.get("ignore_manual", False)
+            consensus_gy1 = payload.get("consensus_gy1")
+            is_collage = payload.get("is_collage", False)
 
             if not img_path or not os.path.exists(img_path):
                 self._json({"ok": False, "error": f"input file tidak ditemukan: {img_path}"}, 400)
@@ -142,7 +158,9 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
                         y_override=y_override,
                         x_override=x_override,
                         detector=detector,
-                        ignore_manual=ignore_manual
+                        ignore_manual=ignore_manual,
+                        consensus_gy1=consensus_gy1,
+                        is_collage=is_collage
                     )
                 dt = time.perf_counter() - t0
                 self._json({

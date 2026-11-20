@@ -27,18 +27,23 @@ export default function ManualCropModal({
   const targetKey = photo.rel || (asset ? `${asset.relDir}/${photo.name}` : '');
   const rawUrl = photo.rawUrl || photo.url || '';
 
-  // Inisialisasi crop box: jika pernah dicrop sebelumnya dan ada di meta, gunakan itu
-  const initialBox = photo?.meta?.cropBox && Array.isArray(photo.meta.cropBox) && photo.meta.cropBox.length === 4
-    ? {
-        l: Math.max(0, Math.min(100, Number(photo.meta.cropBox[0]))),
-        t: Math.max(0, Math.min(100, Number(photo.meta.cropBox[1]))),
-        r: Math.max(0, Math.min(100, Number(photo.meta.cropBox[2]))),
-        b: Math.max(0, Math.min(100, Number(photo.meta.cropBox[3])))
+  // Inisialisasi crop box: pakai cropBoxPct (persen, dari backend) bila pernah dicrop sebelumnya.
+  // CATATAN: photo.meta.cropBox berisi PIKsel (ditulis backend dari detektor), bukan persen — jangan dipakai di sini.
+  const initialBox = (() => {
+    const pct = photo?.cropBoxPct || photo?.meta?.cropBoxPct;
+    if (Array.isArray(pct) && pct.length === 4) {
+      const nums = pct.map(v => Number(v));
+      if (nums.every(v => Number.isFinite(v)) && 0 <= nums[0] && nums[0] < nums[2] && nums[2] <= 100
+          && 0 <= nums[1] && nums[1] < nums[3] && nums[3] <= 100) {
+        return { l: nums[0], t: nums[1], r: nums[2], b: nums[3] };
       }
-    : { l: 0, t: 0, r: 50, b: 50 }; // Default Kiri-Atas 2x2
+    }
+    return { l: 0, t: 0, r: 50, b: 50 }; // Default Kiri-Atas 2x2
+  })();
 
   const [cropBoxNorm, setCropBoxNorm] = useState(initialBox);
-  const [applyToFolder, setApplyToFolder] = useState(false);
+  // Crop per-folder belum didukung backend; selalu kirim false.
+  const applyToFolder = false;
   const [lockSquare, setLockSquare] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [naturalSize, setNaturalSize] = useState({ w: 0, h: 0 });
@@ -672,7 +677,7 @@ export default function ManualCropModal({
                   type="button"
                   onClick={() => handlePreset('top-half')}
                   style={presetBtnStyle}
-                  title="Panel Atas (3-in-1 layout)"
+                  title="Panel Atas — hanya untuk layout 3-in-1. Untuk masonry/grid, geser kotak secara manual."
                 >
                   🔝 Panel Atas
                 </button>
@@ -773,32 +778,8 @@ export default function ManualCropModal({
               </div>
             </div>
 
-            {/* Checkbox Apply to Folder */}
-            <div
-              style={{
-                backgroundColor: 'rgba(56, 189, 248, 0.08)',
-                border: '1px solid rgba(56, 189, 248, 0.25)',
-                borderRadius: '6px',
-                padding: '0.6rem 0.75rem',
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '0.5rem'
-              }}
-            >
-              <input
-                type="checkbox"
-                id="chkApplyToFolder"
-                checked={applyToFolder}
-                onChange={(e) => setApplyToFolder(e.target.checked)}
-                style={{ accentColor: '#38bdf8', marginTop: '2px', cursor: 'pointer' }}
-              />
-              <label
-                htmlFor="chkApplyToFolder"
-                style={{ fontSize: '0.75rem', color: '#cbd5e1', cursor: 'pointer', lineHeight: 1.4 }}
-              >
-                <strong>Terapkan ke seluruh foto dalam aset ini</strong> (0.jpg, 50.jpg, 100.jpg menggunakan kotak crop yang sama).
-              </label>
-            </div>
+            {/* Checkbox Apply to Folder disembunyikan: backend belum mendukung crop per-folder.
+                Jangan tampilkan opsi yang tidak berefek agar user tidak tertipu. */}
 
           </div>
         </div>

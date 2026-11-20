@@ -1,58 +1,106 @@
-# PROGRESS — urutan & status task
+# PROGRESS.md — Bagian H: Seleksi Aset via Centang di Galeri
 
-Rencana padat perbaikan ada di `PLAN.md` (Task 11–19). Saat eksekusi, baca `PROGRESS.md` ini dan **HANYA** bagian task aktif di `PLAN.md` — dilarang memuat seluruh `PLAN.md` (~144 baris). Riwayat Fase 1–2 lama: `PLAN_ARSIP.md` (1027 baris, jangan dibuka kecuali perlu konteks Task 11).
+> Rencana lengkap: `PLAN.md`. Aturan kerja: `AGENTS.md` (maks 2–3 task per giliran).
+> Status: **BELUM DIEKSEKUSI** — menunggu konfirmasi User.
 
-## FOLDER KERJA (absolut — pakai ini, jangan cari ulang)
+**Aturan kunci dari User (19/11/2026):**
+- Ide 2 dipilih: **centang per aset** di galeri, **default centang semua**.
+- Aset ter-uncheck → dilewati di **Step 4 (edit timemark)** dan **Step 5 (merge PDF)**.
+- **TIDAK ADA auto-skip.** Aset yang sudah selesai tetap **diproses ulang** saat pipeline
+  dijalankan kembali. Centang adalah satu-satunya penentu.
+- Step 1–3 (ekstraksi, normalisasi 300×300, tanggal, jadwal) tetap memproses **semua** berkas.
 
-- **Repo (workdir)**: `D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\Sintelis_Update_Server`
-- **Web app root** (cd ke sini sebelum jalankan CLI): `…\Sintelis_Update_Server\01_scripts_pendukung\web-app`
-- **Interpreter Python** (wajib, 3.11): `C:\Users\dikarm\AppData\Local\Programs\Python\Python311\python.exe`
-- **Data uji A (300px)**: `…\Server\IMO\2025\DONE NEW\FOTO\APRIL` (aset `BTP JAK/AXC/ZP 24A CLT`)
-- **Data uji B (3048px)**: `…\Server\IMO\2026\FOTO\TES` (aset `BTP BD/SERAT OPTIK/OTB 1 ER TELKOM MASENG`)
-- **Docs**: `AGENTS.md` (pintu masuk repo, wajib patuh §1–3), `.hermes/plans/` (arsip plan sesi lama).
-
-## ATURAN EKSEKUSI (hemat context — lihat AGENTS.md §1–3)
-
-- Kerjakan **1 task per giliran**, urut dari bawah. Jangan semua sekaligus.
-- Tiap giliran: baca HANYA task aktif di `PLAN.md` → edit 1 file → verifikasi (`python -m py_compile` / `npm run build`) → tampilkan `git diff --stat` → update status di sini → berhenti.
-- Jangan baca file besar utuh (`grep`/`read_file` rentang sempit). Jangan bikin `probe_v*.py`.
-- Dilarang auto-build (`build_and_deploy.bat`, `build_release.py`, `pyinstaller`) — AGENTS.md §3.
-
-## CARA JALANKAN (terverifikasi)
-
-- Wrapper WAJIB: `PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python PYTHONPATH= "<PY311>" timemark_engine/edit_timemark_ide1.py ...`
-- Detektor valid: `paddle_ocr` (= UI "LaMa AI"), `timpa_tanggal`, `google_vision`; `lama_ai` alias.
-- `--input <FILE> --single-out <FILE>` → aman. `--input <FOLDER>` → crash `pdfplumber` (Task 18).
-- Daemon OCR resident port **58253** (aktif saat app jalan; cache `_ocr` → restart app bila patch `paddle_worker.py`).
-- `fast_update_timemark.py:270–275` skip foto "sesuai" → pakai `--force` untuk render ulang.
+**Sudah selesai di luar Bagian H (jangan diulang):**
+- Bagian A, B, C, D (D4 pending), E (E4 pending), F.
+- Bagian G: G1–G4 selesai (auto-crop mati, normalisasi semua kategori, idempoten).
+  **G5–G9 masih pending** (label UI "Kolase Terpotong", uji `04_photos_edited`, dokumentasi).
 
 ---
 
-## FASE 1 — mode `timpa_tanggal` (Task 1–10) — SELESAI
+## Tahap 1 — Sumber kebenaran seleksi
 
-- [x] Task 1–10 selesai (PLAN.md Fase 1). Semua `py_compile`/`npm run build` lulus.
+- [x] **H1** `timemark_engine/selection_filter.py` (baru) + `logs/photo_selection.json`
+      menyimpan **daftar excluded** (bukan daftar terpilih), default kosong = semua diproses.
+  - [x] verifikasi: `py_compile` exit 0
+  - [x] verifikasi: berkas tidak ada → `is_selected()` selalu `True` (self-test `python selection_filter.py`)
 
-## FASE 2 — kolase Step 1.5 (Task 11–13)
+## Tahap 2 — Gerbangi Step 4
 
-Detail ada di `PLAN.md` (Task 11 & 12).
+- [x] **H2** `edit_timemark_ide1.py:2282` — `continue` untuk aset ter-exclude;
+      argumen baru `--exclude-file` (`:2165-2179`)
+  - [x] verifikasi: `py_compile` exit 0
+  - [x] verifikasi: 1 aset di-uncheck → tidak muncul di `04_photos_edited` (`%TEMP%\h2_check.py`)
+  - [ ] regresi: `--tim-filter` lama tetap bekerja (baris tidak diubah; belum diuji runtime)
+- [x] **H3** `fast_update_timemark.py:150,236` — mode Fast Update ikut menghormati exclude
+  - [x] verifikasi: `py_compile` exit 0
 
-- [~] **Task 11** — seam `auto_crop_collages.detect_white_seam_collage` (`:69–135`): **DITUNDA / R&D**. Prototipe rekursif over-split; belum production-ready. Jangan lanjut tanpa instruksi. Jangan buat `probe_v*.py`. `auto_crop_collages.py` tetap dipakai (`pipeline_runner.py:301`, `run_desktop_webview.py:4921`) — jangan dihapus.
-- [ ] **Task 12** — fallback `TL` statis → panel pertama hasil rekursif (`run_desktop_webview.py:4933–4942`). Belum.
-- [x] **Task 13** — hapus `crop_single_temp.py`, `scan_collages_helper.py`, `crop_collage_photos.py` + hiddenimports `build_exe.spec`. Selesai.
+## Tahap 3 — Gerbangi Step 5
 
-## FASE 3 — bug badge "Gagal Ocr" (temuan 2026-11-16) — Task 14 selesai
+- [x] **H4** `merge_pdf_foto.py` — saring `asset_entries` sebelum cari foto; `--exclude-file`;
+      semua aset ter-exclude → `skipped: no selected asset`, **bukan** `failed`
+  - [x] verifikasi: `py_compile` exit 0
+  - [x] verifikasi: PDF semua aset ter-exclude → `skipped` (`%TEMP%\h4_check.py`)
+  - [x] regresi: mode `--file` kini exit 0 bila ada `skipped` (sama dengan mode batch `:1891`)
 
-Detail ada di `PLAN.md` (Task 14–19).
+## Tahap 4 — Rantai parameter
 
-- [ ] **Task 14** — ambang piksel proporsional di `paddle_worker.py` (`:67`, `:78`). **ROOT CAUSE Kasus A** (foto 3048px). Prioritas tertinggi.
-- [ ] **Task 15** — sibling-consensus untuk cabang OCR (`edit_timemark_ide1.py:1667–1680`).
-- [ ] **Task 16** — pisah "tak ada tanggal" (benign) vs "engine gagal" (`:1757–1797` + UI badge).
-- [ ] **Task 17** — hapus key `ocrFailed` + file `.unedited` basi saat run sukses.
-- [ ] **Task 18** — guard `import pdfplumber` (`export_pdf_foto.py:16`).
-- [x] **Task 19** — verifikasi E2E (restart daemon 58253 + `--force`). **SELESAI.**
+- [x] **H5** `pipeline_runner.py` — `sel_args` otomatis dari `<export_root>/logs/photo_selection.json`
+      (bila ada) ke step4/fast/step5. Tanpa parameter berantai baru.
+  - [x] verifikasi: `py_compile` exit 0
+- [x] **H6** `run_desktop_webview.py` — endpoint `GET/POST /api/timemark/selection`
+      (start tidak perlu `excludeFile`: runner baca berkas sendiri)
+  - [x] verifikasi: `py_compile` exit 0
+  - [ ] verifikasi: kirim seleksi dari app → `logs/photo_selection.json` terisi (uji User)
 
-**Blocker cleared:** batas proporsional (`h*0.004..h*0.06`, `h*0.02`, `w*0.006`), prioritas `.txt` dulu lalu `meta.json` (Task 15), label benign `⏭️ Dilewati (tanpa tanggal)` (Task 16), `ocrFailed` dibersihkan saat sukses (Task 17), LaMa AI alias `paddle_ocr` disengaja.
+## Tahap 5 — UI galeri
 
-**Fase 3 selesai.** Kasus A & B: `ok: true`, badge merah hilang, meta.json bersih, no `.unedited` sisa.
+- [x] **H7** `GalleryPanel.jsx` — checkbox per aset (default checked), baris redup bila
+      tidak dipilih, tombol "Pilih semua / Kosongkan" (aset terfilter), counter "N dipilih"
+  - [x] verifikasi: build Vite lulus
+  - [ ] verifikasi: uncheck 1 aset di app → baris redup, counter berkurang (uji User)
+- [x] **H8** DIBATALKAN — tidak perlu ubah `TimemarkModule.jsx`; seleksi dibaca runner dari berkas.
 
-**Status sesi ini:** diagnosis + plan saja. **Tak ada kode diubah.** Nol `probe_v*.py`.
+## Tahap 6 — Verifikasi
+
+- [x] **H9** uji pada **salinan** di `%TEMP%` (folder asli tidak disentuh)
+  - [x] 1 aset di-uncheck → tidak muncul di `04_photos_edited` (`h2_check.py`)
+  - [x] semua aset PDF di-uncheck → merge `skipped`, bukan gagal (`h4_check.py`)
+  - [x] tanpa berkas seleksi → `sel_args` kosong = perilaku lama
+  - [ ] pipeline penuh dari app (uji User)
+- [x] **H10** dokumentasi: `Dashboard.md`, `Changelog_dan_Bugfix.md`
+
+---
+
+## Perintah verifikasi cepat
+
+```powershell
+# compile semua file yang akan disentuh
+& "C:\Python314\python.exe" -m py_compile `
+  "01_scripts_pendukung\web-app\timemark_engine\selection_filter.py" `
+  "01_scripts_pendukung\web-app\timemark_engine\edit_timemark_ide1.py" `
+  "01_scripts_pendukung\web-app\timemark_engine\fast_update_timemark.py" `
+  "01_scripts_pendukung\web-app\timemark_engine\merge_pdf_foto.py" `
+  "01_scripts_pendukung\web-app\timemark_engine\pipeline_runner.py" `
+  "01_scripts_pendukung\web-app\run_desktop_webview.py"
+
+# jangan berubah
+Select-String -Path "01_scripts_pendukung\web-app\timemark_engine\edit_timemark_ide1.py" `
+  -Pattern "DATE_FONT_WIDTH_RATIO ="
+Select-String -Path "01_scripts_pendukung\web-app\timemark_engine\auto_crop_collages.py" `
+  -Pattern "cropped_img|total_collages_cropped \+="
+
+# frontend
+cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"
+
+# akhir
+git status --short; git diff --stat
+```
+
+## Catatan penting
+
+- **Jangan** menambahkan auto-skip "sudah selesai" — User secara eksplisit menolaknya.
+- **Jangan** menyimpan daftar "terpilih". Simpan **excluded** agar default = semua diproses
+  dan aset baru otomatis ikut.
+- Unit seleksi = **folder aset** (0/50/100), bukan per berkas foto.
+- **Jangan** mengubah `DATE_FONT_WIDTH_RATIO` (tetap `0.038`); auto-crop tetap mati.
+- Uji hanya di salinan folder; jangan menimpa `IMO` atau `tes\2026-11-15\edit`.

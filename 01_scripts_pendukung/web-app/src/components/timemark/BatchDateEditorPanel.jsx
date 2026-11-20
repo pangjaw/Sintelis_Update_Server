@@ -706,7 +706,7 @@ function InlineTimemarkBox({
       }}
     >
       <span style={{
-        fontSize: '7.5px',
+        fontSize: '3.8cqw',
         fontWeight: 800,
         color: '#ffffff',
         textShadow: '0 1px 2px #000',
@@ -1882,7 +1882,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                                     justifyContent: 'center',
                                     maxWidth: '100%',
                                     maxHeight: '100%',
-                                    lineHeight: 0
+                                    lineHeight: 0,
+                                    containerType: 'inline-size'
                                   }}>
                                     <img
                                       src={`${p.outputUrl}${p.outputUrl.includes("?") ? "&" : "?"}_v=${p.outputMeta?.updatedAt ? new Date(p.outputMeta.updatedAt).getTime() : Date.now()}`}

@@ -32,6 +32,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter
 import base64
 import requests
+try:
+    from selection_filter import load_excluded, is_selected
+except ImportError:
+    from timemark_engine.selection_filter import load_excluded, is_selected
 
 import pytesseract
 
@@ -45,6 +49,65 @@ X_OFFSET_FROM_GUIDE = 6      # px right of guide right edge
 Y_CENTER_OFFSET = 0          # textbox center = guide top (gy1)
 BOX_HEIGHT_RATIO = 0.053     # 5.3% of image height
 BOX_WIDTH_RATIO = 0.48       # 48% of image width
+DATE_FONT_WIDTH_RATIO = 0.038  # 3.8% lebar gambar — aturan font awal (Feature Specs)
+                               # Nilai baku sejak sebelum refactor: `int(w * 0.038)`.
+                               # JANGAN dikalibrasi ulang ke watermark kamera; patokan = spec.
+                               # Jangan diubah tanpa memperbarui Feature_Specs_and_Rules.md.
+
+
+def date_font_size(w: int) -> int:
+    return max(9, min(160, int(w * DATE_FONT_WIDTH_RATIO)))
+
+
+def _standard_date_box(w: int, h: int) -> tuple[int, int, int, int]:
+    """Fallback area baris tanggal pada posisi Timemark standar (240/300 dari atas)."""
+    y1 = int((240 / 300.0) * h)
+    x1 = int(w * 0.047)
+    return (x1, y1, x1 + int(w * BOX_WIDTH_RATIO), min(h, y1 + int(h * BOX_HEIGHT_RATIO)))
+
+
+def _box_exceeds_guard(b: tuple[int, int, int, int], w: int, h: int) -> bool:
+    """True bila area hapus terlalu tinggi/luas (indikasi mask menelan alamat & koordinat)."""
+    box_h = b[3] - b[1]
+    box_area = box_h * (b[2] - b[0])
+    return box_h > max(5 * BOX_HEIGHT_RATIO * h, h * 0.18) or box_area > 0.06 * w * h
+
+
+def clean_base_is_valid(clean_path: Path, src_path: Path | None, w: int, h: int) -> bool:
+    """Tolak `.clean.jpg` warisan yang cacat: dimensi beda, atau lebih tua dari foto sumber.
+
+    Mengembalikan False berarti clean base harus di-regen. Cache sering menyimpan hasil
+    kode lama (mask 40% w) sehingga teks lama tetap terlihat selamanya kalau dipakai ulang.
+    `.txt` sengaja tidak dipakai sebagai patokan: file itu ditulis ulang setiap run manual
+    sehingga clean base yang sah akan terus dianggap basi.
+    """
+    try:
+        img = Image.open(clean_path)
+        size = img.size
+        clean_m = clean_path.stat().st_mtime
+    except Exception:
+        return False
+    if size != (w, h):
+        print(f"  │   ├── ⚠️ [Clean Base] dimensi {size[0]}x{size[1]} != {w}x{h}, regen", flush=True)
+        return False
+    if src_path is not None:
+        try:
+            if src_path.is_file() and src_path.stat().st_mtime > clean_m:
+                print(f"  │   ├── ⚠️ [Clean Base] lebih tua dari foto sumber, regen", flush=True)
+                return False
+        except OSError:
+            pass
+    return True
+
+
+assert date_font_size(100) == 9      # batas bawah (min 9, foto kecil)
+assert date_font_size(100000) == 160  # batas atas (max 160, foto sangat besar)
+# Foto uji 3048px: 3.8% -> font 115px. Assert mengunci RENTANG hasil ukur, bukan angka
+# mentah, supaya penyesuaian kecil pada DATE_FONT_WIDTH_RATIO tidak mematikan engine
+# saat import. Patokan ukuran = Feature_Specs_and_Rules.md (3.8% lebar foto).
+assert 110 <= date_font_size(3048) <= 120
+assert _box_exceeds_guard((11, 198, 208, 291), 300, 300) is True   # full_box CATUDAYA
+assert _box_exceeds_guard((11, 198, 78, 209), 300, 300) is False   # baris tanggal saja
 
 # Default paths
 DEFAULT_INPUT = Path("03_photos_export")
@@ -907,7 +970,7 @@ def get_lama_session():
 
 
 def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
-    """Inpaint box region using local AI LaMa neural network for photorealistic texture synthesis."""
+    """Inpaint box region using local AI LaMa neural network with Local Patch ROI for crystal clean text removal."""
     sess = get_lama_session()
     if not sess:
         return None
@@ -917,32 +980,52 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndar
         x1, y1, x2, y2 = box
         if y2 <= y1 or x2 <= x1:
             return None
-        # Padding adaptif (3-4px) untuk memastikan seluruh tepi glif teks lama ter-mask secara utuh
-        pad_y = max(3, int(h * 0.012))
-        pad_x = max(3, int(w * 0.012))
-        my1 = max(0, y1 - pad_y)
-        my2 = min(h, y2 + pad_y)
-        mx1 = max(0, x1 - pad_x)
-        mx2 = min(w, x2 + pad_x)
 
-        mask = np.zeros((h, w), dtype=np.uint8)
-        mask[my1:my2, mx1:mx2] = 255
+        # ── LOCAL PATCH ROI (512x512) INPAINTING ──
+        # Mencegah kompresi global 3048x3048 -> 512x512 yang mengecilkan glif teks dan meninggalkan ghosting residu.
+        # Ambil ROI lokal di sekitar box watermark dengan margin kontekstual 48px
+        roi_margin_x = max(24, int(w * 0.05))
+        roi_margin_y = max(24, int(h * 0.05))
+        rx1 = max(0, x1 - roi_margin_x)
+        ry1 = max(0, y1 - roi_margin_y)
+        rx2 = min(w, x2 + roi_margin_x)
+        ry2 = min(h, y2 + roi_margin_y)
 
-        img_resized = cv2.resize(img_arr, (512, 512), interpolation=cv2.INTER_AREA)
-        mask_resized = cv2.resize(mask, (512, 512), interpolation=cv2.INTER_NEAREST)
+        rw = rx2 - rx1
+        rh = ry2 - ry1
+        if rw <= 10 or rh <= 10:
+            return None
 
-        img_t = (img_resized.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
+        # Masking di koordinat lokal ROI dengan padding 8px agar tepi glif tertutup rapat
+        crop_img = img_arr[ry1:ry2, rx1:rx2]
+        crop_mask = np.zeros((rh, rw), dtype=np.uint8)
+
+        bx1_local = max(0, (x1 - rx1) - max(4, int(rw * 0.015)))
+        by1_local = max(0, (y1 - ry1) - max(4, int(rh * 0.015)))
+        bx2_local = min(rw, (x2 - rx1) + max(4, int(rw * 0.015)))
+        by2_local = min(rh, (y2 - ry1) + max(4, int(rh * 0.015)))
+        crop_mask[by1_local:by2_local, bx1_local:bx2_local] = 255
+
+        # Resize patch lokal ke input tensor LaMa (512, 512)
+        crop_resized = cv2.resize(crop_img, (512, 512), interpolation=cv2.INTER_AREA)
+        mask_resized = cv2.resize(crop_mask, (512, 512), interpolation=cv2.INTER_NEAREST)
+
+        img_t = (crop_resized.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
         mask_t = (mask_resized > 127).astype(np.float32)[None, None, ...]
 
         outputs = sess.run(None, {'image': img_t, 'mask': mask_t})
         out = outputs[0][0].transpose(1, 2, 0)
         out = np.clip(out, 0, 255).astype(np.uint8)
-        out_orig_size = cv2.resize(out, (w, h), interpolation=cv2.INTER_CUBIC)
+        out_roi = cv2.resize(out, (rw, rh), interpolation=cv2.INTER_CUBIC)
 
-        blended = img_arr.copy()
-        mask_bool = mask > 0
-        blended[mask_bool] = out_orig_size[mask_bool]
-        return blended
+        # Tempel kembali patch bersih ke foto asli pada koordinat ROI
+        blended_roi = crop_img.copy()
+        mask_bool = crop_mask > 0
+        blended_roi[mask_bool] = out_roi[mask_bool]
+
+        result = img_arr.copy()
+        result[ry1:ry2, rx1:rx2] = blended_roi
+        return result
     except Exception as e:
         print(f"[LaMa Inpaint Error] {e}", flush=True)
         return None
@@ -986,7 +1069,7 @@ def draw_textbox(img: Image.Image, box: tuple[int,int,int,int], text: str, no_bg
     x1, y1, x2, y2 = box
     w, h = img.size
     box_h = y2 - y1
-    font_size = max(9, min(160, int(w * 0.038)))
+    font_size = date_font_size(w)
     font = get_font(font_size)
 
     dummy = ImageDraw.Draw(Image.new("L", (1,1)))
@@ -1000,7 +1083,7 @@ def draw_textbox(img: Image.Image, box: tuple[int,int,int,int], text: str, no_bg
 
     sx1 = max(0, x1)
     sy1 = max(0, y1)
-    target_w = max(fit_w, x2 - x1) if (x2 > x1 and (x2 - x1) <= int(w * 0.40)) else fit_w
+    target_w = max(fit_w, x2 - x1) if (x2 > x1 and not _box_exceeds_guard((x1, y1, x2, y2), w, h)) else fit_w
     sx2 = min(w, sx1 + target_w)
     sy2 = min(h, y2)
     shape_box = (sx1, sy1, sx2, sy2)
@@ -1543,7 +1626,7 @@ def register_in_process_ocr(fn):
     global _IN_PROCESS_OCR_FN
     _IN_PROCESS_OCR_FN = fn
 
-def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tuple[int, int, int, int] | None, str]:
+def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tuple[int, int, int, int] | None, str, tuple[int, int, int, int] | None]:
     global _PADDLE_CACHE, _IN_PROCESS_OCR_FN
     k = str(image_path)
     if k in _PADDLE_CACHE:
@@ -1555,14 +1638,15 @@ def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tu
             res = _IN_PROCESS_OCR_FN(str(image_path))
             if res.get("ok") and res.get("box"):
                 box = tuple(res["box"])
-                _PADDLE_CACHE[k] = (box, "stage_paddle_ocr")
-                return box, "stage_paddle_ocr"
+                full_box = tuple(res["full_box"]) if res.get("full_box") else box
+                _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
+                return box, "stage_paddle_ocr", full_box
             else:
-                _PADDLE_CACHE[k] = (None, "stage_fallback")
-                return None, "stage_fallback"
+                _PADDLE_CACHE[k] = (None, "stage_fallback", None)
+                return None, "stage_fallback", None
         except Exception:
-            _PADDLE_CACHE[k] = (None, "stage_fallback")
-            return None, "stage_fallback"
+            _PADDLE_CACHE[k] = (None, "stage_fallback", None)
+            return None, "stage_fallback", None
 
     # Jalur Cepat 2 (HTTP Daemon ~0.14s): Cek apakah resident daemon sedang aktif di background
     try:
@@ -1577,28 +1661,70 @@ def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tu
                 data = json.loads(resp.read().decode("utf-8"))
                 if data.get("ok") and data.get("box"):
                     box = tuple(data["box"])
-                    _PADDLE_CACHE[k] = (box, "stage_paddle_ocr")
-                    return box, "stage_paddle_ocr"
+                    full_box = tuple(data["full_box"]) if data.get("full_box") else box
+                    _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
+                    return box, "stage_paddle_ocr", full_box
     except Exception:
         pass
 
     # Fallback jika daemon belum menyala: Jalankan subproses mandiri
     if not os.path.exists(PADDLE_PY) or not os.path.exists(PADDLE_WORKER):
-        return None, "stage_paddle_not_found"
+        return None, "stage_paddle_not_found", None
     try:
-        proc = subprocess.run([PADDLE_PY, PADDLE_WORKER, str(image_path)], capture_output=True, text=True, timeout=40)
+        env = os.environ.copy()
+        env["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
+        proc = subprocess.run([PADDLE_PY, PADDLE_WORKER, str(image_path)], capture_output=True, text=True, timeout=40, env=env)
         if proc.returncode == 0 and proc.stdout.strip():
             data = json.loads(proc.stdout.strip())
             if data.get("ok") and data.get("box"):
                 box = tuple(data["box"])
-                _PADDLE_CACHE[k] = (box, "stage_paddle_ocr")
-                return box, "stage_paddle_ocr"
+                full_box = tuple(data["full_box"]) if data.get("full_box") else box
+                _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
+                return box, "stage_paddle_ocr", full_box
     except Exception:
         pass
-    return None, "stage_paddle_not_found"
+    return None, "stage_paddle_not_found", None
 
 CURRENT_DETECTOR = "paddle_ocr"
 
+# ─── Resident Daemon (LaMa CUDA warm) ───
+DAEMON_PROCESS_URL = "http://127.0.0.1:58253/process_image"
+_DAEMON_DISABLED = False
+_DAEMON_STATS = {"ok": 0, "fallback": 0}
+
+
+def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool) -> str | None:
+    """Proses 1 foto lewat resident daemon (session CUDA sudah warm). None = harus jalan lokal."""
+    global _DAEMON_DISABLED
+    if _DAEMON_DISABLED:
+        return None
+    if detector == "google_vision":
+        return None  # menunggu prompt stdin kuota — tidak bisa di daemon
+    try:
+        import urllib.request
+        payload = json.dumps({
+            "image_path": str(image_path),
+            "output_path": str(output_path),
+            "timemark_text": timemark_text,
+            "y_override": y_override,
+            "x_override": x_override,
+            "detector": detector,
+            "ignore_manual": bool(ignore_manual),
+            "consensus_gy1": consensus_gy1,
+            "is_collage": bool(is_collage),
+        }).encode("utf-8")
+        req = urllib.request.Request(DAEMON_PROCESS_URL, data=payload, headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+        if res.get("ok") and res.get("stage"):
+            _DAEMON_STATS["ok"] += 1
+            return res["stage"]
+        print(f"  │   ├── ⚠️ [Daemon] gagal: {res.get('error')}", flush=True)
+    except Exception as e:
+        print(f"  │   ├── ⚠️ [Daemon] tidak tersedia ({type(e).__name__}), sisanya diproses lokal", flush=True)
+        _DAEMON_DISABLED = True
+    _DAEMON_STATS["fallback"] += 1
+    return None
 
 
 # ─── Process Single Image ───
@@ -1664,8 +1790,9 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
     # Prioritas 2: Deteksi otomatis (Google Vision / PaddleOCR)
     else:
         if True:
+            full_watermark_box = None
             if eff_detector in ("paddle_ocr", "lama_ai", "timpa_tanggal"):
-                p_box, p_stage = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                p_box, p_stage, p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
                 if p_box is not None:
                     # Snapping px1 to standard margin (14px) prevents duplicate day name
                     std_x1 = max(4, int(w * 0.047))
@@ -1674,6 +1801,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         p_box = (std_x1, py1, max(px2, std_x1 + int(w * BOX_WIDTH_RATIO)), py2)
                     initial_box = p_box
                     initial_stage = p_stage
+                    if p_full is not None:
+                        full_watermark_box = p_full
                 else:
                     # OCR gagal → coba box saudara (.txt dulu, lalu meta.json) sebelum skip
                     sibling_box = None
@@ -1703,6 +1832,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         pass
                     if sibling_box is not None:
                         initial_box, initial_stage = sibling_box, "stage_consensus_sibling"
+                        ocr_failed = False
                     else:
                         initial_box, initial_stage = None, "stage_fallback"
                         ocr_failed = True
@@ -1768,11 +1898,11 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         initial_box = sibling_box
                         initial_stage = "stage_consensus_sibling"
                     else:
-                        p_box, p_stage = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                        p_box, p_stage, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
                         initial_box, initial_stage = (p_box, p_stage) if p_box is not None else (None, "stage_fallback")
                         ocr_failed = p_box is None
             else:
-                p_box, p_stage = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                p_box, p_stage, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
                 initial_box, initial_stage = (p_box, p_stage) if p_box is not None else (None, "stage_fallback")
                 ocr_failed = p_box is None
 
@@ -1827,7 +1957,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
     x1, y1, x2, y2 = box
 
     # Calculate exact text width to fit textbox and avoid over-blurring
-    font_size = max(9, min(160, int(w * 0.038)))
+    font_size = date_font_size(w)
     font = get_font(font_size)
     dummy = ImageDraw.Draw(Image.new("L", (1, 1)))
     fit_stroke = 1 if font_size >= 28 else 0
@@ -1836,8 +1966,13 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
     pad_x = max(4, int(w * 0.010))
     fit_w = tw + (2 * pad_x)
 
-    # Tighten box to fit text exactly (while ensuring old detected text is covered if wider)
-    old_w = (x2 - x1) if (stage in ("stage_google_vision", "stage_paddle_ocr") and (x2 - x1) <= int(w * 0.40)) else 0
+    # Tighten box to fit text exactly (while ensuring old detected text is covered if wider).
+    # `stage_0_override` ikut: box dari UI/Galeri juga harus jadi mask penuh, kalau tidak
+    # LaMa hanya menghapus selebar teks baru dan sisa tanggal lama tetap terlihat.
+    old_w = 0
+    if stage in ("stage_google_vision", "stage_paddle_ocr", "stage_0_override"):
+        if x2 > x1 and not _box_exceeds_guard((x1, y1, x2, y2), w, h):
+            old_w = x2 - x1
     box_w = max(fit_w, old_w)
     x2 = min(w, x1 + box_w)
     box = (x1, y1, x2, y2)
@@ -1853,28 +1988,37 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         # ARSITEKTUR CLEAN BASE: Jika foto sudah pernah dibersihkan LaMa, gunakan langsung tanpa inpaint ulang
         arr_work = None
         if y_override is not None and clean_path.exists() and not ignore_manual:
-            try:
-                img_clean = Image.open(clean_path).convert("RGB")
-                arr_work = np.array(img_clean)
-            except Exception:
-                arr_work = None
+            if clean_base_is_valid(clean_path, actual_input_path, w, h):
+                try:
+                    img_clean = Image.open(clean_path).convert("RGB")
+                    arr_work = np.array(img_clean)
+                except Exception:
+                    arr_work = None
+            else:
+                # Clean base cacat (kode lama / dimensi beda) -> buang agar tidak dipakai selamanya
+                try:
+                    clean_path.unlink()
+                except Exception:
+                    pass
 
         if arr_work is None:
-            # Foto belum memiliki clean base: jalankan LaMa inpainting pada area tanggal lama
+            # Foto belum memiliki clean base: jalankan LaMa inpainting pada area watermark lama.
+            # Mask HANYA baris tanggal. full_watermark_box sengaja tidak dipakai:
+            # ponytail: blok lengkap (alamat/koordinat/Kode Foto) baru boleh dihapus setelah ada
+            # penstempel ulang blok tersebut, kalau tidak datanya hilang permanen.
             old_box = None
             if box is not None:
                 old_box = box
             else:
-                p_box, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
-                if p_box is not None:
-                    old_box = p_box
-                else:
-                    std_y1 = int((240 / 300.0) * h)
-                    std_box_h = int(h * BOX_HEIGHT_RATIO)
-                    old_box = (int(w * 0.047), std_y1, int(w * 0.047) + int(w * BOX_WIDTH_RATIO), min(h, std_y1 + std_box_h))
+                p_box, _, _p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                old_box = p_box if p_box is not None else _standard_date_box(w, h)
 
             arr_clean = arr_orig.copy()
             if old_box and old_box[3] > old_box[1] and old_box[2] > old_box[0]:
+                # Guard: area hapus tidak boleh melebar sampai menelan alamat/koordinat.
+                if _box_exceeds_guard(old_box, w, h):
+                    print(f"  │   ├── ⚠️ [LaMa Guard] box rejected {old_box}", flush=True)
+                    old_box = _standard_date_box(w, h)
                 ai_inp = lama_inpaint(arr_clean, old_box)
                 if ai_inp is not None:
                     arr_clean = ai_inp
@@ -1885,7 +2029,16 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                     except Exception:
                         pass
                 else:
-                    # Jika inpainting gagal, hapus clean_path korup/lama jika ada agar tidak terkontaminasi teks lama
+                    # LaMa gagal: jangan pakai foto asli apa adanya (teks lama tetap terlihat).
+                    # Tutup area tanggal dengan diffuse_fill sebagai fallback deterministik.
+                    print(f"  │   ├── ⚠️ [LaMa Gagal] inpainting gagal, fallback diffuse_fill {old_box}", flush=True)
+                    ox1, oy1, ox2, oy2 = [int(v) for v in old_box]
+                    if ox2 > ox1 and oy2 > oy1:
+                        crop = arr_clean[oy1:oy2, ox1:ox2]
+                        if crop.size > 0:
+                            arr_clean[oy1:oy2, ox1:ox2] = diffuse_fill(
+                                crop, np.ones((oy2 - oy1, ox2 - ox1), dtype=bool), steps=80
+                            )
                     if clean_path.exists():
                         try:
                             clean_path.unlink()
@@ -1950,6 +2103,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         if pname not in folder_meta:
             folder_meta[pname] = {}
         folder_meta[pname]["stage"] = stage
+        folder_meta[pname]["ocrFailed"] = False
         folder_meta[pname]["detector"] = eff_detector if eff_detector in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal") else ("paddle_ocr" if stage == "stage_paddle_ocr" else "google_vision")
         folder_meta[pname]["dateText"] = timemark_text
         folder_meta[pname]["updatedAt"] = datetime.now().isoformat()
@@ -2027,6 +2181,7 @@ def main(override_args=None):
         parser.add_argument("--detector", choices=["paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal"], default="paddle_ocr", help="Detection method: paddle_ocr/lama_ai (default), google_vision, or timpa_tanggal")
         parser.add_argument("--no-time", action="store_true", help="Format watermark tanggal saja tanpa jam (HH:MM)")
         parser.add_argument("--ignore-manual", action="store_true", help="Abaikan koreksi manual sebelumnya dan deteksi ulang posisi via detektor")
+        parser.add_argument("--exclude-file", type=Path, default=None, help="photo_selection.json: aset yang dikecualikan")
         args = parser.parse_args()
 
         if not args.single_out and args.input.is_dir():
@@ -2067,6 +2222,9 @@ def main(override_args=None):
         schedule_lookup = build_schedule_lookup(schedule_data, args.tim_filter, include_time=(not getattr(args, 'no_time', False)))
 
     date_text = args.date or ""  # empty if not provided; schedule_lookup handles dates
+    _excluded = load_excluded(getattr(args, "exclude_file", None))
+    if _excluded:
+        print(f"[Seleksi] {len(_excluded)} aset dikecualikan", flush=True)
 
     if input_dir.is_file():
         all_jpgs = [input_dir]
@@ -2108,6 +2266,7 @@ def main(override_args=None):
     skipped = 0
     stage_counts = {
         "stage_paddle_ocr": 0,
+        "stage_consensus_sibling": 0,
         "stage_0_override": 0,
         "stage_1c_guide_original": 0,
         "stage_2_invert_guide": 0,
@@ -2177,6 +2336,8 @@ def main(override_args=None):
             photo_name = parts[2 + btp_shift]
             asset_key = (btp, category, identifier, photo_name)
         if args.tim_filter is not None and (not schedule_lookup or asset_key not in schedule_lookup):
+            continue
+        if _excluded and not is_selected(_excluded, btp, category, identifier):
             continue
 
         tim_n = 1
@@ -2322,7 +2483,9 @@ def main(override_args=None):
 
         is_coll = str(rel).replace('\\', '/').lower() in cropped_collages_set
         try:
-            stage = process_image(src, dst, timemark_text, photo_y_override, photo_x_override, schedule_lookup, asset_key, consensus_gy1, is_collage=is_coll, detector=CURRENT_DETECTOR, ignore_manual=getattr(args, 'ignore_manual', False))
+            stage = _daemon_process(src, dst, timemark_text, photo_y_override, photo_x_override, consensus_gy1, is_coll, CURRENT_DETECTOR, getattr(args, 'ignore_manual', False))
+            if stage is None:
+                stage = process_image(src, dst, timemark_text, photo_y_override, photo_x_override, schedule_lookup, asset_key, consensus_gy1, is_collage=is_coll, detector=CURRENT_DETECTOR, ignore_manual=getattr(args, 'ignore_manual', False))
             ok += 1
             if stage in stage_counts:
                 stage_counts[stage] += 1
@@ -2508,6 +2671,9 @@ def main(override_args=None):
     if total_all_jpgs == 0:
         print(f"⚠️ [WARN] Tidak ada berkas foto .jpg ditemukan di: {input_dir}", flush=True)
     print(f"📊 Ringkasan Step 4: {ok} berhasil, {skipped} dilewati, {failed} gagal.", flush=True)
+    if _DAEMON_STATS["ok"] or _DAEMON_STATS["fallback"]:
+        _total = _DAEMON_STATS["ok"] + _DAEMON_STATS["fallback"]
+        print(f"⚡ [Daemon] {_DAEMON_STATS['ok']}/{_total} foto lewat GPU warm, {_DAEMON_STATS['fallback']} fallback lokal.", flush=True)
     print(f"__SUMMARY__:{json.dumps(summary)}", flush=True)
     if total_all_jpgs > 0 and ok == 0 and (failed > 0 or bool(missing_dates)):
         print(f"❌ [ERROR] Step 4 gagal memproses seluruh foto ({skipped} dilewati, {failed} gagal). Menghentikan pipeline agar tidak lanjut ke Step 5.", flush=True)

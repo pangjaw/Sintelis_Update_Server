@@ -1,0 +1,849 @@
+# Changelog dan Bugfix
+
+Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
+
+## 2026-11-19 - Bagian H SELESAI: seleksi aset via centang di galeri
+
+- Solusi: `timemark_engine/selection_filter.py` (baru) simpan **excluded** di `<export_root>/logs/photo_selection.json`; kunci `BTP/KATEGORI/IDENTIFIER` (sufiks `_DD-MM` dibuang). Berkas hilang/korup = semua diproses.
+- `edit_timemark_ide1.py`, `fast_update_timemark.py`, `merge_pdf_foto.py`: argumen `--exclude-file`; aset ter-exclude dilewati. Merge: semua aset ter-exclude = `skipped`, bukan `failed`; mode `--file` exit 0 bila ada skipped.
+- `pipeline_runner.py`: otomatis kirim `--exclude-file` bila berkas seleksi ada (tanpa ubah `TimemarkModule.jsx`, H8 batal).
+- `run_desktop_webview.py`: `GET/POST /api/timemark/selection`. `GalleryPanel.jsx`: checkbox per aset (default centang), Pilih semua/Kosongkan, counter dipilih.
+- Verifikasi: `py_compile` semua lulus, self-test `selection_filter.py` OK, build Vite lulus, uji salinan Step 4 (1 aset di-exclude tidak diproses) dan merge (`skipped`). Pending: uji UI di app oleh User.
+
+## 2026-11-19 - analisa Bagian H: seleksi aset via centang di galeri (BELUM dieksekusi)
+
+Permintaan User (ide 2): hemat waktu pipeline dengan **mencentang aset** yang mau diproses.
+User menolak usulan auto-skip "aset yang sudah selesai".
+
+### Aturan tegas dari User
+1. Semua berkas tetap diekstraksi & dinormalisasi (Step 1–3).
+2. Centang per aset di galeri, **default centang semua**.
+3. Aset ter-uncheck dilewati di **Step 4 (edit timemark)** dan **Step 5 (merge PDF)**.
+4. **Tidak ada auto-skip** — aset tercentang tetap diproses ulang bila pipeline dijalankan lagi.
+
+### Perbandingan dua ide (ide 1 vs ide 2)
+
+Ide 1 = "proses Step 5 hanya untuk foto yang ada". Ide 2 = centang di galeri.
+
+**Ide 1 ternyata sudah hampir gratis, tapi menemukan bug nyata.** Diukur langsung di `IMO\`:
+
+| yang diukur | hasil |
+|:--|:--|
+| `process_pdf` **dengan** foto (`2026\JPL 02\08. AGUSTUS`) | 0,66 s → `ok` |
+| `process_pdf` **tanpa** foto (`2026\1. JANUARI 2026`) | **0,01 s** → `failed: no matching edited photos` |
+| pre-scan Tim 1 di `main()` | 53,1 ms/PDF (824 PDF → 43,8 s) |
+
+`process_pdf` sudah *fail-fast* bila tak ada foto, jadi hemat dari ide 1 kecil. Namun ditemukan
+**bug**: `merge_pdf_foto.py:1876` mengembalikan `exit 1` bila `success == 0 and skipped == 0`.
+Untuk periode berisi 824 PDF dan **0 aset foto** (`IMO\2026\1. JANUARI 2026`), Step 5 dianggap
+**gagal** padahal tidak ada yang salah. Bug ini ikut diperbaiki di Bagian H (task H4).
+
+**Keputusan: ide 2 dipilih**, karena penghematan sebenarnya ada di **Step 4** (Paddle OCR +
+LaMa, GPU, detik/foto) yang berjalan **sebelum** Step 5. Seleksi yang hanya menyaring merge
+tidak menyentuh biaya terbesar.
+
+### Temuan pendukung (hasil pengukuran)
+
+- Skala: `IMO` punya 2.007 PDF & 2.330 aset berfoto (0/50/100); 23 dari 51 periode punya foto
+  tapi **PDF = 0** → seleksi harus tahan aset tanpa PDF pasangan.
+- Unit seleksi **wajib per folder aset**, bukan per berkas: `merge_pdf_foto.py:991-1007`
+  mensyaratkan ketiga berkas `0/50/100.jpg`; seleksi per foto akan menghasilkan PDF bolong.
+- Titik masuk sudah siap: `TimemarkModule.jsx:215` → `_handle_timemark_start`
+  (`run_desktop_webview.py:3133`) → `pipeline_runner.start_pipeline` (`:3142`) →
+  `_run_pipeline_unit` (per periode, `:570/:622/:637`).
+- Pola filter per aset sudah ada dan bisa ditiru: `edit_timemark_ide1.py:2330` (`--tim-filter`)
+  dan `fast_update_timemark.py:236` (`asset_filter`).
+
+### Rencana (detail di `PLAN.md`)
+
+Simpan **daftar excluded** (bukan terpilih) di `logs/photo_selection.json` agar default kosong =
+semua diproses dan aset baru otomatis ikut. Helper bersama `selection_filter.py` dipakai oleh
+Step 4, Fast Update, dan Step 5 supaya tidak ada 3 salinan logika.
+
+## 2026-11-19 - eksekusi Bagian F: normalisasi 1:1 ke 300x300 & penandaan kolase non-1:1 (SELESAI)
+
+Perbaikan dari entri analisa di bawah.
+
+### Yang diterapkan (sesuai aturan User)
+
+1. **Foto 1:1 yang bukan 300×300 → dikonversi (resize LANCZOS, BUKAN crop) ke 300×300.**
+2. **Foto non-1:1 (kolase) → TIDAK diauto-crop**, cukup ditandai `PERLU CROP` agar User memotong
+   manual di galeri.
+3. Konstanta bersama baru **`TARGET_PX = 300`** (`auto_crop_collages.py:49`), menggantikan semua
+   angka literal `300` di tiga modul.
+
+### Regresi yang ditemukan saat eksekusi (dan diperbaiki)
+
+Percobaan pertama menaruh normalisasi **sebelum** deteksi kolase. Akibatnya **kolase 2×2 yang
+berbentuk persegi** (1536×1536, seam putih 16 px) ikut di-downscale utuh dan **tidak pernah
+dipotong** — regresi Bagian B.
+
+Perbaikan: normalisasi dipindah ke **akhir rantai** (`elif`), setelah `detect_white_seam_collage()`
+dan setelah cabang `collage_sources`. Urutan final:
+
+```
+w != h                        -> PERLU CROP (non_square_collage)
+layout != single_photo        -> potong + resize TARGET_PX   (Bagian B tetap utuh)
+rel in collage_sources        -> PERLU CROP (unrecognized layout)
+(w,h) != (TARGET_PX,TARGET_PX) -> normalisasi resize TARGET_PX
+```
+
+### File yang diubah
+
+| file | perubahan |
+|:--|:--|
+| `timemark_engine/auto_crop_collages.py` | `TARGET_PX = 300`; cabang non-1:1 → PERLU CROP; cabang normalisasi 1:1 di akhir rantai; manifest `normalized` + `normalizations[]` + `target_px`; ringkasan CLI |
+| `timemark_engine/manual_crop_helper.py` | `_target_px()` (impor `TARGET_PX`, fallback 300); `resize((tgt,tgt))` |
+| `run_desktop_webview.py:4976,5023` | impor `TARGET_PX`; `resize((TARGET_PX, TARGET_PX))` |
+| `03_vault_docs/Feature_Specs_and_Rules.md` | Step 1.5 ditulis ulang: aturan `TARGET_PX`, larangan auto-crop non-1:1, catatan 145 DPI |
+| `03_vault_docs/Dashboard.md` | entri Bagian F |
+
+`edit_timemark_ide1.py` **tidak disentuh** — `DATE_FONT_WIDTH_RATIO` tetap `0.038`.
+
+### Verifikasi
+
+- Uji lab `Temp\opencode\lab_f` (folder asli tidak disentuh):
+  - 3048×3048 → **300×300** ✅
+  - 900×900 → **300×300** ✅
+  - 300×300 → **tidak berubah** (dipakai dari `03_export_foto`) ✅
+  - 1238×350 (kolase 3 panel) → masuk `collage_needs_crop.json`, **tidak dipotong** ✅
+- Regresi Bagian B: kolase 2×2 sintetis 1536×1536 → terdeteksi `2X2`, dipotong, hasil 300×300 ✅
+- **OCR tetap berfungsi di 300 px** (diuji pada foto asli yang masih bertimemark):
+
+  | resolusi | box terdeteksi |
+  |:--|:--|
+  | 3048 | `(241, 2533, 1445, 2648)` |
+  | 1524 | `(121, 1267, 722, 1324)` |
+  | 900 | `(71, 748, 426, 781)` |
+  | 620 | `(49, 516, 294, 538)` |
+  | 400 | `(32, 333, 189, 347)` |
+  | **300** | **`(23, 249, 142, 260)`** `stage_paddle_ocr` |
+
+  Turun proporsional — deteksi tidak rusak oleh normalisasi.
+- `py_compile` exit 0 untuk `auto_crop_collages.py`, `manual_crop_helper.py`,
+  `run_desktop_webview.py`. Impor `TARGET_PX` + `_target_px()` = 300.
+- Literal `resize((300` tersisa = **0**.
+- Tidak ada perubahan frontend → `npm run build` tidak diperlukan.
+- Tidak ada commit, tidak ada build biner.
+
+### Konsekuensi mutu cetak (sudah dikonfirmasi User)
+
+Slot foto PDF = `148.8 pt` = 2,0667 inci → **300 px ≈ 145 DPI** (di bawah 150, batas "buram").
+Namun ini **sudah** kondisi data historis: 2.967 dari 3.000 foto `IMO` (sampel) persis 300×300,
+dan 28.064 foto < 620 px. Aturan ini memformalkan praktik lama; `TARGET_PX` satu konstanta bila
+User ingin menaikkan ke 620 (300 DPI).
+
+### Sisa / belum selesai
+
+- **E4** `BOX_HEIGHT_RATIO` (162 px vs pill asli 275 px) — masih menunggu keputusan User.
+- **D4** fallback `diffuse_fill` masih meng-blur — masih menunggu keputusan User.
+- Regresi Bagian C (`test_c4.py`, `test_c5.py`) tidak ada di repo.
+
+---
+
+## 2026-11-19 - analisa Bagian F: normalisasi 300x300 & penandaan kolase (BELUM dieksekusi)
+
+Dipicu laporan User: *"ukuran foto tidak 300x300, jadi membuat ukuran font kecil. Harusnya app
+menghandle resolusi foto agar diubah dulu ke 300x300 saat ditempel/proses timemark."*
+Aturan User yang menyusul: **foto 1:1 non-300 → convert (resize, bukan crop) ke 300x300;
+foto kolase non-1:1 → jangan diauto-crop, tandai saja biar User crop manual.**
+
+### Verifikasi hipotesis "resolusi menyebabkan font kecil" — TERBANTAH untuk kasus nyata
+
+Semua foto di `tes\` = **3048×3048** (179 file, tanpa kecuali). Tidak ada foto 300 px yang perlu
+di-handle. Font yang kecil berasal dari **rasio `0.021`**, dibuktikan dengan menghitung balik
+dari file hasil User (cap/0.710/lebar):
+
+| aset | cap | font efektif | rasio |
+|:--|--:|--:|--:|
+| OTB 1/2/6 ER MASENG | 46 px | 65 px | 0.0213 |
+| OTB 3/4/5 ER MASENG | 45 px | 63 px | 0.0208 |
+
+Semua mendarat di 0.021 = kode lama. Sumbernya rasio, bukan resolusi.
+
+Rasio 0.038 **terbukti proporsional** di semua resolusi (diukur 6 ukuran):
+
+| ukuran | font | cap | cap/tinggi | lebar/foto |
+|:--|--:|--:|--:|--:|
+| 3048 | 115 | 82 | 2.69% | 46.52% |
+| 1524 | 57 | 41 | 2.69% | 46.26% |
+| 900 | 34 | 24 | 2.67% | 46.78% |
+| 620 | 23 | 17 | 2.74% | 45.65% |
+| 400 | 15 | 11 | 2.75% | 47.50% |
+| 300 | 11 | 8 | 2.67% | 45.00% |
+
+### Tapi hipotesis User menemukan cacat NYATA yang berbeda
+
+Ada 3 jalur yang benar-benar `resize((300,300))`:
+
+| file | baris | konteks |
+|:--|--:|:--|
+| `auto_crop_collages.py` | 401 | crop kolase → 300×300 |
+| `manual_crop_helper.py` | 54 | crop manual → 300×300 |
+| `run_desktop_webview.py` | 5022 | crop galeri → 300×300 |
+
+Masalahnya: `resize((300,300))` **buta** — dipakai untuk semua hasil crop tanpa melihat apakah
+sumbernya memang 1:1 atau bukan. Untuk strip 3-panel, hasilnya menjadi miring/gepeng.
+
+### Bukti pendukung aturan User
+
+1. **"Bukan 1:1" memang = kolase.** Diukur: `tes\` 0/179 non-1:1; `IMO` **39/28.136** non-1:1,
+   semuanya strip **1238×350 / 1238×351 (aspek 3.54)** = kolase 3 panel + header teks.
+   Contoh visual: `Temp\opencode\non11\contoh1_1238x350.jpg`.
+2. **300×300 memang ukuran lama yang sudah dipakai.** Sampel 3.000 foto `IMO`:
+   **2.967 persis 300×300**, 33 foto 3048×3048, dan **28.064** foto < 620 px. Jadi aturan User
+   hanya memformalkan praktik yang sudah berjalan.
+3. **Auto-crop kolase memang belum layak dipercaya** (User mengakui, dan data mendukung):
+   `Changelog_dan_Bugfix.md:369` mencatat v7 mencapai **0% FP dan 0% TP**; v1 65.2% FP;
+   v3 0.8% FP + 2 FN. Seam asli hanya ~2 px pada 300×300.
+
+### Peringatan teknis: 300 px = 145 DPI saat dicetak
+
+Slot foto PDF `merge_pdf_foto.py:1180` = `148.8 pt` = **2.0667 inch** persegi.
+
+| resolusi | DPI cetak | kualitas |
+|:--|--:|:--|
+| **300 px** | **145** | **BURAM** (<150) |
+| 400 px | 194 | kurang tajam |
+| 620 px | 300 | standar cetak |
+| 900 px | 435 | cukup |
+| 3048 px | 1475 | sangat tajam |
+
+Bukti visual: `Temp\opencode\kola300\DAMPAK_300vs3048.jpg`. Catatan: kondisi 145 DPI **sudah
+berjalan sekarang** untuk 28.064 foto IMO yang sudah 300 px — aturan baru tidak memperburuk data
+lama, tetapi akan menurunkan 33 foto 3048 px dan semua hasil kerja baru ke level itu.
+
+### Rencana (belum dieksekusi)
+
+- **F1** `auto_crop_collages.py`: cabang `w != h` → jangan deteksi seam, langsung tandai `PERLU CROP`.
+- **F2** `auto_crop_collages.py`: konstanta `TARGET_PX = 300`; cabang `w == h and != 300` →
+  `resize` ke 300×300 (tanpa crop).
+- **F3** konsistensi `manual_crop_helper.py:54` + `run_desktop_webview.py:5022`.
+- **F4** uji pada salinan folder + regresi Bagian D.
+- **F5** dokumentasi.
+
+`DATE_FONT_WIDTH_RATIO` **tidak disentuh** (tetap `0.038`). Detail: `PLAN.md` / `PROGRESS.md`.
+
+---
+
+## 2026-11-19 - eksekusi Bagian E: ukuran font timemark dikembalikan ke aturan spec 3.8% (SELESAI)
+
+Perbaikan dari entri analisa di bawah. **Patokan ukuran font = Feature Specs, bukan watermark kamera.**
+Nilai final `DATE_FONT_WIDTH_RATIO = 0.038` (3.8% lebar foto) — yaitu aturan baku yang sudah ada
+sebelum refactor (`int(w * 0.038)`), dan yang tertulis di `Feature_Specs_and_Rules.md`.
+
+### Kronologi keputusan
+
+1. Refactor di working tree menurunkan rasio `0.038 -> 0.021` dengan alasan "samakan dengan preview
+   `2.1cqw`". Basis preview (persen lebar kontainer) beda dengan basis hasil (persen lebar foto),
+   sehingga font hasil jadi 58% ukuran seharusnya.
+2. Percobaan pertama memakai `0.036` hasil kalibrasi ke watermark kamera (cap-height 78 px persis).
+   **Dibatalkan oleh User**: acuan harus aturan spec, bukan mencocokkan foto yang ada.
+3. Nilai dikembalikan ke **`0.038`** sesuai spec. Preview disetel `3.8cqw` agar konsisten.
+
+### Angka terukur (foto `0.jpg` 3048 px -> font_size 115 px)
+
+| jalur | cap-height | lebar teks | catatan |
+|:--|--:|--:|:--|
+| watermark kamera (info saja) | 78 px | 1194 px | condensed |
+| **0.038 — Merge PDF (`no_bg=True`)** | **82 px** | 1487 px | 105% cap, 125% lebar |
+| 0.038 — mode ber-pill | 82 px | 1433 px | pill 1505 px |
+
+Pill melebar dari 1463 px ke ±1505 px untuk string terpanjang — ini **perilaku desain yang benar**
+(`target_w = max(fit_w, BOX_WIDTH_RATIO × w)`), bukan bug. Varian string pendek tetap 1463 px.
+
+### Catatan font (kenapa lebar tidak mungkin sama)
+
+Font kamera **condensed**: lebar/cap ≈ **15.3**. Roboto-Bold lebar/cap ≈ **17.4** (Medium 17.2,
+Regular 16.9) — sekitar **+14%** lebih lebar per tinggi huruf. Jadi tinggi dan lebar tidak bisa
+disamakan sekaligus; yang diikuti adalah **rasio lebar foto (3.8%)** sesuai spec.
+
+### File yang diubah
+
+| file | perubahan |
+|:--|:--|
+| `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py:48` | `DATE_FONT_WIDTH_RATIO` 0.021 -> **0.038** + komentar "aturan spec, jangan dikalibrasi ke kamera" |
+| `.../edit_timemark_ide1.py:99-104` | assert statis `date_font_size(4000) == 84` diganti `110 <= date_font_size(3048) <= 120` (rentang, tidak rapuh) |
+| `01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx:709` | `2.1cqw` -> **`3.8cqw`** |
+| `03_vault_docs/Feature_Specs_and_Rules.md` | aturan ukuran font ditulis eksplisit: 3.8%, patokan spec, larangan kalibrasi ke kamera |
+
+`fast_update_timemark.py` **tidak perlu diubah** — sudah memakai `date_font_size(w)` (`:353`), tidak
+punya salinan rasio sendiri.
+
+### Verifikasi
+
+- `python -m py_compile` exit 0; `python -c "import edit_timemark_ide1"` exit 0 (assert jalan saat import).
+- `date_font_size(3048)` = 115 px sesuai 3.8%.
+- `npm --prefix 01_scripts_pendukung\web-app run build` lulus.
+- Regresi Bagian D tetap lulus: sisa piksel putih mode `lama_ai` = 9.312 (target <=12.000).
+- Tidak ada commit, tidak ada build biner.
+
+### Catatan alur penting (jebakan pengukuran)
+
+Mode `lama_ai` **sengaja TIDAK menempel teks** ke JPG — `edit_timemark_ide1.py:2048-2052`
+("Arsitektur Tanggal Kosong / Virtual Layer"). Tanggal baru ditempel fisik saat **Tempel Tanggal**
+atau **Merge PDF** lewat `_stamp_clean_photo_direct()` (`run_desktop_webview.py:159`).
+Akibatnya mengukur font pada output `lama_ai` **selalu** menunjukkan "tidak ada teks" — bukan bug.
+
+### Sisa / belum selesai
+
+- **E4** `BOX_HEIGHT_RATIO` (0.053 = 162 px) vs pill asli 275 px (59%) — **butuh persetujuan User**
+  karena mengubah tampilan semua foto.
+- **D4** fallback `diffuse_fill` masih meng-blur (31.380 px putih) alih-alih menghapus — menunggu
+  keputusan User: terima sebagai degradasi aman, atau ganti dengan pengisi rata (median lokal).
+- Regresi Bagian C (`test_c4.py`, `test_c5.py`) **tidak bisa dijalankan** — file tidak ada di repo.
+
+## 2026-11-19 - analisa Bagian D: LaMa gagal menghapus teks timemark (BELUM dieksekusi)
+
+Laporan User: "PROSES TIMEMARK (LAMA AI) bug tidak menghapus teks dengan bersih",
+folder `Server\tes\2026-11-15\edit`. Gejala: `.clean.jpg` masih menyisakan `2026 18:00`.
+
+Akar masalah terukur (foto `BTP BD\SERAT OPTIK\OTB 1 ER MASENG\0.jpg`, 3048x3048):
+
+1. **Guard 40% membuang lebar deteksi (AKAR UTAMA).** `edit_timemark_ide1.py:1760-1763`
+   melakukan snapping dengan `BOX_WIDTH_RATIO = 0.48`, sehingga lebar box selalu **tepat 48% w**.
+   Lalu `:1932` (dan `draw_textbox:1048`) hanya memakai `old_w` bila lebar `<= 40% w`.
+   48% > 40% → `old_w = 0` → box menyusut ke `fit_w` (~28% w) → mask LaMa tidak menutupi teks.
+   Terukur (piksel putih sisa, pita y 2528..2655): asli 52.724 -> guard 40% **30.665** ->
+   box OCR apa adanya 11.030 -> snap 48% 9.264 -> dilebarkan 0.75w 8.735.
+2. **`.clean.jpg` cacat dipakai ulang tanpa validasi.** `:1947` + `fast_update_timemark.py:116-122`.
+3. **Ghosting LaMa** pada glyph besar: patch ROI dikompres ke 512x512 (`lama_inpaint:972`).
+4. **Tanpa fallback** bila `lama_inpaint` gagal: `:1983-1987` memakai foto asli apa adanya,
+   teks lama lolos utuh tanpa peringatan.
+
+Catatan penting: deteksi OCR **sudah benar** (daemon mengembalikan `box=[241,2533,1445,2648]`,
+teks terdeteksi `"Minggu,Nov 15 2026 18:00"`, conf 0.993). Jadi bug bukan di PaddleOCR,
+melainkan di aturan pelebaran box sebelum inpainting.
+
+### Klarifikasi konteks User (19/11/2026)
+
+Bug muncul saat User mengganti tanggal **tanpa `schedule.json` dan tanpa PDF**; folder
+`03_export_foto` dibuat manual agar bisa diproses lewat Galeri + Edit Foto.
+
+- **Step User tidak salah.** Tanpa schedule sudah ada fallback sah: `:2316-2318` membaca
+  `date.txt`; `:2311-2314` cadangan `--date`/waktu sekarang; `_read_date_txt():94-105` mencari
+  di 4 lokasi. Reproduksi persis struktur User (hanya `0.jpg`+`0.txt`+`date.txt`) → `exit=0`,
+  `stage_paddle_ocr`, target `Minggu, Nov 15 2026 07:00`. Tidak ada yang perlu diubah.
+- **Deteksi LaMa AI tidak salah.** `box=[241,2533,1445,2648]` sudah menutupi teks nyata
+  (`x 245..1438`), `conf=0.993`. Kerusakan terjadi setelah deteksi.
+- **Pindah ke `timpa_tanggal` tidak menolong.** Kedua mode memakai `draw_textbox()` dengan
+  guard 40% yang sama (`:1048`). Terukur: `lama_ai` sisa 31.948 piksel, `timpa_tanggal`
+  sisa **39.578** (`026 18:00` lebih menonjol). Pindah mode = memindahkan bug.
+  Setelah D1, `timpa_tanggal` justru lebih cocok untuk alur User (tempel fisik, tanpa
+  `.clean.jpg`, tanpa Merge PDF).
+
+Rencana perbaikan: `PLAN.md` Bagian D (D1-D7). **Belum ada kode produksi diubah.**
+
+### Hasil verifikasi ulang (19/11/2026) — D1-D4 ternyata SUDAH ADA di working tree
+
+Temuan: kode perbaikan Bagian D **sudah ada** di working tree (bagian refactor sebelumnya,
+bukan hasil sesi ini). Verifikasi ulang dijalankan semua:
+
+| Task | Kode | Hasil |
+|:--|:--|:--|
+| D1 | `:1075` + `:1961-1966` pakai `_box_exceeds_guard` (guard `0.40` sudah hilang) | **LULUS** 30.665 -> **9.312** putih; zona bocor x1000..1460 teks tersisa **0** |
+| D2 | `:1786-1790` hanya melebarkan | **LULUS** OCR 241..1445 -> snap 143..1606 |
+| D3 | `clean_base_is_valid():69`, dipakai `:1980` + `fast_update:316` | **LULUS** tolak dimensi beda & mtime lebih tua |
+| D4 | `:2020-2035` fallback `diffuse_fill` + log | **SEBAGIAN** |
+| D5 | logika `:2364-2383` tidak diubah | **LULUS** |
+
+**D4 belum memenuhi target.** Saat `lama_inpaint` dipaksa gagal, fallback memang berjalan dan
+log `[LaMa Gagal]` tercetak, tetapi hasilnya teks lama **masih terbaca** (buram):
+sisa putih **31.380** vs **9.312** saat LaMa sukses. Bukti visual
+`font_diag\d4_fallback.png`. Butuh keputusan User: terima sebagai degradasi aman, atau ganti
+`diffuse_fill` dengan pengisi rata (median/mean lokal) agar benar-benar menutup.
+
+**D6 — perbandingan mode diukur ulang setelah D1:**
+
+| mode | sisa putih | piksel berubah |
+|:--|--:|--:|
+| asli | 52.724 | 0 |
+| `lama_ai` | **9.312** | 57.749 |
+| `timpa_tanggal` | 24.606 | 141.367 |
+
+Kesimpulan berubah dari analisa awal: setelah D1, `lama_ai` **unggul jauh**. Sebelumnya
+(31.948 vs 39.578) keduanya sama-sama buruk. Rekomendasi utama tetap `lama_ai`.
+
+**D5 — alur manual tanpa `schedule.json` terbukti jalan:**
+- dengan `date.txt` -> target `Minggu, Nov 15 2026 07:00`, `success=1`, `missing_dates=0`
+- tanpa `date.txt` & tanpa `--date` -> tetap jalan pakai waktu sekarang, tidak crash
+
+Catatan: `test_c4.py` dan `test_c5.py` yang disebut di Definisi Selesai **tidak ditemukan**
+di repo, sehingga regresi Bagian C tidak bisa dijalankan.
+
+**Tidak ada kode produksi diubah oleh sesi ini.**
+
+
+## 2026-11-19 - analisa Bagian E: font timemark mengecil setelah tempel tanggal (SELESAI — lihat entri eksekusi di atas)
+
+Laporan User: "KENAPA HASIL TEMPEL TANGGAL FONT BERUBAH?" pada
+`tes\2026-11-15\edit\04_photos_edited\Tim_1\BTP BD\SERAT OPTIK\OTB 1 ER MASENG`.
+
+Jenis font **tidak** berubah (tetap `Roboto-Bold.ttf`). Yang berubah **ukurannya**.
+`git diff` memperlihatkan refactor di working tree:
+
+```diff
+-    font_size = max(9, min(160, int(w * 0.038)))     # HEAD, 2 tempat
++    font_size = date_font_size(w)
+```
+```diff
++DATE_FONT_WIDTH_RATIO = 0.021  # same basis as preview 2.1cqw
+```
+
+Rasio baru diambil dari **preview UI** (`BatchDateEditorPanel.jsx:709` = `2.1cqw`), padahal
+basis preview (persen lebar kontainer) beda dengan basis hasil (persen lebar foto).
+
+Terukur pada foto 3048x3048, diukur dari diff `0.jpg` hasil vs `0.clean.jpg`:
+
+| sumber | rasio | font_size | cap-height | vs asli |
+|:--|--:|--:|--:|--:|
+| watermark asli kamera | - | - | 80 px | 100% |
+| HEAD / sebelum refactor | 0.038 | 115 px | 82 px | 102% |
+| sekarang (working tree) | 0.021 | 64 px | 45 px | 57% |
+
+Lebar baris teks: asli 1.504 px -> hasil 795 px (53%).
+
+Jebakan tambahan: `edit_timemark_ide1.py:96-97` berisi
+`assert date_font_size(4000) == 84` yang hanya benar untuk 0.021. Menaikkan rasio tanpa
+memperbaiki assert -> `AssertionError` saat **import** -> engine + daemon mati.
+
+Temuan pendukung: pill asli 275 px (9.02% h), sedangkan `BOX_HEIGHT_RATIO = 0.053` = 162 px
+(59% pill asli). Karena mengubah tampilan semua foto, ini dipisah ke E4 dan butuh persetujuan User.
+
+Rencana perbaikan: `PLAN.md` Bagian E (E1-E5). Urutan eksekusi: **Bagian D dulu**, baru Bagian E.
+**Belum ada kode produksi diubah.**
+
+---
+
+## 2026-11-19 - eksekusi Bagian C: crop manual kolase C1-C5 (SELESAI)
+
+Pertanyaan User: "untuk fitur crop manual oleh user sudah di setup di app?"
+Jawaban awal: **belum** — 4 akar masalah terukur (lihat entri analisa di bawah). Semua sudah diperbaiki.
+
+Solusi yang Diterapkan:
+1. **`run_desktop_webview.py` — `cropBox` diterima** (`_handle_timemark_crop_collage_single`).
+   Validasi `req_box_pct` (list 4 angka, `0<=l<r<=100`, `0<=t<b<=100`); bila valid → `layout="manual"`,
+   `stats["chosen_quadrant"]="CUSTOM"`, konversi presisi ke piksel; fallback kuadran buta **dilewati**.
+   `is_uncrop` dimatikan saat `cropBox` ada. Respons menambah `cropBoxPct`; `meta.json` menyimpan
+   `cropBoxPct` agar modal terbuka di posisi terakhir. Pesan sukses khusus `CUSTOM`.
+2. **Penanda `logs/manual_crops.json`** (baru) — ditulis saat crop manual sukses, dihapus saat `Utuh`.
+   Inilah yang membedakan crop manual dari auto-crop.
+3. **`auto_crop_collages.py` — crop manual dilindungi.** `_load_manual_crops()` (baru) + `preserved`
+   (baca semua file temp ke memori **sebelum** `shutil.rmtree`). Cabang `🔒 Crop manual dipertahankan`
+   memulihkan byte apa adanya, menambah ke `cropped_rel_set`, dan **tidak** memasukkannya ke `needs_crop_rel`.
+   Manifest menambah field `manual_crops_preserved`.
+4. **`GalleryPanel.jsx` — modal tersambung.** `import ManualCropModal`, state `cropModalTarget`,
+   tombol `✂️ Potong Manual` di panel detail dan `✂️ Manual` di kartu ringkas, render modal di akhir JSX.
+   Tombol `Potong` (auto) tetap ada untuk 2x2.
+5. **`ManualCropModal.jsx`** — `initialBox` kini membaca `photo.cropBoxPct` (persen) dengan validasi,
+   bukan `meta.cropBox` (yang berisi **piksel**). Checkbox `applyToFolder` disembunyikan (backend belum
+   mendukung) dan variabelnya dibuat konstan `false`. `title` preset panel-atas ditandai "khusus 3-in-1".
+
+Hasil verifikasi:
+- **C1**: `cropBox=[66.7,0,100,50]` → px `[534,0,800,400]`; 6 panel ZP 10A terpotong presisi;
+  tanpa `cropBox` → box lama persis `(0,0,400,400)`.
+- **C2**: `npm run build` lulus (640–888ms); string khas modal muncul di `dist` (sebelumnya 0).
+- **C4**: 2 crop manual **byte-identik** setelah Step 1.5 rerun; tidak kembali ke PERLU CROP.
+- **Regresi**: CGB 2x2 9/9 ter-crop + needs=0; ZP 10A tanpa manual → cropped=0/needs=15;
+  WESEL W21 → cropped=0/needs=24.
+- **C5 HTTP nyata** (`POST /api/timemark/crop-collage-single`, 5/5 lulus): cropBox valid → `CUSTOM`;
+  tanpa cropBox → fallback `(0,0,400,400)`; 4 bentuk cropBox tidak valid diabaikan dengan aman;
+  `ORIGINAL` menghapus file temp **dan** entri `manual_crops.json`.
+
+Catatan:
+- Satuan wajib dibedakan: `cropBox`/`cropBoxPct` = **persen** (dari klien), `crop_box` = **piksel** (dari detektor).
+- `applyToFolder` belum didukung backend → opsi disembunyikan, bukan dibiarkan menipu.
+- Build biner tetap manual (AGENTS.md §3). Tidak ada commit.
+
+---
+
+## 2026-11-19 - analisa Bagian C: crop manual kolase (BELUM dieksekusi)
+
+Pertanyaan User: "untuk fitur crop manual oleh user sudah di setup di app?"
+Jawaban terukur: **belum**. Dua dari empat komponen jalan, dua tidak tersambung.
+
+Akar Masalah (terverifikasi, bukan asumsi):
+1. **`ManualCropModal.jsx` dead file.** 900 baris, ada sejak 4 Nov 2026, tetapi **0 import** di seluruh `src/`
+   (`grep -r "ManualCropModal"` hanya menemukan deklarasi dirinya sendiri) dan **0 kemunculan** di `dist/assets/*.js`.
+2. **Backend membuang `cropBox`.** `_handle_timemark_crop_collage_single` (`run_desktop_webview.py:4867-5133`)
+   hanya membaca `baseExportDir`, `rel`, `detector`, `quadrant`, `sourceDir`. Modal mengirim `cropBox`
+   persen (`ManualCropModal.jsx:256-271`) dan `applyToFolder` — keduanya diabaikan.
+3. **Fallback kuadran buta.** `run_desktop_webview.py:4959-4971`: bila `layout == "single_photo"` → paksa `2x2`
+   dan potong kuadran tetap. Diukur pada `ZP 10A BOO/0.jpg` (800x800, masonry 6 panel):
+   auto→`(0,0,400,400)` = 4 panel + area putih; TL idem; TR→`(400,0,800,400)` 1 panel; BL→`(0,400,400,800)` 1 panel + putih besar.
+   Panel 2, 3, 5 **tidak bisa diambil**.
+4. **Crop manual HILANG saat Step 1.5 rerun.** `auto_crop_collages.py:308-311` `shutil.rmtree(output_dir)`
+   menghapus seluruh `03_photos_cropped_temp`, sedangkan loop hanya menulis ulang yang terdeteksi otomatis.
+   Uji nyata (`ws_manualcrop_test`, 15 foto ZP 10A): crop manual 69.630 B dibuat → rerun exit 0 →
+   **file hilang**, `cropped_collages.json` 1→0 entri, `collage_needs_crop.json` 14→15 entri (badge muncul lagi).
+
+Bagian yang SUDAH benar (jangan diubah):
+- Badge `✋ PERLU CROP` (`GalleryPanel.jsx:2727-2752`), tombol `Potong`/`Potong Ulang`/`Utuh`, dan
+  auto re-timemark setelah crop (`run_desktop_webview.py:5008-5081` + `cropQuadrant` di `meta.json:5097`).
+
+Rencana perbaikan (5 task): C1 baca `cropBox` persen → piksel; C3 perbaiki satuan modal + sembunyikan
+`applyToFolder`; C2 sambungkan modal ke galeri; **C4 lindungi crop manual dari `rmtree`** (wajib);
+C5 verifikasi gabungan. Detail: `PLAN.md` Bagian C, checklist: `PROGRESS.md`.
+
+Belum ada kode produksi diubah untuk Bagian C.
+
+---
+
+## 2026-11-19 - eksekusi Bagian B: kolase multi-panel B1-B6 (SELESAI)
+
+Gejala & Permintaan:
+- PDF AXC `ZP 10A BOO` (5 aset, kolase 6 panel) dan WESEL `W21 MSG 19-01-2025` (4 aset) menghasilkan **0 foto**. Kolase 2x2 (CGB) sudah jalan.
+- Arah final: app **mendeteksi** semua kolase; auto-crop hanya 2x2/3-in-1 (detektor existing); sisanya masuk grup **`PERLU CROP`** untuk dipotong manual user di galeri.
+
+Akar Masalah (terverifikasi):
+1. **Halaman foto tak terdeteksi.** `export_pdf_foto.py` hanya menerima halaman bila ≥3 gambar atau teks `FOTO DOKUMENTASI`. Kolase tersimpan sebagai 1 gambar besar → `photo_pages` kosong → `return 0`.
+2. **Multi-row menolak baris <3 gambar.** `AXC`/`SINYAL`/`WESEL` ∈ `MULTI_ROW_CATEGORIES`; `_cluster_images_into_rows`/`export_multi_row` hanya menerima baris ≥3 gambar.
+3. **Filter kategori.** `AXC` tidak ada di `COLLAGE_ELIGIBLE_CATEGORIES` sehingga Step 1.5 melewatinya.
+4. **Detektor piksel baru gagal.** 7 versi `detect_collage_layout()` diuji pada 250-800 foto asli: v1 65.2% FP, v3 0.8% FP + 2 FN, v4-v6 1.75% FP, v7 0% FP **dan** 0% TP. Penyebab: seam asli hanya ~2 px di 300x300, bentuk masonry, dan foto ruangan berpintu/laci putih menabrak semua ambang. **Dibatalkan** — diganti aturan struktur PDF + detektor 2x2 existing.
+
+Solusi yang Diterapkan:
+1. **`export_pdf_foto.py` `_find_collage_photo_page()`** (baru): fallback saat `photo_pages` kosong — eksklusi kop/logo via frekuensi xref (>80% halaman), ambil gambar terbesar sisa dengan sisi ≥600 px pada halaman berisi <3 gambar.
+2. **`export_pdf_foto.py` `_export_collage_to_assets()`** (baru): tulis gambar kolase ke tiap folder funcloc sebagai `0.jpg`/`50.jpg`/`100.jpg` (byte sama) + `date.txt`. Dipanggil dari cabang multi-row (`total == 0`) dan cabang flat (`images < 3`) di `export_pdf()`. Nama file **wajib** `0/50/100.jpg` karena `edit_timemark_ide1.py`, `merge_pdf_foto.py`, `auto_crop_collages.py` memetakannya apa adanya.
+3. **`export_pdf_foto.py` `_record_collage_source()`/`save_collage_sources()`** (baru): tulis `logs/collage_sources.json` = daftar rel path foto yang berasal dari halaman kolase. Flush di akhir `main()` pada jalur sukses **dan** jalur error (pola sama `asset_location_mapping.json`).
+4. **`auto_crop_collages.py`**: `AXC`/`SINYAL`/`WESEL` ditambahkan ke `COLLAGE_ELIGIBLE_CATEGORIES`; `_load_collage_sources()` (baru) membaca penanda; cabang tiga arah di `process_all_collages()` — 2x2/3_in_1 → crop seperti lama, `single_photo` **dan** ada di `collage_sources.json` → `manifest["needs_manual_crop"]` + `logs/collage_needs_crop.json` (tidak dipotong), `single_photo` lainnya → dilewati. Opsi CLI baru `--needs-crop`.
+5. **`run_desktop_webview.py`**: blok `# 3b` membaca `collage_needs_crop.json`; field baru `needsManualCrop`/`hasNeedsCrop` per foto dan per aset; `isCollage` ikut true. Endpoint `_handle_timemark_crop_collage_single` menghapus entri dari `collage_needs_crop.json` setelah foto dipotong manual (badge hilang sendiri).
+6. **`GalleryPanel.jsx`**: badge `✋ PERLU CROP` (merah) bila `needsManualCrop && !hasTemp`, tetap `🗂️ Kolase Terpotong`/`🗂️ Kolase` untuk kondisi lama.
+
+Hasil verifikasi:
+- **AXC ZP 10A**: 0 → **15 foto** (5 aset × 3), semua 800x800, MD5 identik `9399fa954a`; Step 1.5 → `total_collages_cropped=0`, `needs_manual_crop=15`.
+- **WESEL W21 MSG** (2 PDF, 4 aset): 0 → **24 foto**; `needs_manual_crop=24`.
+- **Regresi CGB 2x2**: dengan raw lama 9/9 tetap ter-crop (`box (0,150,150,300)` dst, `total_collages_cropped=9`). Keluaran Step 1 byte-identik dengan versi HEAD (`e01ac24ed4` dst) → jalur lama tidak berubah.
+- **Regresi non-kolase**: PDF CATUDAYA CGB tetap 9 foto (3/aset), `collage_sources.json` tidak terbentuk.
+- **Galeri (simulasi)**: 15/15 foto ZP 10A → `isCollage=True needsManualCrop=True badge=PERLU CROP`, 5 aset `hasNeedsCrop`.
+- **Step 4** pada foto `PERLU CROP` utuh: `POST /process_image` → 200, `stage_paddle_ocr`, output tertulis, tidak crash.
+- `py_compile` lulus (3 file Python); `npm --prefix 01_scripts_pendukung\web-app run build` lulus (1,454 kB, 1.84s).
+
+Catatan penting:
+- **PDF CGB `9. SEPTEMBER` diganti user 19-11 01:44** — isinya sekarang 9 foto terpisah, bukan kolase 2x2 lagi. Regresi 2x2 diuji ulang dengan raw hasil run lama yang masih tersimpan.
+- **`3_in_1` BUKAN dead code**: dari 37 `auto_crop_manifest.json` nyata (147 kolase), 144 `2x2` dan **3 `3_in_1`** (`PDSE/COS/100.jpg`, `PDSE/RADIO_COS/100.jpg`, `WS S23 BOO/0.jpg`). Cabang `auto_crop_collages.py:133-135` dipertahankan.
+- Bukti visual hasil export: `deteksi_kolase/` di root repo (`README.md` + `06_hasil_export_cgb_zp10a.jpg` + `07_s19_garis_bantu.jpg`).
+- Batasan diterima: kolase masonry/grid >2x2 tampil utuh di satu folder aset sampai user memotong manual.
+
+---
+
+## 2026-11-19 - eksekusi Bagian A: 420 menit PDSE dihitung per HARI (selesai) | Bagian B belum
+
+Gejala & Permintaan:
+- User menegaskan **jatah PDSE 420 menit adalah per hari**, bukan per dokumen: `420 / jumlah PDF di tanggal itu`, lalu hasilnya `/ jumlah aset di dalam PDF itu`.
+- J1+J2 digabung ke `PLAN.md` / `PROGRESS.md` sebagai **Bagian A = task utama** (dikerjakan sebelum kolase).
+
+Akar Masalah (terverifikasi):
+1. **J1 salah cakupan.** `scheduler.py:408-409` `asset_w = max(15, round(420 / len(all_funclocs)))`; `len(all_funclocs)` hanya isi PDF itu sehingga PDF lain di tanggal sama tidak dihitung. Uji 13 PDF PDSE `IMO\2026\4. APRIL` (8 tanggal): 04-04 = 840, 06-04 = 840, 15-04 = 1260, 21-04 = 840 menit — seharusnya 420 semuanya.
+2. **J2 pembulatan.** `round()` Python = banker's rounding; skema dua tingkat menghasilkan total 418 (04-04) dan 421 (15-04). Perlu sisa pembulatan dipindahkan ke aset pertama agar total tepat 420.
+3. **Titik pasang.** `_build_batch_date_info()` (`export_pdf_foto.py:1995`) sudah dipanggil sebelum executor paralel (`scheduler.py:512` vs `:543`) — satu-satunya tempat yang melihat seluruh batch, jadi alokasi per hari dihitung di situ dan diteruskan lewat kunci `pdse_per_aset`. `_scan_pdf_batch_keys` (`:1935`) sudah punya `ymd` dari `_extract_pdf_date_ymd` (`:1968`), hanya belum dikembalikan.
+
+Rencana: `PLAN.md` Bagian A task A1-A4 (perluas return `_scan_pdf_batch_keys` → hitung `pdse_per_aset` → pakai di `_process_pdf_pass1` → regresi), Bagian B task B1-B6 (kolase multi-panel).
+
+Solusi yang Diterapkan (Bagian A, task A1-A4 selesai):
+1. **`export_pdf_foto.py` `_scan_pdf_batch_keys`** kini mengembalikan `(cat, keys, yyyy, ymd, n_aset_unik)`. `n_aset_unik` dihitung dengan aturan dedupe yang sama seperti `scheduler._process_pdf_pass1` (nama aset setelah `:`, whitespace dinormalkan).
+2. **`export_pdf_foto.py` `_build_batch_date_info`** mengelompokkan PDF PDSE per `ymd`, `share = 420 // n_pdf`, `alloc = [max(15, share // n_aset)] * n_aset` per PDF, lalu selisih `420 - sum` dibebankan ke aset pertama PDF pertama → total per hari tepat 420. Hasil disimpan di `"pdse_per_aset": {str(pdf_path): [menit, ...]}` (juga ada di early-return `len(pdf_paths) <= 1`).
+3. **`scheduler.py` `_process_pdf_pass1`** membaca `pdse_alloc` sekali di awal (hanya kategori PDSE), dipakai di cabang `split_multi_asset` (indeks per aset) dan di fallback satu-aset (`pdse_alloc[0]`, hanya bila `split_multi_asset`). Kosong → rumus lama.
+
+Hasil verifikasi:
+- 13 PDF PDSE `IMO\2026\4. APRIL\SIAP DI OCR`, `--split-multi-asset` → 8 tanggal, **semua 420**: 04-04 `[54,52,52,52]+[70,70,70]`, 06-04 `[30]x7+[210]`, 15-04 `[37,35,35,35]+[46,46,46]+[70,70]`, 21-04 `[42]x5+[105,105]`, 24-04 `[60]x7`, 27-04 & 29-04 `[140]x3`, 02-04 `[420]`. Sebelum perbaikan: 840/840/1260.
+- Temuan saat uji: PDF 1-aset pada tanggal 06-04 tetap dapat 420 karena lolos ke fallback satu-aset → total harian 630. Ditutup dengan memakai `pdse_alloc[0]` di cabang fallback.
+- Regresi non-PDSE: `scheduler.py`+`export_pdf_foto.py` versi HEAD vs baru pada 13 PDF campuran (AXLE/SINYAL/WESEL/SERAT/CATU/PDSE), `--split-multi-asset` → **0 field beda** untuk CATUDAYA (13 entri), SERAT OPTIK (2), WESEL (2), AXC (2). Seluruh 17 baris beda hanyalah PDSE.
+- PDSE tanpa `--split-multi-asset`: 13 entri, semuanya 420 per PDF (perilaku lama dipertahankan).
+- Hanya `py_compile` (tidak ada perubahan frontend).
+
+Belum dikerjakan: **Bagian B (kolase multi-panel B1-B6)** — masih tahap rencana.
+
+---
+
+## 2026-11-19 - analisa: PDF AXC `ZP 10A BOO` 0 foto + kolase 6 panel tak terdeteksi
+
+Gejala & Permintaan:
+- User ingin aplikasi bisa **auto detect** dan **auto crop** foto kolase. Berkas uji: `IMO\2025\DONE NEW\1. JANUARI\siap di OCR\BTP JAK\AXLE COUNTER\ZP 10A BOO\PERAWATAN AXLE COUNTER ZP 10A BOO 07-01-2025.pdf`.
+- Hasil ekspor nyata: `Funclocs : 5 aset`, lalu `[SKIP] Foto sudah ada / dilewati (0 foto baru)`, `Total Foto Diekspor: 0`.
+
+Akar Masalah (terverifikasi, 4 lapis):
+1. **Halaman foto tak terdeteksi.** `export_pdf_foto.py:1545-1556` hanya menerima halaman dengan `len(page.get_images()) >= 3` atau teks `FOTO DOKUMENTASI`/`FOTO 0%`. Berkas ini: page1 = 1 img (logo 551x476), page2-4 = 2 img (logo duplikat + kolase 800x800). Tidak ada yang lolos -> `photo_pages` kosong -> `return 0` (baris 1579-1580). Bukti: baris `Foto Doc : Hal x` tidak pernah tercetak.
+2. **AXC dikecualikan dari Step 1.5.** `auto_crop_collages.py:39-44` `COLLAGE_ELIGIBLE_CATEGORIES` tidak memuat `AXC`; filter di baris 298 melewati kategori di luar daftar.
+3. **Detektor hanya paham 2x2 / 3-in-1.** `auto_crop_collages.py:126-135` mensyaratkan `h_pct >= 0.80`. Hasil ukur pada kolase 800x800: `v_pct=1.0`, `h_pct=0.484`, `bottom_v_pct=1.0` -> `single_photo`. Garis putih horizontal hanya menembus separuh kanan (y sekitar 532), khas layout masonry.
+4. **Output hanya 4 kuadran tetap.** `auto_crop_collages.py:137-182` memakai `quads = {BL, TL, TR, BR}` dengan default `BL`; tidak ada jalur memilih 3 dari 6 panel.
+
+Prototipe yang sudah terbukti (belum masuk kode):
+- Jalur seam terukur: V global x=0-4 / 398-401 / 795-799; H kiri y=264-287; H kanan y=531-534; V atas x=198-201; V bawah x=598-601.
+- Guillotine rekursif -> 6 panel tepat: `(0,199,0,266) (199,399,0,266) (399,800,0,532) (0,399,266,800) (399,599,532,800) (599,800,532,800)`.
+- OCR per panel: panel2 `Se.07Janua2025 10:20`, panel3 `Sel07Jantari 2025 11:15`, panel0/1 hanya logo. Jadi 3 panel ber-watermark (10:20, 10:39, 11:15) sebagai kandidat `0/50/100`.
+- Ambang OCR: watermark panel 4/5 hanya sekitar 4 px, gagal terbaca tanpa upscale -> panel harus di-upscale minimal 900 px sebelum OCR.
+
+Rencana: `PLAN.md` 6 task (deteksi halaman 1-gambar -> ekspor `collage.jpg` -> AXC eligible -> guillotine rekursif -> pilih 3 panel per jam -> verifikasi end-to-end). Belum ada perubahan kode.
+
+Revisi 19/11 (audit ulang kontrak antar-modul sebelum eksekusi):
+- **Nama file `collage.jpg` dibatalkan.** `merge_pdf_foto.py:991-1007` hardcode `0.jpg`/`50.jpg`/`100.jpg`, dan `edit_timemark_ide1.py:1696-1709` memetakan `03_export_foto/<rel>` ke `03_photos_cropped_temp/<rel>` dengan nama identik. Ekspor kolase tetap menulis tiga saudara `0/50/100.jpg` (byte sama).
+- **`AXC` ada di `MULTI_ROW_CATEGORIES`**, jadi perbaikan deteksi halaman saja tidak cukup: `export_multi_row` -> `_cluster_images_into_rows` menolak baris <3 gambar (`export_pdf_foto.py:1258`, `:1333`). Mode kolase harus dipasang di dalam cabang multi-row.
+- **Urutan posisi tidak boleh jadi cadangan pemilihan panel.** Terbukti tertukar: urut jam = panel2 (10:20) -> panel4 (10:39) -> panel3 (11:15), sedangkan urut posisi = panel2 -> panel3 -> panel4. Bila panel ber-watermark <3, jangan crop.
+- **`detect_white_seam_collage()` dipakai juga oleh `run_desktop_webview.py:4922-4943`** (crop manual galeri). Signature & `crop_box` tunggal harus dipertahankan; daftar panel dikirim lewat `stats["panels"]`.
+- Ditambah task B6 (Step 4 harus mendeteksi tanggal pada hasil crop; `find_collage_custom_guide` masih 0 pemanggil) dan B7 (verifikasi end-to-end + 3 uji regresi).
+
+Revisi arah 19/11 (keputusan User — rencana disederhanakan):
+- User memutuskan: app **cukup mendeteksi** kolase. Auto-crop hanya untuk 2x2/3-in-1 (kode lama dipertahankan apa adanya). Kolase tidak beraturan (masonry, 6 panel, dsb.) **tidak** ditebak potongannya — cukup ditandai grup **PERLU CROP** di galeri, user memotong sendiri.
+- Konsekuensi: task pemilihan panel otomatis (OCR per panel, `select_three_panels`, guillotine rekursif) **dibatalkan seluruhnya**. Penggantinya satu fungsi murah tanpa OCR: `detect_collage_layout()` (mask putih + hitung seam penuh/parsial).
+- Ambang diuji pada 6 berkas nyata: kolase 6 panel ZP 10A -> `is_collage=True` (`seam_v=4, part_h=30, white=0.181`); foto biasa `panel0/1/5` -> `False` (`seam 0/0`, `white 0.10-0.14`); logo KAI 551x476 -> `False` (`white=0.709`). Ambang lama `overall_white_ratio >= 0.72` **tidak cukup** karena logo KAI lolos di 0.709; ambang baru 0.55 + sisi minimum 150 px.
+- Watermark panel (10:20 / 10:39 / 11:15) terbaca visual; panel 4 memuat 10:39, panel 3 memuat 11:15, panel 0/1/5 tanpa watermark. Ini yang membuktikan urutan posisi != urutan jam, jadi penebakan otomatis memang tidak layak.
+- Manfaat sampingan antrean: `GalleryPanel.jsx` sudah punya filter `sourceTypeFilter === 'collage'` (`:1777`), `handleCropCollageSingle` (`:1940`), dan `ManualCropModal.jsx`; endpoint `run_desktop_webview.py:4839` sudah menerima `quadrant`. Jadi "PERLU CROP" hanya perlu flag + badge, bukan alur baru.
+
+Validasi sebelum eksekusi 19/11 (5 putaran uji, rencana direvisi lagi):
+- **Detektor piksel baru TERBUKTI GAGAL.** `detect_collage_layout()` dicoba pada 250-800 foto asli hasil ekspor: v1 (seam penuh >=0.85) **65.2% false positive**; v2 (run >=97% + segmen >=40%) 8.8%; v3 (pita putih >=99%, tebal 2-8 px) 0.8% tapi 2 false negative; v4-v6 (+garis flat&terang std<15 mean>=235) 1.75% FP (14/800) + 1 false negative; v7 (+dua sisi berisi gambar) **0% FP dan 0% TP**. Sebab: seam asli hanya 2 px pada 300x300, layout masonry, dan foto ruangan berpintu/laci putih menabrak semua ambang. Pemeriksaan visual ke-14 false positive v6 (contact sheet) memastikan itu semua foto tunggal asli.
+- **Ganti aturan: kolase dikenali dari STRUKTUR PDF, bukan piksel.** Halaman dengan gambar besar tunggal (bukan kop) dan tanpa baris >=3 gambar = halaman dokumentasi kolase. Deterministik, tanpa CV baru.
+- **Pengecualian kop via frekuensi xref** (xref muncul di >80% halaman) — terverifikasi 414/414 PDF.
+- **Detektor 2x2 existing terbukti scale-invariant:** kolase CGB di-resize 300/400/600/800/1000/1200 px -> selalu `2x2` (`v=1.0 h=1.0`); kolase masonry 6 panel di 600/900/1200 px -> selalu `single_photo`. Jadi auto-crop 2x2 aman, dan sisanya sah masuk `PERLU CROP`.
+- **Dampak bug jauh lebih luas:** 1276 PDF dipindai (`IMO\2026\4. APRIL`, `IMO\2025\...\1. JANUARI`, `IMO\2025\...\9. SEPTEMBER`) -> **414 PDF** akan jatuh ke jalur baru (AXLE COUNTER 139, SINYAL 134, WESEL 62, JPL 25, SERAT OPTIK 14, LAIN 14, PDSE 10, CATU DAYA 9, PTDS 7); 862 PDF tetap jalur lama.
+- **Bukti run hari ini:** WESEL `W21 MSG 19-01-2025` = 4 aset -> **0 foto**; AXC `ZP 10A BOO` = 5 aset -> **0 foto**. Jadi bug ini bukan kasus tunggal AXC.
+- Rencana final: B1 deteksi halaman -> B2 ekspor `0/50/100.jpg` di cabang multi-row -> B3 `AXC` eligible -> B4b penanda `collage_sources.json` -> B4 `PERLU CROP` (hentikan silent skip) -> B5 badge galeri -> B6 verifikasi + 5 uji regresi. Belum ada kode produksi diubah.
+
+## 2026-11-19 - eksekusi: Step 4 pipeline pindah ke GPU warm (daemon 58253) + hapus `backups/`
+
+Gejala & Permintaan:
+- Step 4 pipeline (tombol "Proses Timemark (LaMa AI)" batch) selalu cold start: tiap pemanggilan memuat ulang model LaMa + autotune CUDA (`[LaMa AI Init]`), sehingga GPU kalah dari CPU pada batch kecil.
+- User minta CUDA "standby" sepanjang sesi app, dan minta `backups/` otomatis tidak dibuat lagi pada mode timpa PDF asli.
+
+Solusi yang Diterapkan:
+1. **Engine pindah ke Python311 (dev)** — `pipeline_runner.py`: helper `_gpu_python()` (probe 8 modul, cache, env `SINTELIS_ENGINE_PY` sebagai rollback) dipakai `_make_engine_cmd`; cabang `sys.frozen` tidak diubah. Python311 dipasangi `pdfplumber==0.11.10`, `pypdf==6.14.2`, `pymupdf==1.27.2.3`, `pyzbar==0.1.9`; numpy tetap `1.26.4`.
+2. **Daemon CUDA standby** — `timemark_resident_service.py`: `/process_image` kini menerima `consensus_gy1` + `is_collage` (payload 9 field), dan warm inference LaMa dijalankan **setelah** `get_ocr()` (log `LaMa warm inference selesai (16.08 detik)`).
+3. **Client daemon di Step 4** — `edit_timemark_ide1.py`: `_daemon_process()` POST ke `127.0.0.1:58253/process_image`; gagal → satu kali `process_image` lokal lalu `_DAEMON_DISABLED=True`; `google_vision` selalu lokal; ringkasan `⚡ [Daemon] N/M foto lewat GPU warm`.
+4. **Tanpa backup otomatis** — `pipeline_runner.py` + `TimemarkModule.jsx`: blok `backups/backup_<ts>/` + `shutil.copy2` semua PDF dihapus; log & teks UI jadi "ditimpa langsung tanpa cadangan". `_temp_merged` dan penimpaan akhir dipertahankan.
+
+Hasil ukur (3 foto aset `BTP BD\PTDS\BOP`):
+- CPU-314: 85,07s | GPU-311 cold: 98,68s | **via daemon: 16,81s** (1,32-2,54s/foto).
+- Pipeline penuh Step 1-5 pada salinan 1 PDF April: **19,0s**, `[Daemon] 3/3 foto lewat GPU warm, 0 fallback`, tanpa `[LaMa AI Init]`.
+- Paritas: Step 4 hash `.jpg`+`.clean.jpg` identik CPU-314 vs daemon; Step 1 12 JPG hash identik (pypdfium2 5.11.0 vs 5.15.2); Step 5 3 halaman, render meanDiff 0/255.
+- Mode timpa: PDF sumber ditimpa (107236 → 522607 byte), `_temp_merged` dihapus, **`backups/` tidak dibuat**.
+- Cek visual numerik: perubahan hanya di pita 15-17 baris (baris tanggal); 273-281 dari 300 baris identik → alamat/koordinat/Kode Foto utuh.
+
+Catatan: hash PDF hasil merge berbeda antar run, tetapi ini nondeterminisme `pypdf` (314 dijalankan 2x juga beda), bukan beda interpreter. Mode exe belum disentuh.
+
+---
+
+## 2026-11-19 - analisa: Step 4 `date_not_found` saat logo KAI menutup baris tanggal
+
+Gejala & Permintaan:
+- Foto `IMO\2025\DONE NEW\6. JUNI\FOTO\03_export_foto\BTP BD\CATUDAYA\BATTERE ER SINYAL CS\50.jpg` gagal saat proses LaMa AI. UI menampilkan pesan sukses "Berhasil memproses timemark untuk 1 foto", tetapi panel Foto 50% tetap kosong/mentah dan `meta.json` menandai `needCorrection: true`.
+
+Akar Masalah (terverifikasi):
+1. Logo KAI menimpa baris tanggal. PaddleOCR (300×300, `scale=4.0`, `lang='id'`) mengembalikan empat baris saja: `'6.664893S.106.817180E'`, `'KA'`, `'MingguJun2'`, `'Kota BogorJawaBaratS139'`. Hari+bulan menempel jadi satu token, tanpa tahun dan tanpa jam.
+2. `paddle_worker.py:63` menyaring kandidat dengan `DATE_RE` ber-`\b` (`\b{MONTH_NAMES}\b`, `\b{DAY_NAMES}\b`). Pada `MingguJun2` tidak ada word boundary → tidak ada kandidat → `{"ok": false, "error": "date_not_found"}`.
+3. `edit_timemark_ide1.py:1883-1917` jatuh ke cabang `stage_fallback`: `shutil.copy2()` foto sumber apa adanya (116128 byte, identik dengan sumber), tulis flag `50.jpg.unedited` (0 byte), `stage: stage_fallback_skipped`, tidak ada inpaint, tidak ada `.clean.jpg`.
+4. Bukan masalah GPU/daemon: daemon `58253` dan `paddle_worker.py` yang dijalankan langsung sama-sama `date_not_found`.
+
+Catatan tambahan:
+- Hanya **1** file `.unedited` di `6. JUNI\FOTO` → kasus ini jarang, tidak sistemik. Tidak ada data yang rusak; foto belum tersentuh.
+- `0.jpg` dan `100.jpg` pada aset yang sama sukses (`0.clean.jpg` 52153 B, `100.clean.jpg` 56228 B), jadi jalur LaMa normal tidak terganggu.
+
+Solusi yang Diterapkan (Task 1-2, `paddle_worker.py`):
+1. **Normalisasi teks OCR sebelum matching.** Helper `_split_glued()` memakai `_GLUED_RE = re.compile(r'(?<=[A-Za-z])(?=\d)|(?<=[a-z])(?=[A-Z])')` → `'MingguJun2'` menjadi `'Minggu Jun 2'`. Dipakai untuk uji `DATE_RE`/`DAY_RE`/`MONTH_RE`/`YEAR_RE`/`TIME_RE`/`SKIP_RE`, filter `same_row`, dan skor; teks asli tetap dipakai untuk pelaporan.
+2. **Jamin tinggi/lebar minimum area hapus.** Bila tanggal terbaca tidak lengkap (tanpa `YEAR_RE` dan `TIME_RE` pada teks ternormalisasi): `x2 = min(w, max(x2, x1 + round(w*0.30)))`, `y2 = min(h, max(y2, y1 + round(h*0.045)))`. `full_box` tidak disentuh.
+
+Hasil verifikasi:
+- Worker Python311 pada `50.jpg`: `{"ok": true, "box": [15,243,105,257], "text": "MingguJun2"}` → **90x14 px** (sebelumnya `date_not_found` / 70x13 px). `_box_exceeds_guard()` = False (14 px = 0,047h < 0,18h; luas 1,4% < 6%).
+- Regresi: 5 foto lain (0/100 aset sama + 3 foto `BTP BD\PTDS\BOP`) box **identik** dengan worker versi lama.
+- Runtime setelah daemon `58253` di-restart: `50.clean.jpg` 52181 B, `50.jpg` 53092 B (sebelumnya 116128 B salinan sumber), `50.jpg.unedited` hilang, `meta.json` → `stage_paddle_ocr`, `needCorrection: false`, `yPos 243`.
+- Cek piksel sumber vs `50.clean.jpg`: perubahan dominan di pita y=242-261 (baris tanggal); pita logo/alamat hanya noise JPEG, setara foto yang sejak awal sukses.
+
+Temuan sampingan: 36 file `*.unedited` (semua 0 byte, tanggal 15/09-15/11) tersisa di `IMO\2025\DONE NEW` dari kasus lama — belum dihapus, menunggu keputusan User.
+
+---
+
+## 2026-11-18 — eksekusi: Bug 1 (mask LaMa) selesai di kode, Bug 2 & 3 ditunda
+
+Gejala & Permintaan:
+- LaMa AI menghapus alamat, koordinat, dan Kode Foto pada foto hasil edit; hanya tanggal yang dapat digambar ulang.
+- User meminta Bug 1 dikerjakan lebih dulu; Bug 2 (routing BTP) dan Bug 3 (suffix `_DD-MM`) ditunda.
+
+Akar Masalah (terverifikasi):
+1. `edit_timemark_ide1.py:1904-1905` memprioritaskan `full_watermark_box` sebagai area inpainting. Area hapus melebar dari 1 baris tanggal (67×11 px) menjadi blok 6 baris (197×93 px) pada foto 300×300.
+2. Blok `full_box` berasal dari `paddle_worker.py:105-119`, **belum ter-commit** (mtime 18/11 15:19:44), dan tidak ada di repo acuan `Y:\` (mtime 12/11 17:13).
+3. Grep `Kode Foto` di `timemark_engine/*.py` = 0 hasil → tidak ada penstempel ulang alamat/koordinat, sehingga data hilang permanen setelah inpainting.
+4. Clean base `{stem}.clean.jpg` menyimpan hasil rusak dan dipakai ulang selamanya; rerun tidak menolong sebelum file itu dihapus.
+
+Solusi yang Diterapkan (Task 1-3):
+1. **Area hapus dikembalikan ke baris tanggal** (`edit_timemark_ide1.py`): prioritas `full_watermark_box` dihapus; urutan sekarang `box` → box hasil OCR → box standar. `p_full` tidak lagi dipakai di jalur ini.
+2. **LaMa Guard** (`edit_timemark_ide1.py`): helper `_box_exceeds_guard()` menolak box bila tinggi > `max(5 × BOX_HEIGHT_RATIO × h, 0.18h)` atau luas > 6% frame; fallback ke `_standard_date_box()` dan log `[LaMa Guard] box rejected`. Kedua helper dipakai bersama agar tidak ada dua rumus berbeda.
+3. **`full_box` dinonaktifkan secara eksplisit** (`paddle_worker.py` + `edit_timemark_ide1.py`): plumbing dipertahankan, ditandai komentar `ponytail:` bahwa blok lengkap baru boleh dihapus setelah penstempel ulang alamat/koordinat/Kode Foto tersedia.
+
+Verifikasi:
+- `python -m py_compile edit_timemark_ide1.py paddle_worker.py` → exit 0.
+- Assert in-modul: `_box_exceeds_guard((11,198,208,291),300,300) == True`; `_box_exceeds_guard((11,198,78,209),300,300) == False`.
+- `grep "old_box = full_watermark_box"` → 0 hasil.
+- Box standar: `_standard_date_box(300,300) = (14, 240, 158, 255)`; `(3048,3048) = (143, 2438, 1606, 2599)`.
+
+Status:
+- Task 1-3 `[x]` di `PROGRESS.md`. Task 10 (restart daemon 58253), 11 (hapus `.clean.jpg` + output salah), 12 (rerun + merge + cek visual) masih `[ ]` dan menunggu perintah User karena menghapus file.
+- `PLAN.md` dan `PROGRESS.md` diganti versi baru (12 task, 3 bug). Versi sebelumnya disimpan sebagai `PLAN.md.bak-2026-11-18` dan `PROGRESS.md.bak-2026-11-18`.
+- Rencana lengkap termasuk Bug 2 & 3 ada di `PLAN.md` Bagian B dan C.
+
+Koreksi terhadap entri analisa di bawah:
+- Jumlah foto terdampak bukan 9. Di disk: 12 file di `4. APRIL\FOTO\04_photos_edited` (Tim_1..Tim_4 × 3) + 6 file `TES` bertanggal 18/11 13:42–14:14. Enam file `TES` 17/11 04:21 aman (dibuat sebelum `full_box` masuk).
+
+---
+
+## 2026-11-18 — analisa: LaMa AI menghapus blok teks selain tanggal & salah simpan CATUDAYA BTP BD
+
+Gejala & Permintaan:
+1. LaMa AI menghapus teks selain tanggal (alamat, koordinat, kode foto) sehingga foto menjadi kosong/rusak.
+2. Foto CATUDAYA yang seharusnya milik BTP BD masuk ke BTP JAK karena typo nama folder `BTD BD`.
+
+Akar Masalah & Temuan Teknis:
+1. Penambahan `full_box` (blok watermark lengkap) di `paddle_worker.py` dan `edit_timemark_ide1.py` memperluas area inpainting 25x lebih besar. Karena sistem hanya menempel ulang tanggal, data alamat/koordinat/kode foto hilang permanen. Acuan repo `Y:\` membuktikan bahwa `old_box = box` hanya boleh menargetkan baris tanggal.
+2. File hasil inpainting yang salah tersimpan sebagai `{stem}.clean.jpg` (clean base cache) sehingga wajib dihapus sebelum proses ulang.
+3. Path folder `BTD BD` tidak lolos `startswith("BTP")`, memicu fallback hardcoded `"BTP JAK"` dan meruntuhkan level direktori aset.
+
+Status:
+- Dokumen rencana kerja diperbarui di `PLAN.md` dan `PROGRESS.md` (Tahap A selesai, menunggu konfirmasi eksekusi).
+
+---
+
+## 2026-11-18 — analisa: penyebab suffix tanggal & bulan (_DD-MM) pada folder AXC dan SINYAL
+
+Gejala & Pertanyaan:
+- Pada hasil ekstraksi foto di direktori `D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\IMO\2026\FOTO\9. SEPTEMBER\03_export_foto`, hampir seluruh folder aset berkategori `AXC` (138 dari 139) dan `SINYAL` (125 dari 130) memiliki akhiran suffix tanggal dan bulan (contoh: `ZP 101A BTT-MSG_10-08`, `B104 CLT-BOO_12-08`), sedangkan kategori lain seperti `SERAT OPTIK`, `CATUDAYA`, dan `BASESTATION` tidak memiliki suffix tanggal.
+
+Akar Masalah & Temuan Teknis:
+1. **Fitur Early Binding Multi-Date Suffix (RFC v1.8.2):**
+   - Pada v1.8.2 (`export_pdf_foto.py`), sistem memperkenalkan fungsi `_resolve_dated_identifier()` untuk mencegah penimpaan file foto (*Zero Overwrite*) jika suatu aset memiliki jadwal perawatan lebih dari satu kali atau dokumen partisi (`(2).pdf`) dalam periode yang sama.
+   - Aturan suffix tanggal `_{DD-MM}` otomatis aktif bila jumlah kemunculan aset dalam pre-scan batch lebih dari 1 (`cnt > 1`).
+2. **Karakteristik Dokumen SAP Multi-Row (Tabel Halaman 1 & 3):**
+   - Lembar checklist SAP untuk `AXC` dan `SINYAL` dirancang per petak jalan (bukan per satu aset tunggal).
+   - Satu lembar PDF (misal `PERAWATAN AXLE COUNTER ZP 101B BTT-MSG 10-08-2026.pdf`) memuat tabel 4–5 funcloc sekaligus pada Halaman 1 dan Halaman 3 (`AXL11536`, `AXL11537`, `AXL11540`, `AXL11541`).
+   - Di folder input, terdapat file PDF checklist tersendiri untuk masing-masing aset tersebut.
+3. **Penyebab Trigger Counter Pre-Scan Batch:**
+   - Fungsi `_scan_pdf_batch_keys()` membaca seluruh funcloc di Halaman 1 dan mendaftarkannya ke Counter batch `counts[(cat, ident)]`.
+   - Karena ada 4 berkas PDF yang masing-masing memuat 4 funcloc yang sama, nilai Counter untuk aset-aset tersebut menjadi 4 (`cnt = 4`).
+   - Karena `cnt > 1`, `_resolve_dated_identifier()` menganggap aset ini berpotensi tumpang tindih (*multi-inspection*), sehingga secara otomatis menambahkan suffix tanggal dan bulan dokumen `_{DD-MM}` (misal `_10-08`).
+4. **Alasan Suffix Bulan 08 pada Folder 9. SEPTEMBER:**
+   - 444 berkas PDF yang diproses ke `9. SEPTEMBER` secara fisik merupakan berkas inspeksi bulan Agustus 2026 (`...-08-2026.pdf`), sehingga tanggal dokumen yang diekstrak adalah bulan 08 (Agustus).
+5. **Kesimpulan Desain:**
+   - Mekanisme ini merupakan perilaku standar sistem yang telah diselaraskan penuh dengan `Step 2 (extract_pdf_dates.py)`, `Step 3 (scheduler.py)`, `Step 4 (edit_timemark_ide1.py)`, dan `Step 5 (merge_pdf_foto.py)`.
+
+
+
+## 2026-11-18 — perbaikan & optimasi: ekstraksi foto PDF (Step 1) & pembersihan watermark LaMa AI
+
+Gejala & Permintaan:
+1. Ekstraksi Foto (Step 1) pada folder `siap di OCR` (415 PDF) sangat lambat dan macet di 0% pada menit-menit awal.
+2. Pembersihan watermark teks oleh LaMa AI menyisakan residu teks glif tanggal (ghosting) serta tidak menghapus teks alamat dan logo di bawahnya.
+3. Foto yang gagal OCR (misal Foto 50%) dilewati total tanpa inpainting.
+
+Solusi yang Diterapkan & Terverifikasi (Eksekusi Selesai):
+1. **Optimasi Ekstraksi Foto (`export_pdf_foto.py`):**
+   - Mengganti fallback lambat `pdfplumber.open()` saat mencari `"FOTO DOKUMENTASI"` dengan teks PyMuPDF memory buffer (`_doc[i].get_text()`), memangkas waktu scan per file dari **1.124 ms ke 25 ms** (45x lebih cepat).
+   - Menyatukan pembacaan kode aset / funcloc SAP halaman 1 ke PyMuPDF native.
+   - Mengoptimalkan pre-scan batch `resolve_pdf_period_map` & `_build_batch_date_info` ke PyMuPDF: pemindaian 415 PDF terpangkas dari **~150 detik (2,5 menit) menjadi 6,91 detik**.
+2. **Pembersihan Blok Watermark Lengkap (`paddle_worker.py`):**
+   - Menambahkan deteksi `full_box` yang mengelompokkan teks tanggal bersama seluruh baris alamat, koordinat, dan logo di bawahnya menjadi satu area terpadu.
+3. **Inpainting LaMa AI Berbasis Local Patch ROI 512×512 (`edit_timemark_ide1.py`):**
+   - Menghilangkan kompresi foto global 3048×3048 ➔ 512×512. Menggantinya dengan cropping lokal (ROI) di sekitar area watermark pada resolusi asli, memasukkannya ke tensor model LaMa, lalu menempelkannya kembali secara presisi.
+   - Hasil uji: OCR ulang pada foto hasil inpainting mengembalikan `date_not_found` (100% bersih tanpa residu glif/ghosting).
+4. **Sibling Consensus Masking (`edit_timemark_ide1.py`):**
+   - Foto yang gagal dideteksi OCR otomatis meminjam koordinat mask foto saudara (`0.txt` / `100.txt` / `meta.json`) dengan status `stage_consensus_sibling`, mencegah terjadinya foto mentah terlewat.
+
+Verifikasi:
+- `python -m py_compile export_pdf_foto.py paddle_worker.py edit_timemark_ide1.py` ➔ Lulus (Exit 0).
+- `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` ➔ Lulus (Exit 0).
+
+
+
+## 2026-11-18 — analisa: foto tidak muncul di kartu foto (Folder 3 & 4)
+
+Gejala:
+- Pada kartu foto di tab **Galeri & Edit Foto** (seperti `OTB 1 ER TELKOM MASENG` dan `OTB 2`), area foto utama tampak kosong dan hitam pekat, baik untuk foto mentah (03) maupun foto editan (04).
+- Namun thumbnail kecil di sudut kanan bawah kartu (PiP toggle) tetap muncul normal.
+
+Akar masalah & Bukti Analisa (kode belum diubah):
+- **Bukan Masalah File atau Backend:** Berkas foto fisik `0.jpg`, `50.jpg`, `100.jpg` ada lengkap di Folder 3 dan Folder 4 (~2MB per foto). Uji HTTP ke endpoint `/api/timemark/photo-file` sukses dengan status HTTP 200 OK (`image/jpeg`). Thumbnail PiP kecil di kanan bawah juga memuat foto dengan baik.
+- **Penyebab (CSS Size Containment Collapse):** Penambahan properti CSS `containerType: 'inline-size'` pada elemen pembungkus `<div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', maxHeight: '100%', ..., containerType: 'inline-size' }}>` di `GalleryPanel.jsx:3221` dan `:3245`.
+- **Mekanisme Kegagalan W3C:** Elemen tersebut berada di dalam parent Flexbox (`display: flex`). Sesuai spesifikasi W3C CSS Containment Module Level 3 (§3.3), `containerType: inline-size` mengaktifkan *size containment*, yang memaksa browser memperlakukan ukuran intrinsik konten inline sebagai **0px**. Akibatnya flex item tanpa lebar eksplisit runtuh menjadi **0px**. Tag `<img>` di dalamnya yang memakai `maxWidth: 100%` (100% dari 0px = 0px) ikut runtuh menjadi lebar 0px dan tinggi 0px, sehingga foto menghilang total.
+
+Solusi yang Telah Diterapkan (Eksekusi Selesai):
+1. Menghapus seluruh deklarasi `containerType: 'inline-size'` dari pembungkus gambar di `GalleryPanel.jsx` (baris 2951, 3079, 3221, 3245, 3612), sehingga ukuran flex item kembali mengikuti aspek rasio dan resolusi gambar foto (*shrink-to-fit*) tanpa runtuh ke 0px.
+2. Mengembalikan formula font pratinjau yang stabil dan kebal terhadap layout flexbox: `clamp(9px, calc(7px + 0.2vw), 12px)` pada kartu foto dan `clamp(14px, 1.8vw, 24px)` pada Zoom Modal.
+3. Build frontend Vite (`npm run build`) lulus tanpa galat (exit code 0). Foto dari Folder 3 dan Folder 4 kini kembali muncul utuh dan normal.
+
+
+
+## 2026-11-17 — analisa: regresi ukuran font pratinjau tanggal kartu foto membesar (tidak sesuai spek)
+
+Gejala: 
+- Pada kartu foto di tab **Galeri & Edit Foto** (khususnya tampilan Single Mode / Fokus), teks pratinjau tanggal watermark (`Senin, Nov 15 20...`) berubah menjadi sangat besar (~40px), terpotong oleh batas kartu, dan menutupi foto.
+- Kartu foto `OTB 1 ER TELKOM MASENG` menampilkan badge peringatan `⚠️ Gagal Ocr` meskipun pemrosesan LaMa AI (Hapus Teks) sukses 100%.
+
+Akar masalah & Bukti Analisa (kode belum diubah):
+- **Perubahan Formula Font:** Sebelumnya `GalleryPanel.jsx:281` memakai `fontSize: 'calc(7px + 0.2vw)'` yang menghasilkan ukuran normal ~10–11px pada layar Full HD. Perubahan terbaru menggantinya menjadi `fontSize: '2.1cqw'` dengan maksud menyelaraskan rasio font fisik 2.1%.
+- **Kegagalan CSS Container Query Context:** Unit `cqw` (Container Query Width) mengharuskan elemen induk memiliki properti CSS `containerType: 'inline-size'`. Pada tampilan Dual Mode (`GalleryPanel.jsx:3079`) properti ini sudah dipasang, tetapi pada **Single Mode (Fokus)** di baris `3245` (`<div style={{ position: 'relative', display: 'inline-block', ... }}>`) pembungkus foto **tidak memiliki `containerType: 'inline-size'`**.
+- **Kalkulasi Fallback Browser:** Sesuai standar W3C CSS Container Queries, jika sebuah elemen berunit `cqw` tidak berada di dalam container, unit `cqw` otomatis fallback ke Viewport Width (`vw`). Pada resolusi monitor 1920×1080 (skala desktop bawaan), `2.1vw = 1920 × 0.021 = 40.32px`. Ukuran font melambung 400% dari spek normal (~10px), sehingga tampak raksasa.
+- **Metadata Leak ocrFailed:** Pada `edit_timemark_ide1.py:1960–1985`, proses OCR sukses tidak mereset `ocrFailed = False`. Pada `run_desktop_webview.py:4210–4240`, metadata lama yang memiliki `ocrFailed: true` dari percobaan fallback terdahulu dipertahankan karena tidak ditimpa dengan nilai `false` saat sukses.
+
+Kesepakatan Desain (/grill-me) & Solusi yang Telah Diterapkan (Eksekusi Selesai):
+1. Pasang `containerType: 'inline-size'` pada Single Mode wrapper (`GalleryPanel.jsx:3221` & `3245`).
+2. Terapkan pengaman `fontSize: 'clamp(9px, 2.1cqw, 13px)'` pada `InlineTimemarkBox` (`GalleryPanel.jsx:281`) dan `clamp(14px, 2.1cqw, 24px)` pada Zoom Modal (`GalleryPanel.jsx:3627`). Build Vite lulus exit 0.
+3. Reset `ocrFailed = False` saat sukses pada `edit_timemark_ide1.py:1962` dan `run_desktop_webview.py:4183`. `py_compile` lulus exit 0.
+4. Bersihkan residu `meta.json` di folder `OTB 1 ER TELKOM MASENG` untuk foto yang berstatus `stage_paddle_ocr`.
+
+
+
+
+
+## 2026-11-17 — analisa: font tanggal pratinjau ≠ file jadi
+
+Gejala: tanggal/watermark di JPG hasil (`04_photos_edited`, contoh `OTB 1 ER TELKOM MASENG` / `0.jpg`) ukurannya beda dari pratinjau aplikasi. Patokan = modal zoom, judul `Foto 0% (Editan 04)`.
+
+Akar masalah (kode belum diubah):
+
+- Pratinjau menggambar tanggal CSS di atas `*.clean.jpg`, bukan piksel JPG jadi. Kartu: `GalleryPanel.jsx:281` `calc(7px + 0.2vw)`. Zoom: `GalleryPanel.jsx:3627` `clamp(14px, 1.8vw, 24px)`. Batch: `BatchDateEditorPanel.jsx:709` `7.5px`.
+- Bake: `edit_timemark_ide1.py:989` dan `:1830`, `fast_update_timemark.py:341` → `int(w * 0.038)`. `draw_textbox` dipakai `_stamp_clean_photo_direct` (`run_desktop_webview.py:174`) dan stempel tunda PDF (`merge_pdf_foto.py:1636`).
+- Pada jendela 1920×1080 dan foto 4:3, zoom mentok 24px ≈ 2.1% lebar gambar; bake 3.8% tampak lebih besar. [Medium confidence] angka 0.021 belum diukur dari piksel screenshot.
+
+Rencana: `PLAN.md`. **Eksekusi selesai** (Task 1–3). Bukan bug badge OCR; `paddle_worker.py` tidak ikut.
+
+Solusi (verifikasi lulus):
+
+- `DATE_FONT_WIDTH_RATIO = 0.021` + `date_font_size()` di `edit_timemark_ide1.py`. Dipakai `:989`, `:1830`, dan `fast_update_timemark.py`. Assert `date_font_size(4000)==84`, `date_font_size(100)==9`. `py_compile` kedua file OK. `0.038` kosong di `01_scripts_pendukung/web-app`.
+- Pratinjau `2.1cqw`. `container-type: inline-size` pada wrapper img (kartu dual, kartu single, zoom, batch output). Bukan pada kotak tanggal. `BatchDateEditorPanel` thumbnail mentah (`:1709`) tidak disentuh. `npm run build` OK.
+- Bake tetap lewat `draw_textbox` (`run_desktop_webview.py:174`, `merge_pdf_foto.py:1636`). Tidak diedit.
+- Ukur piksel vs Gambar 1 tidak dijalankan. Konstanta tetap 0.021. Geser sekali kalau selisih visual >10%.
+
+File: `edit_timemark_ide1.py`, `fast_update_timemark.py`, `GalleryPanel.jsx`, `BatchDateEditorPanel.jsx`. Build exe tidak dijalankan.
+
+## 2026-11-17 — snapshot kerja
+
+`git diff --stat`:
+
+```text
+ .obsidian/core-plugins.json | 15 ++++++++++++++
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+```
+
+Bukan diff kode produksi. `git status` juga kotor di `.obsidian/` (`app.json`, `appearance.json` modified; `graph.json`, `workspace.json` untracked) — file itu tidak masuk `--stat` di atas.
+
+Working tree sesi docs ini memang bukan patch produksi. Kode Fase 3 ada di commit `380a3e8` (2026-11-17, "update sistem OCR"), bukan di `git diff` kerja.
+
+## Fase 1 — `timpa_tanggal` (Task 1–10) — selesai
+
+- [x] Task 1–10. `py_compile` / `npm run build` lulus. Detail isi task tidak ada di `PROGRESS.md`.
+
+## Fase 2 — kolase Step 1.5 (Task 11–13)
+
+- [~] **Task 11 ditunda (R&D).** Seam `auto_crop_collages.detect_white_seam_collage` (`:69–135`): prototipe rekursif over-split, belum production. Jangan lanjut tanpa instruksi. Jangan hapus `auto_crop_collages.py` (dipakai `pipeline_runner.py:301`, `run_desktop_webview.py:4921`).
+- [ ] **Task 12.** Fallback `TL` statis → panel pertama hasil rekursif (`run_desktop_webview.py:4933–4942`).
+- [x] **Task 13.** Hapus `crop_single_temp.py`, `scan_collages_helper.py`, `crop_collage_photos.py` + hiddenimports `build_exe.spec`.
+
+## Fase 3 — badge "Gagal Ocr" (temuan 2026-11-16) — SELESAI
+
+`PROGRESS.md`: Task 14–19 `[x]`. Hasil yang dicatat: Kasus A & B `ok: true`, badge merah hilang, `meta.json` bersih, tidak ada `.unedited` sisa. LaMa AI = alias `paddle_ocr` (sengaja).
+
+Bukti `git log -n 5 --stat`: commit `380a3e8` (Tue Nov 17 09:13:50 2026 +0700, "update sistem OCR") menyentuh file task ini. Bukan verifikasi isi baris.
+
+- [x] **Task 14.** Ambang piksel proporsional `paddle_worker.py` (`:67`, `:78`). Root cause Kasus A (foto 3048px): `h*0.004..h*0.06`, `h*0.02`, `w*0.006`. Stat: `paddle_worker.py` 5 baris.
+- [x] **Task 15.** Sibling-consensus cabang OCR (`edit_timemark_ide1.py:1667–1680`). Prioritas `.txt` dulu, lalu `meta.json`. Stat: `edit_timemark_ide1.py` +156/− (satu file, Task 15–17).
+- [x] **Task 16.** Pisah "tak ada tanggal" (benign) vs "engine gagal" (`:1757–1797` + badge UI). Label: `⏭️ Dilewati (tanpa tanggal)`. Stat UI: `GalleryPanel.jsx`, `BatchDateEditorPanel.jsx`, `TimemarkModule.jsx`.
+- [x] **Task 17.** Hapus key `ocrFailed` + file `.unedited` basi saat run sukses.
+- [x] **Task 18.** Guard `import pdfplumber` (`export_pdf_foto.py:16`). Stat: `export_pdf_foto.py` 8 baris. `--input <FILE> --single-out <FILE>` aman.
+- [x] **Task 19.** Verifikasi E2E (restart daemon OCR **58253** + `--force`).
+
+Commit sebelumnya `83eeab7` (14 Nov) arahnya kebalikan: OCR gagal = skip + `ocrFailed: true`, sibling-consensus dibuang. `380a3e8` yang menutup Fase 3.

@@ -11,14 +11,18 @@ Setiap kali User menyampaikan laporan bug atau permintaan pembaruan aplikasi, ja
 
 ### Tahap A: Analisa & Pembuatan Rencana (Jangan Langsung Ubah Kode)
 1. **Investigasi Hemat Context:** Gunakan maksimal 2–3 sub-agent (jika perlu) untuk melacak akar masalah. Baca file target hanya pada rentang baris yang relevan (`grep` / `read_file` ±30 baris). Dilarang membuat skrip eksperimen berulang (`probe_v*.py`).
-2. **Tulis `PLAN.md` (Maks. ~150–200 baris):**
-   - Jika `PLAN.md` lama sudah selesai, pindahkan isinya ke `PLAN_ARSIP.md` terlebih dahulu.
+2. **Lokasi File Rencana (Root Repositori):**
+   - Path: `PLAN.md` dan `PROGRESS.md` di root repositori (`D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\Sintelis_Update_Server\`).
+   - **PENTING UNTUK TOOL `write_file`:** Selalu sertakan parameter `Overwrite: true` (atau `overwrite=True`) saat menulis ulang `PLAN.md` dan `PROGRESS.md` agar sistem tidak gagal karena proteksi file existing. Dilarang menjalankan shell `del /f` manual yang rentan shell mismatch.
+3. **Tulis `PLAN.md` (Maks. ~150–200 baris):**
+   - Isi `PLAN.md` lama dengan rencana baru (riwayat kerja sudah tercatat di `03_vault_docs/Changelog_dan_Bugfix.md`).
+   - **DILARANG membuat salinan cadangan `PLAN.md.bak-*` / `PROGRESS.md.bak-*`.** Riwayat sudah aman di git + vault. (Aturan User 2026-11-20; seluruh berkas `.bak-*` lama sudah dihapus.)
    - Tulis `PLAN.md` baru berisi: **Goal**, **Akar Masalah & Bukti**, **Daftar Task Berurutan** (nama file + rentang baris target + cara verifikasi), dan **Mitigasi Risiko**.
    - Jika ada pilihan parameter/desain yang ambigus, **pilih langsung default paling aman** sesuai pola kode eksisting (jangan berhenti menunggu blocker pertanyaan).
-3. **Reset `PROGRESS.md`:** Tulis ulang `PROGRESS.md` berisi daftar checkbox `[ ] Task 1`, `[ ] Task 2`, dst., lengkap dengan path file target dan perintah verifikasinya.
-4. **Catat Hasil Analisa ke Obsidian Vault (`03_vault_docs/Changelog_dan_Bugfix.md`):**
+4. **Reset `PROGRESS.md`:** Tulis ulang `PROGRESS.md` berisi daftar checkbox `[ ] Task 1`, `[ ] Task 2`, dst., lengkap dengan path file target dan perintah verifikasinya.
+5. **Catat Hasil Analisa ke Obsidian Vault (`03_vault_docs/Changelog_dan_Bugfix.md`):**
    - Tambahkan entri baru di bagian paling atas berisi tanggal, gejala bug/permintaan update, dan ringkasan akar masalah yang ditemukan.
-5. **BERHENTI & LAPOR:** Setelah `PLAN.md`, `PROGRESS.md`, dan catatan analisa di vault selesai ditulis, **berhenti sebelum mengedit kode produksi** dan minta konfirmasi User untuk mulai eksekusi.
+6. **BERHENTI & LAPOR:** Setelah `PLAN.md`, `PROGRESS.md`, dan catatan analisa di vault selesai ditulis, **berhenti sebelum mengedit kode produksi** dan minta konfirmasi User untuk mulai eksekusi.
 
 ### Tahap B: Eksekusi Bertahap (Saat User Menyuruh Lanjut / Eksekusi)
 1. Baca `PROGRESS.md` dan **HANYA** bagian Task aktif di `PLAN.md` (dilarang memuat seluruh `PLAN.md` atau file besar seperti `run_desktop_webview.py` secara utuh).

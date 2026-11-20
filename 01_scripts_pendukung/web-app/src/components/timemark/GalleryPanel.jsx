@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { MASTER_CATEGORIES, CATEGORY_LABEL_MAP, normalizeCategory } from '../../utils/masterAssets';
+import ManualCropModal from './ManualCropModal';
 
 // =============================================================================
 // Helper Kalkulasi Tanggal Otomatis (0%, 50%, 100%)
@@ -278,7 +279,7 @@ function InlineTimemarkBox({
       <span
         style={{
           fontFamily: '"Roboto", "Segoe UI", sans-serif',
-          fontSize: 'calc(7px + 0.2vw)',
+          fontSize: 'clamp(9px, calc(7px + 0.2vw), 12px)',
           fontWeight: 700,
           color: dragging ? '#38bdf8' : '#f8f8f8',
           textShadow: '0 1px 2px rgba(0,0,0,0.95), 0 0 1.5px #000',
@@ -1324,6 +1325,38 @@ function TimemarkEditorModal({
 // Komponen Utama GalleryPanel
 // =============================================================================
 export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, schedulePath = '', onPickSchedule, onScheduleChange, syncVersion = 0 }) {
+  const [excludedAssets, setExcludedAssets] = useState(() => new Set());
+  const selKey = (a) => `${a.station}/${a.category || a.asset_type}/${String(a.detail || '').trim().replace(/_\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?$/, '')}`.toUpperCase();
+  const saveExcluded = async (next) => {
+    setExcludedAssets(next);
+    try {
+      await fetch('/api/timemark/selection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folder: exportDir, excluded: [...next] }),
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: 'Gagal menyimpan pilihan aset: ' + err.message });
+    }
+  };
+  const toggleAsset = (a) => {
+    const next = new Set(excludedAssets);
+    const k = selKey(a);
+    next.has(k) ? next.delete(k) : next.add(k);
+    saveExcluded(next);
+  };
+  const setAllVisible = (checked) => {
+    const next = new Set(excludedAssets);
+    filteredAssets.forEach((a) => (checked ? next.delete(selKey(a)) : next.add(selKey(a))));
+    saveExcluded(next);
+  };
+  useEffect(() => {
+    if (!exportDir) return;
+    fetch(`/api/timemark/selection?folder=${encodeURIComponent(exportDir)}`)
+      .then((r) => r.json())
+      .then((d) => setExcludedAssets(new Set((d.excluded || []).map((s) => s.toUpperCase()))))
+      .catch(() => {});
+  }, [exportDir]);
   const [assets, setAssets] = useState([]);
   const [targetFiles, setTargetFiles] = useState([]);
   const [sourceFiles, setSourceFiles] = useState([]);
@@ -1337,6 +1370,8 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   const [photoViewOverrides, setPhotoViewOverrides] = useState({}); // { [targetKey]: 'edited' | 'raw' }
   const [sourceTypeFilter, setSourceTypeFilter] = useState('all'); // 'timemark' | 'export' | 'all'
   const [activeDetector, setActiveDetector] = useState('paddle_ocr'); // 'paddle_ocr' | 'timpa_tanggal' | 'google_vision'
+  // Target modal crop manual: { asset, photo, targetKey } | null
+  const [cropModalTarget, setCropModalTarget] = useState(null);
 
   // Filter States
   const [selectedFile, setSelectedFile] = useState('');
@@ -2220,8 +2255,10 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
 
             {/* Counter Badge */}
             <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', background: 'rgba(15, 23, 42, 0.8)', padding: '0.28rem 0.6rem', borderRadius: '5px', border: '1px solid var(--border-color)', fontWeight: 600 }}>
-              <strong style={{ color: '#10b981' }}>{filteredAssets.length}</strong> / <strong>{assets.length}</strong> aset ({editedCount} diedit)
+              <strong style={{ color: '#10b981' }}>{filteredAssets.length}</strong> / <strong>{assets.length}</strong> aset ({editedCount} diedit) • <strong style={{ color: '#f59e0b' }}>{assets.filter((a) => !excludedAssets.has(selKey(a))).length}</strong> dipilih
             </span>
+            <button type="button" onClick={() => setAllVisible(true)} style={{ fontSize: '0.72rem', padding: '0.25rem 0.5rem', borderRadius: '5px', cursor: 'pointer' }}>Pilih semua</button>
+            <button type="button" onClick={() => setAllVisible(false)} style={{ fontSize: '0.72rem', padding: '0.25rem 0.5rem', borderRadius: '5px', cursor: 'pointer' }}>Kosongkan</button>
           </div>
 
           {/* Kanan: Switcher Tampilan + Ukuran + Detektor + Toggle Filter */}
@@ -2483,11 +2520,13 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
           const isRowMerging = mergingRel === asset.relDir;
           const isRowProcessing = Boolean(actionLoadingKeys[asset.relDir]);
           const isRowBaking = bakingRel === asset.relDir;
+          const isAssetSelected = !excludedAssets.has(selKey(asset));
 
           return (
             <div
               key={asset.relDir || idx}
               style={{
+                opacity: isAssetSelected ? 1 : 0.45,
                 background: 'var(--bg-card)',
                 border: '1px solid var(--border-color)',
                 borderRadius: '12px',
@@ -2503,6 +2542,14 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
               {/* Asset Card Header */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                  <input
+                    type="checkbox"
+                    checked={isAssetSelected}
+                    onChange={() => toggleAsset(asset)}
+                    title="Centang = ikut diproses pipeline (Step 4 & Merge)"
+                    aria-label={`Proses aset ${asset.detail}`}
+                    style={{ width: '18px', height: '18px', cursor: 'pointer' }}
+                  />
                   <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
                     {asset.station}
                   </span>
@@ -2730,14 +2777,26 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                                     fontSize: '0.7rem',
                                     padding: '1px 6px',
                                     borderRadius: '4px',
-                                    background: photoObj.hasTemp ? 'rgba(34, 197, 94, 0.2)' : 'rgba(234, 179, 8, 0.2)',
-                                    color: photoObj.hasTemp ? '#4ade80' : '#facc15',
-                                    border: photoObj.hasTemp ? '1px solid #22c55e' : '1px solid #eab308',
-                                    fontWeight: 600
+                                    background: photoObj.needsManualCrop && !photoObj.hasTemp
+                                      ? 'rgba(239, 68, 68, 0.25)'
+                                      : (photoObj.hasTemp ? 'rgba(34, 197, 94, 0.2)' : 'rgba(234, 179, 8, 0.2)'),
+                                    color: photoObj.needsManualCrop && !photoObj.hasTemp
+                                      ? '#fca5a5'
+                                      : (photoObj.hasTemp ? '#4ade80' : '#facc15'),
+                                    border: photoObj.needsManualCrop && !photoObj.hasTemp
+                                      ? '1px solid #ef4444'
+                                      : (photoObj.hasTemp ? '1px solid #22c55e' : '1px solid #eab308'),
+                                    fontWeight: 700
                                   }}
-                                  title={photoObj.hasTemp ? "Foto ini adalah kolase dan telah dipotong" : "Foto ini adalah kolase dan belum dipotong"}
+                                  title={
+                                    photoObj.needsManualCrop && !photoObj.hasTemp
+                                      ? "Kolase multi-panel (masonry/grid) — deteksi otomatis tidak bisa, silakan potong manual"
+                                      : (photoObj.hasTemp ? "Foto ini adalah kolase dan telah dipotong" : "Foto ini adalah kolase dan belum dipotong")
+                                  }
                                 >
-                                  🗂️ {photoObj.hasTemp ? 'Kolase Terpotong' : 'Kolase'}
+                                  {photoObj.needsManualCrop && !photoObj.hasTemp
+                                    ? '✋ PERLU CROP'
+                                    : `🗂️ ${photoObj.hasTemp ? 'Kolase Terpotong' : 'Kolase'}`}
                                 </span>
                               )}
 
@@ -2910,6 +2969,28 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                                       title={photoObj.hasTemp ? "Klik untuk ganti kuadran potong (Kiri-Atas ➔ Kanan-Atas ➔ Kiri-Bawah ➔ Kanan-Bawah ➔ Utuh)" : "Potong otomatis kolase ini (auto-crop 300x300)"}
                                     >
                                       ✂️ {isActionLoading ? '...' : (photoObj.hasTemp ? 'Potong Ulang' : 'Potong')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setCropModalTarget({ asset, photo: photoObj, targetKey })}
+                                      disabled={isActionLoading}
+                                      style={{
+                                        background: photoObj.needsManualCrop && !photoObj.hasTemp
+                                          ? 'rgba(239, 68, 68, 0.22)'
+                                          : 'rgba(56, 189, 248, 0.18)',
+                                        border: photoObj.needsManualCrop && !photoObj.hasTemp
+                                          ? '1px solid #ef4444'
+                                          : '1px solid #38bdf8',
+                                        color: photoObj.needsManualCrop && !photoObj.hasTemp ? '#fca5a5' : '#7dd3fc',
+                                        cursor: isActionLoading ? 'not-allowed' : 'pointer',
+                                        padding: '1px 5px',
+                                        borderRadius: '4px',
+                                        fontSize: '0.68rem',
+                                        fontWeight: 600
+                                      }}
+                                      title="Pilih sendiri area potongan (drag & resize) — untuk kolase masonry/grid"
+                                    >
+                                      ✂️ Manual
                                     </button>
                                     {photoObj.hasTemp && (
                                       <button
@@ -3483,6 +3564,32 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                                 <span>✂️</span>
                                 <span>{isActionLoading ? '...' : (photoObj.hasTemp ? 'Potong Ulang' : 'Potong Kolase')}</span>
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setCropModalTarget({ asset, photo: photoObj, targetKey })}
+                                disabled={isActionLoading}
+                                style={{
+                                  padding: '0.4rem 0.6rem',
+                                  background: photoObj.needsManualCrop && !photoObj.hasTemp
+                                    ? 'rgba(239, 68, 68, 0.22)'
+                                    : 'rgba(56, 189, 248, 0.18)',
+                                  color: photoObj.needsManualCrop && !photoObj.hasTemp ? '#fca5a5' : '#7dd3fc',
+                                  border: photoObj.needsManualCrop && !photoObj.hasTemp
+                                    ? '1px solid #ef4444'
+                                    : '1px solid #38bdf8',
+                                  borderRadius: '6px',
+                                  cursor: isActionLoading ? 'not-allowed' : 'pointer',
+                                  fontSize: '0.75rem',
+                                  fontWeight: 600,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '0.25rem'
+                                }}
+                                title="Pilih sendiri area potongan (drag & resize) — untuk kolase masonry/grid yang tidak bisa dipotong otomatis"
+                              >
+                                <span>✂️</span>
+                                <span>Potong Manual</span>
+                              </button>
                               {photoObj.hasTemp && (
                                 <button
                                   type="button"
@@ -3670,6 +3777,27 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
           asset={editingRowDateAsset}
           exportDir={exportDir}
           onSaved={handleRowDateSaved}
+        />
+      )}
+
+      {/* Modal Crop Manual Kolase (drag & resize area potong) */}
+      {cropModalTarget && (
+        <ManualCropModal
+          isOpen={Boolean(cropModalTarget)}
+          onClose={() => setCropModalTarget(null)}
+          asset={cropModalTarget.asset}
+          photo={{
+            ...(cropModalTarget.photo || {}),
+            rel: cropModalTarget.targetKey,
+            rawUrl: cropModalTarget.photo?.rawUrl || cropModalTarget.photo?.url || ''
+          }}
+          exportDir={exportDir}
+          activeDetector={activeDetector}
+          onCropApplied={(msg) => {
+            setFeedback({ type: 'success', text: msg || 'Crop manual berhasil disimpan.' });
+            setCropModalTarget(null);
+            fetchPhotos();
+          }}
         />
       )}
 

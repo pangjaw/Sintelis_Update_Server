@@ -30,6 +30,15 @@ SKIP_RE = re.compile(
     re.IGNORECASE
 )
 
+# OCR kadang menempelkan hari+bulan+tahun jadi satu token ("MingguJun2"), sehingga `\b` pada
+# DAY_RE/MONTH_RE/DATE_RE gagal. Sisipkan spasi di batas huruf->angka dan huruf kecil->huruf besar
+# HANYA untuk pengujian regex; teks asli tetap dipakai untuk pelaporan.
+_GLUED_RE = re.compile(r'(?<=[A-Za-z])(?=\d)|(?<=[a-z])(?=[A-Z])')
+
+
+def _split_glued(text):
+    return _GLUED_RE.sub(' ', text)
+
 def detect(img_path):
     if not os.path.exists(img_path):
         return {"ok": False, "error": "file_not_found"}
@@ -60,12 +69,13 @@ def detect(img_path):
         candidates = []
         for item in parsed_lines:
             clean_txt = item["text"]
-            if DATE_RE.search(clean_txt) and not SKIP_RE.search(clean_txt) and '°' not in clean_txt and not re.search(r'^\s*[-+]?\d{1,3}\.\d+', clean_txt):
+            ntxt = _split_glued(clean_txt)
+            if DATE_RE.search(ntxt) and not SKIP_RE.search(ntxt) and '°' not in clean_txt and not re.search(r'^\s*[-+]?\d{1,3}\.\d+', clean_txt):
                 # Cari segmen lain di baris horizontal yang sama (misal "senin:" di sebelah kiri tanggal)
                 # ponytail: proportional thresholds — h*0.004..h*0.06 height, h*0.02 merge, w*0.006 min width
                 same_row = [
                     other for other in parsed_lines
-                    if abs(other["y_mid"] - item["y_mid"]) <= h * 0.02 and not SKIP_RE.search(other["text"]) and not re.search(r'^\s*[-+]?\d{1,3}\.\d+', other["text"])
+                    if abs(other["y_mid"] - item["y_mid"]) <= h * 0.02 and not SKIP_RE.search(_split_glued(other["text"])) and not re.search(r'^\s*[-+]?\d{1,3}\.\d+', other["text"])
                 ]
                 min_x = min(other["x1"] for other in same_row)
                 min_y = min(other["y1"] for other in same_row)
@@ -78,13 +88,21 @@ def detect(img_path):
                 y2 = min(h, int(max_y))
                 if (x2 - x1) >= w * 0.006 and h * 0.004 <= (y2 - y1) <= h * 0.06:
                     merged_text = " ".join([other["text"] for other in sorted(same_row, key=lambda o: o["x1"])])
-                    
+                    norm_text = _split_glued(merged_text)
+
+                    # Tanggal tidak lengkap (tanpa tahun/jam) biasanya karena logo menutup baris.
+                    # Lebarkan area hapus agar sisa digit tahun ikut terhapus. Batas keras tetap jauh
+                    # di bawah _box_exceeds_guard() (0.18h tinggi, 6% luas).
+                    if not YEAR_RE.search(norm_text) and not TIME_RE.search(norm_text):
+                        x2 = min(w, max(x2, x1 + int(round(w * 0.30))))
+                        y2 = min(h, max(y2, y1 + int(round(h * 0.045))))
+
                     # Hitung skor kualitas kecocokan tanggal Timemark
                     score = 0
-                    if DAY_RE.search(merged_text): score += 6
-                    if MONTH_RE.search(merged_text): score += 6
-                    if YEAR_RE.search(merged_text): score += 6
-                    if TIME_RE.search(merged_text): score += 1
+                    if DAY_RE.search(norm_text): score += 6
+                    if MONTH_RE.search(norm_text): score += 6
+                    if YEAR_RE.search(norm_text): score += 6
+                    if TIME_RE.search(norm_text): score += 1
                     # Posisi tipikal watermark Timemark: sisi kiri (x < 0.4*w) dan bagian bawah (y > 0.4*h)
                     if x1 < w * 0.4: score += 3
                     if y1 > h * 0.4: score += 3
@@ -101,9 +119,29 @@ def detect(img_path):
             # Prioritaskan kandidat dengan kelengkapan tanggal (hari/bulan/tahun) dan posisi watermark
             candidates.sort(key=lambda c: (c["score"], c["conf"]), reverse=True)
             best = candidates[0]
+
+            # ── Full Watermark Block Detection (Tanggal + Alamat + Koordinat + Logo) ──
+            # ponytail: hasil ini BELUM dipakai sebagai area inpainting. Penghapusan blok lengkap
+            # baru boleh aktif setelah aplikasi bisa menstempel ulang alamat/koordinat/Kode Foto.
+            # Kumpulkan seluruh teks di bawah baris tanggal yang merupakan bagian blok watermark
+            bx1, by1, bx2, by2 = best["box"]
+            block_lines = [
+                l for l in parsed_lines
+                if l["y1"] >= (by1 - h * 0.02) and l["y2"] <= h and l["x1"] <= max(bx2, w * 0.5)
+            ]
+            if block_lines:
+                full_x1 = max(0, int(min(min(l["x1"] for l in block_lines), bx1)))
+                full_y1 = max(0, int(min(min(l["y1"] for l in block_lines), by1)))
+                full_x2 = min(w, int(max(max(l["x2"] for l in block_lines), bx2)))
+                full_y2 = min(h, int(max(max(l["y2"] for l in block_lines), by2)))
+                full_box = [full_x1, full_y1, full_x2, full_y2]
+            else:
+                full_box = [bx1, by1, bx2, by2]
+
             return {
                 "ok": True,
                 "box": best["box"],
+                "full_box": full_box,
                 "text": best["text"],
                 "conf": best["conf"]
             }

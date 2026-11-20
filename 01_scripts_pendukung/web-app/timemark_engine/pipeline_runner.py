@@ -180,11 +180,46 @@ def run_cmd(cmd_list, step_key, step_name, start_pct=0.0, end_pct=100.0):
         add_log("error", f"✗ Galat pada {step_name}: {e}")
         return False
 
+_GPU_PY_CACHE = None
+_GPU_PY_PROBE = "import pdfplumber, pypdf, pymupdf, pyzbar, numpy, cv2, openpyxl, requests"
+
+def _gpu_python():
+    """Interpreter yang punya CUDA + seluruh dependensi pipeline. None = pakai sys.executable."""
+    global _GPU_PY_CACHE
+    if _GPU_PY_CACHE is not None:
+        return _GPU_PY_CACHE or None
+    override = os.environ.get("SINTELIS_ENGINE_PY", "").strip()
+    candidates = [override] if override else []
+    try:
+        import onnxruntime as _ort
+        if "CUDAExecutionProvider" in _ort.get_available_providers():
+            _GPU_PY_CACHE = sys.executable
+            return sys.executable
+    except Exception:
+        pass
+    lad = os.environ.get("LOCALAPPDATA", "")
+    if lad:
+        candidates.append(os.path.join(lad, "Programs", "Python", "Python311", "python.exe"))
+    candidates.append(r"C:\Python311\python.exe")
+    for cand in candidates:
+        if not cand or not os.path.isfile(cand):
+            continue
+        try:
+            r = subprocess.run([cand, "-c", _GPU_PY_PROBE], capture_output=True, timeout=60)
+            if r.returncode == 0:
+                _GPU_PY_CACHE = cand
+                return cand
+        except Exception:
+            continue
+    _GPU_PY_CACHE = ""
+    return None
+
+
 def _make_engine_cmd(script_name, script_args):
     py_exe = sys.executable
     if getattr(sys, 'frozen', False):
         return [py_exe, "--run-script", script_name] + script_args
-    return [py_exe, os.path.join(ENGINE_DIR, script_name)] + script_args
+    return [_gpu_python() or py_exe, os.path.join(ENGINE_DIR, script_name)] + script_args
 
 
 def _merge_schedule_entries_into_target(unit_sched_file: str, target_sched_file: str, target_dir: str) -> None:
@@ -252,6 +287,9 @@ def _run_pipeline_unit(
     os.makedirs(unit_merged_out, exist_ok=True)
 
     schedule_root_dir = target_dir if (target_dir and os.path.isdir(target_dir)) else unit_export_root
+    # Seleksi aset Galeri: dipakai otomatis bila berkas ada (default tidak ada = semua diproses)
+    _sel_file = os.path.join(unit_export_root, "logs", "photo_selection.json")
+    sel_args = ["--exclude-file", _sel_file] if os.path.isfile(_sel_file) else []
     schedule_file = os.path.join(schedule_root_dir, "schedule.json")
     if custom_schedule_file and os.path.isfile(custom_schedule_file):
         add_log("info", f"📄 Menggunakan berkas jadwal eksternal terpilih: {custom_schedule_file}")
@@ -382,7 +420,7 @@ def _run_pipeline_unit(
             "--output", unit_edited_dir,
             "--schedule", schedule_file,
             "--detector", chosen_detector,
-        ]
+        ] + sel_args
         if not include_time:
             step4_args.append("--no-time")
         cmd = _make_engine_cmd("edit_timemark_ide1.py", step4_args)
@@ -406,7 +444,7 @@ def _run_pipeline_unit(
             "--temp", temp_crops_dir,
             "--output", unit_edited_dir,
             "--force",
-        ]
+        ] + sel_args
         if not include_time:
             fast_args.append("--no-time")
         cmd = _make_engine_cmd("fast_update_timemark.py", fast_args)
@@ -428,7 +466,7 @@ def _run_pipeline_unit(
             "--photos", unit_edited_dir,
             "--output", unit_merged_out,
             "--schedule", schedule_file,
-        ] + period_args
+        ] + period_args + sel_args
         if split_multi_asset:
             step5_args.append("--split-multi-asset")
         cmd = _make_engine_cmd("merge_pdf_foto.py", step5_args)
@@ -478,7 +516,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
     if mode == "single":
         add_log("info", f"📂 Folder Dokumen Tunggal: {source_dir}")
         if overwrite_original:
-            add_log("warn", "⚠️ Mode Timpa Asli aktif: Berkas asli akan dicadangkan ke subfolder backups/ sebelum digabung.")
+            add_log("warn", "⚠️ Mode Timpa Asli aktif: berkas PDF di folder sumber akan ditimpa tanpa cadangan.")
     else:
         add_log("info", f"📂 Folder Sumber (2026): {source_dir}")
         add_log("info", f"📂 Folder Target (2025): {target_dir}")
@@ -507,25 +545,6 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                 pass
         os.makedirs(temp_merge_dir, exist_ok=True)
         actual_step5_output = temp_merge_dir
-
-        ts_str = time.strftime("%Y%m%d_%H%M%S")
-        backup_folder = os.path.join(source_dir, "backups", f"backup_{ts_str}")
-        os.makedirs(backup_folder, exist_ok=True)
-        add_log("info", f"💾 Membuat salinan cadangan otomatis di: {backup_folder}...")
-        src_path = Path(source_dir)
-        all_pdfs = [
-            p for p in src_path.rglob("*.pdf")
-            if not any(part.lower() in ("backups", "backup", "_temp_merged") for part in p.relative_to(src_path).parts[:-1])
-        ]
-        for p in all_pdfs:
-            try:
-                rel = p.relative_to(src_path)
-                dst = Path(backup_folder) / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, dst)
-            except Exception as be:
-                add_log("warn", f"Gagal mencadangkan {p.name}: {be}")
-        add_log("success", f"✓ {len(all_pdfs)} berkas PDF berhasil dicadangkan dengan aman.")
     elif "5" in steps_to_run:
         os.makedirs(merged_dir, exist_ok=True)
 

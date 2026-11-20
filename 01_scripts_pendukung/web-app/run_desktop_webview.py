@@ -2960,6 +2960,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_timemark_schedule_list(parsed)
         elif parsed.path == "/api/timemark/schedule-info":
             self._handle_timemark_schedule_info(parsed)
+        elif parsed.path == "/api/timemark/selection":
+            self._handle_timemark_selection(parsed)
         elif parsed.path == "/api/timemark/pegawai":
             self._handle_timemark_pegawai_get()
         elif parsed.path == "/api/version":
@@ -3062,6 +3064,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._json({"ok": True})
         elif parsed.path == "/api/timemark/start":
             self._handle_timemark_start()
+        elif parsed.path == "/api/timemark/selection":
+            self._handle_timemark_selection()
         elif parsed.path == "/api/timemark/fast-update":
             self._handle_timemark_fast_update()
         elif parsed.path == "/api/timemark/cancel":
@@ -3129,6 +3133,28 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_date_changer_apply()
         else:
             self.send_error(404)
+
+    def _handle_timemark_selection(self, parsed=None):
+        """GET ?folder= : baca daftar aset dikecualikan. POST {folder, excluded:[...]} : simpan."""
+        try:
+            from timemark_engine import selection_filter
+            if parsed is not None:
+                folder = urllib.parse.parse_qs(parsed.query).get("folder", [""])[0]
+                data = None
+            else:
+                length = int(self.headers.get("Content-Length", 0))
+                body = self.rfile.read(length)
+                data = json.loads(body) if body else {}
+                folder = data.get("folder") or ""
+            export_root, _pe, _ped = _resolve_photo_directories(folder or BASE_DIR)
+            sel_file = os.path.join(export_root, "logs", "photo_selection.json")
+            if data is not None:
+                excluded = [str(x).strip() for x in (data.get("excluded") or []) if str(x).strip()]
+                selection_filter.save_excluded(sel_file, excluded)
+            self._json({"ok": True, "file": sel_file, "excluded": sorted(selection_filter.load_excluded(sel_file))})
+        except Exception as e:
+            _log(f"Timemark selection error: {e}")
+            self._json({"ok": False, "error": str(e)}, 500)
 
     def _handle_timemark_start(self):
         try:
@@ -3580,6 +3606,28 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     except Exception:
                         pass
 
+            # 3b. Baca daftar kolase yang PERLU CROP manual dari collage_needs_crop.json
+            needs_crop_set = set()
+            for cand_needs in [
+                os.path.join(export_root, "logs", "collage_needs_crop.json"),
+                os.path.join(BASE_DIR, "logs", "collage_needs_crop.json"),
+            ]:
+                if os.path.isfile(cand_needs):
+                    try:
+                        with open(cand_needs, "r", encoding="utf-8") as f_n:
+                            n_data = json.load(f_n)
+                        if isinstance(n_data, list):
+                            for x in n_data:
+                                needs_crop_set.add(str(x).replace("\\", "/").strip("/").lower())
+                        elif isinstance(n_data, dict):
+                            for item in n_data.get("needs_crop", []):
+                                rel_n = item.get("rel_path") if isinstance(item, dict) else item
+                                if rel_n:
+                                    needs_crop_set.add(str(rel_n).replace("\\", "/").strip("/").lower())
+                        break
+                    except Exception:
+                        pass
+
             # 4. Pre-scan folder 03_photos_cropped_temp jika ada (hanya sekali)
             temp_cropped_root = os.path.join(export_root, "03_photos_cropped_temp")
             temp_cropped_set = set()
@@ -3701,7 +3749,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                     cat_u = category.upper()
                     is_cat_eligible = any(k in cat_u for k in ("CATUDAYA", "CATU DAYA", "PDSE", "PTDS", "PTLS"))
-                    is_collage = bool(has_temp or (rel_p.lower() in cropped_set) or is_cat_eligible)
+                    is_needs_crop = rel_p.lower() in needs_crop_set
+                    is_collage = bool(has_temp or (rel_p.lower() in cropped_set) or is_cat_eligible or is_needs_crop)
 
                     has_backup = bool(has_raw and (f"{p_name}.original_backup.jpg" in raw_files or f"{p_name}.orig.jpg" in raw_files))
 
@@ -3732,6 +3781,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         "hasTime": False,
                         "hasCoord": False,
                         "isCollage": is_collage,
+                        "needsManualCrop": is_needs_crop,
+                        "hasNeedsCrop": is_needs_crop,
                         "hasBackup": has_backup,
                         "meta": p_meta,
                         "url": (clean_url if has_clean else edited_url) if has_edited else (temp_url if has_temp else raw_url)
@@ -3739,6 +3790,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                 has_any_edited = any(p["hasEdited"] for p in photos)
                 has_any_collage = any(p["isCollage"] for p in photos)
+                has_any_needs_crop = any(p.get("needsManualCrop") for p in photos)
                 assets.append({
                     "station": station,
                     "btp": station,
@@ -3754,6 +3806,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "hasEdited": has_any_edited,
                     "isEdited": has_any_edited,
                     "isCollage": has_any_collage,
+                    "needsManualCrop": has_any_needs_crop,
+                    "hasNeedsCrop": has_any_needs_crop,
                     "tim": tim,
                     "sourceType": "timemark" if has_any_edited else "export"
                 })
@@ -4180,6 +4234,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     return fname, True, {
                         "dateText": p_date,
                         "detector": detector,
+                        "ocrFailed": False,
                         "timestamp": time.time(),
                         "out_target": out_target,
                         "outputUrl": out_target_url
@@ -4887,17 +4942,31 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 else:
                     req_quad = "TL"
 
+            # Koordinat crop manual dari ManualCropModal (persen 0-100).
+            # PENTING: field ini persen, sedangkan `crop_box` dari detektor satuannya PIKsel.
+            # Bila valid, koordinat user dipakai apa adanya dan fallback kuadran dilewati.
+            req_box_pct = None
+            raw_box = data.get("cropBox")
+            if isinstance(raw_box, (list, tuple)) and len(raw_box) == 4:
+                try:
+                    bl, bt, br, bb = (float(v) for v in raw_box)
+                    if 0.0 <= bl < br <= 100.0 and 0.0 <= bt < bb <= 100.0:
+                        req_box_pct = [bl, bt, br, bb]
+                except (TypeError, ValueError):
+                    req_box_pct = None
+
             quad_labels = {
                 "TL": "Kiri-Atas (TL)",
                 "TR": "Kanan-Atas (TR)",
                 "BL": "Kiri-Bawah (BL)",
                 "BR": "Kanan-Bawah (BR)",
                 "TOP_PANEL": "Panel Atas (3-in-1)",
+                "CUSTOM": "Area Pilihan Manual",
                 "ORIGINAL": "Utuh (Tanpa Crop)"
             }
 
             # Mode ORIGINAL / UNCROP: Hapus hasil crop dan kembalikan ke foto utuh (03_export_foto)
-            is_uncrop = req_quad in ("ORIGINAL", "NONE", "UNCROP", "FULL")
+            is_uncrop = req_box_pct is None and req_quad in ("ORIGINAL", "NONE", "UNCROP", "FULL")
             if is_uncrop:
                 if temp_dst.is_file():
                     try:
@@ -4911,6 +4980,18 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         set_file.write_text(json.dumps(sorted(crops_list), indent=2, ensure_ascii=False), encoding="utf-8")
                     except Exception:
                         pass
+                # Batalkan status crop manual
+                manual_file_un = Path(export_root) / "logs" / "manual_crops.json"
+                if manual_file_un.is_file():
+                    try:
+                        m_list = json.loads(manual_file_un.read_text(encoding="utf-8"))
+                        if isinstance(m_list, list):
+                            m_rest = [x for x in m_list if str(x).lower() != rel.lower()]
+                            if len(m_rest) != len(m_list):
+                                manual_file_un.write_text(
+                                    json.dumps(sorted(m_rest), indent=2, ensure_ascii=False), encoding="utf-8")
+                    except Exception:
+                        pass
                 input_for_timemark = src_path
                 layout = "single_photo"
                 crop_box = None
@@ -4918,16 +4999,37 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             else:
                 # Import helper deteksi & crop kolase
                 sys.path.insert(0, os.path.join(APP_DIR, "timemark_engine"))
-                from auto_crop_collages import detect_white_seam_collage
+                from auto_crop_collages import detect_white_seam_collage, TARGET_PX
                 from PIL import Image
-
-                layout, crop_box, stats = detect_white_seam_collage(src_path, requested_quadrant=req_quad or None)
 
                 img = Image.open(src_path).convert("RGB")
                 w, h = img.size
 
+                if req_box_pct is not None:
+                    # === Jalur crop manual: koordinat user, tanpa tebak-tebakan ===
+                    pct_l, pct_t, pct_r, pct_b = req_box_pct
+                    x1 = int(round(w * pct_l / 100.0))
+                    y1 = int(round(h * pct_t / 100.0))
+                    x2 = int(round(w * pct_r / 100.0))
+                    y2 = int(round(h * pct_b / 100.0))
+                    x1 = max(0, min(w - 1, x1))
+                    y1 = max(0, min(h - 1, y1))
+                    x2 = max(x1 + 1, min(w, x2))
+                    y2 = max(y1 + 1, min(h, y2))
+                    crop_box = (x1, y1, x2, y2)
+                    layout = "manual"
+                    stats = {
+                        "chosen_quadrant": "CUSTOM",
+                        "crop_box_pct": [pct_l, pct_t, pct_r, pct_b],
+                        "crop_box_px": [x1, y1, x2, y2],
+                        "original_size": [w, h],
+                        "manual": True,
+                    }
+                else:
+                    layout, crop_box, stats = detect_white_seam_collage(src_path, requested_quadrant=req_quad or None)
+
                 # Jika user meminta potong manual pada foto yang garis putihnya tipis, gunakan kuadran 2x2 standar (default TL)
-                if layout == "single_photo" or not crop_box:
+                if req_box_pct is None and (layout == "single_photo" or not crop_box):
                     layout = "2x2"
                     quads = {
                         "TL": (0, 0, w // 2, h // 2),
@@ -4943,7 +5045,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                 x1, y1, x2, y2 = crop_box
                 cropped_img = img.crop((x1, y1, x2, y2))
-                resized_img = cropped_img.resize((300, 300), Image.Resampling.LANCZOS)
+                # Normalisasi hasil crop ke TARGET_PX (300) agar seragam dengan pipeline.
+                resized_img = cropped_img.resize((TARGET_PX, TARGET_PX), Image.Resampling.LANCZOS)
 
                 temp_dst.parent.mkdir(parents=True, exist_ok=True)
                 resized_img.save(temp_dst, quality=95, subsampling=0)
@@ -4959,6 +5062,37 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 if rel.lower() not in [x.lower() for x in crops_list]:
                     crops_list.append(rel)
                     set_file.write_text(json.dumps(sorted(crops_list), indent=2, ensure_ascii=False), encoding="utf-8")
+
+                # Catat sebagai crop MANUAL agar auto_crop_collages.py tidak menimpanya saat rerun
+                if req_box_pct is not None:
+                    manual_file = Path(export_root) / "logs" / "manual_crops.json"
+                    try:
+                        m_list = []
+                        if manual_file.is_file():
+                            m_list = json.loads(manual_file.read_text(encoding="utf-8"))
+                            if not isinstance(m_list, list):
+                                m_list = []
+                        if rel.lower() not in [str(x).lower() for x in m_list]:
+                            m_list.append(rel)
+                            manual_file.parent.mkdir(parents=True, exist_ok=True)
+                            manual_file.write_text(
+                                json.dumps(sorted(m_list), indent=2, ensure_ascii=False), encoding="utf-8")
+                    except Exception as exc:
+                        _log(f"Gagal menulis manual_crops.json: {exc}")
+
+                # Foto sudah dipotong manual -> hapus dari daftar PERLU CROP
+                needs_file = Path(export_root) / "logs" / "collage_needs_crop.json"
+                if needs_file.is_file():
+                    try:
+                        needs_list = json.loads(needs_file.read_text(encoding="utf-8"))
+                        if isinstance(needs_list, list):
+                            remaining = [x for x in needs_list if str(x).lower() != rel.lower()]
+                            if len(remaining) != len(needs_list):
+                                needs_file.write_text(
+                                    json.dumps(sorted(remaining), indent=2, ensure_ascii=False),
+                                    encoding="utf-8")
+                    except Exception:
+                        pass
 
                 input_for_timemark = temp_dst
 
@@ -5050,8 +5184,14 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 f_entry = curr_meta.get(fname, {}) if isinstance(curr_meta.get(fname), dict) else {}
                 if is_uncrop:
                     f_entry.pop("cropQuadrant", None)
+                    f_entry.pop("cropBoxPct", None)
                 else:
                     f_entry["cropQuadrant"] = chosen_q
+                    if req_box_pct is not None:
+                        # Simpan persen agar modal crop manual terbuka di posisi terakhir
+                        f_entry["cropBoxPct"] = [round(v, 2) for v in req_box_pct]
+                    else:
+                        f_entry.pop("cropBoxPct", None)
                 if p_date:
                     f_entry["dateText"] = p_date
                 f_entry["timestamp"] = time.time()
@@ -5068,11 +5208,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 temp_url = f"/api/timemark/photo-file?path={urllib.parse.quote(os.path.abspath(temp_dst))}&t={mtime_t}"
 
             q_label = quad_labels.get(chosen_q, chosen_q)
-            msg = (
-                f"Foto dikembalikan ke ukuran utuh (Tanpa Crop) dan timemark diperbarui!"
-                if is_uncrop
-                else f"Kolase dipotong ke kuadran {q_label} dan timemark diperbarui!"
-            )
+            if is_uncrop:
+                msg = "Foto dikembalikan ke ukuran utuh (Tanpa Crop) dan timemark diperbarui!"
+            elif chosen_q == "CUSTOM":
+                msg = "Foto dipotong sesuai area pilihan manual dan timemark diperbarui!"
+            else:
+                msg = f"Kolase dipotong ke kuadran {q_label} dan timemark diperbarui!"
 
             _invalidate_timemark_photos_cache()
             self._json({
@@ -5083,6 +5224,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 "quadrant": chosen_q,
                 "layout": layout,
                 "cropBox": crop_box,
+                "cropBoxPct": req_box_pct,
                 "stats": stats
             })
         except Exception as e:

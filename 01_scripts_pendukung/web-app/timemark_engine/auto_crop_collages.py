@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """
-auto_crop_collages.py — Deteksi & Pemotongan Otomatis Foto Kolase berbasis Garis Putih / Netral (White-Seam Isolation).
+auto_crop_collages.py — DETEKSI Foto Kolase berbasis Garis Putih / Netral (White-Seam Isolation)
+                       + NORMALISASI resolusi semua foto persegi ke TARGET_PX x TARGET_PX.
+
+PENTING (aturan User 19/11/2026):
+- Pemotongan OTOMATIS sudah DIMATIKAN. Detektor hanya MENANDAI kolase (`PERLU CROP`)
+  supaya User memotong manual di galeri atau mengganti fotonya sendiri. Alasan: risiko
+  salah potong foto tunggal = kehilangan data permanen pada laporan perawatan.
+- Semua foto persegi (1:1) yang bukan TARGET_PX dikonversi (resize, BUKAN crop) ke
+  TARGET_PX x TARGET_PX, berlaku untuk SEMUA kategori.
 
 Logika Deteksi:
 1. Meredupkan seluruh warna (Saturation < 8% dan Brightness > 110) sehingga hanya menyisakan garis pembatas putih/netral.
@@ -8,16 +16,20 @@ Logika Deteksi:
    - Garis pembatas vertikal lurus (X: 147..153 px) memanjang >= 88% dari atas ke bawah.
    - Garis pembatas horizontal lurus (Y: 147..153 px) memanjang >= 80% dari kiri ke kanan.
 3. Menentukan layout:
-   - 2x2 (4-in-1): Garis pembatas vertikal dan horizontal lurus membelah 4 kuadran ➔ Potong kuadran kiri atas [0, 0, split_x, split_y].
-   - 3-in-1 (1 Atas + 2 Bawah): Garis pembatas horizontal penuh dan vertikal pada paruh bawah ➔ Potong panel atas horizontal [0, 0, W, split_y].
-4. Hasil crop di-resize ke ukuran standar 300x300 px dan disimpan di 03_photos_cropped_temp/.
+   - 2x2 (4-in-1): Garis pembatas vertikal dan horizontal lurus membelah 4 kuadran.
+   - 3-in-1 (1 Atas + 2 Bawah): Garis pembatas horizontal penuh dan vertikal pada paruh bawah.
+4. Layout yang terdeteksi hanya dicatat (termasuk `suggested_crop_box` sebagai saran area
+   potong untuk modal manual) — TIDAK ada berkas yang dipotong otomatis.
 5. Foto tunggal (0 false positive) 100% dilewati tanpa disentuh.
+6. Foto yang berasal dari halaman kolase tetapi layout-nya tidak dikenali (masonry / grid >2x2)
+   TIDAK ditebak potongannya — ditandai `PERLU CROP` lewat logs/collage_needs_crop.json
+   agar user memotong manual di galeri. Penanda sumber kolase ditulis export_pdf_foto.py
+   ke collage_sources.json saat ekspor.
 """
 
 import argparse
 import json
 import os
-import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -34,6 +46,15 @@ DEFAULT_INPUT = Path("03_photos_export")
 DEFAULT_OUTPUT = Path("03_photos_cropped_temp")
 DEFAULT_MANIFEST = Path("logs/auto_crop_manifest.json")
 DEFAULT_CROPPED_SET = Path("logs/cropped_collages.json")
+DEFAULT_NEEDS_CROP = Path("logs/collage_needs_crop.json")
+
+# Resolusi normalisasi untuk foto TUNGGAL 1:1 (persegi).
+# Aturan User (19/11/2026): foto 1:1 yang bukan TARGET_PX dikonversi (resize, BUKAN crop)
+# ke TARGET_PX x TARGET_PX. Foto non-1:1 dianggap kolase -> TIDAK diauto-crop, cukup
+# ditandai PERLU CROP agar User memotong manual di galeri.
+# Catatan cetak: slot foto di PDF 148.8 pt = 2.0667 in, jadi 300 px ~ 145 DPI.
+# Bila kualitas cetak perlu dinaikkan, ubah HANYA konstanta ini (mis. 620 -> 300 DPI).
+TARGET_PX = 300
 
 # Kategori yang diizinkan untuk pemeriksaan kolase
 COLLAGE_ELIGIBLE_CATEGORIES = {
@@ -41,6 +62,7 @@ COLLAGE_ELIGIBLE_CATEGORIES = {
     "PDSE", "PTDS", "PTLS",
     "WAYSTATION 3 BULANAN", "WAYSTATION 6 BULANAN", "WAYSTATION 1 TAHUNAN",
     "BASESTATION 6 BULANAN", "BASESTATION 3 BULANAN", "BASESTATION 1 TAHUNAN",
+    "AXC", "SINYAL", "WESEL",
 }
 
 
@@ -263,12 +285,86 @@ def _cleanup_stale_edited_crops(export_root: Path, invalidated_rels: list[str]) 
     return removed
 
 
-def process_all_collages(input_dir: Path, output_dir: Path, manifest_path: Path, cropped_set_path: Path) -> dict:
-    prev_rel_map, prev_box_map = _load_previous_crop_state(manifest_path, cropped_set_path)
+def _load_collage_sources(input_dir: Path) -> set[str]:
+    """Rel path (lowercase) foto yang diekspor dari halaman kolase oleh Step 1.
 
-    # 1. Bersihkan folder output cropped sebelumnya
+    File penanda ditulis export_pdf_foto.py ke folder export dan/atau logs.
+    Tanpa penanda ini, foto 1-gambar-per-halaman biasa tidak boleh masuk PERLU CROP.
+    """
+    rels: set[str] = set()
+    candidates = [
+        input_dir / "collage_sources.json",
+        input_dir.parent / "logs" / "collage_sources.json",
+        input_dir.parent / "collage_sources.json",
+    ]
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            raw = json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(raw, list):
+            for item in raw:
+                norm = str(item).replace("\\", "/").strip("/").lower()
+                if norm:
+                    rels.add(norm)
+        if rels:
+            break
+    return rels
+
+
+def _load_manual_crops(input_dir: Path, export_root: Path) -> set[str]:
+    """Rel path (lowercase) yang dipotong MANUAL oleh user lewat galeri.
+
+    Sumber: logs/manual_crops.json (ditulis run_desktop_webview.py). Crop manual tidak boleh
+    ditimpa oleh detektor otomatis maupun dihapus saat folder temp dibersihkan.
+    """
+    rels: set[str] = set()
+    for cand in [
+        export_root / "logs" / "manual_crops.json",
+        input_dir.parent / "logs" / "manual_crops.json",
+        input_dir / "manual_crops.json",
+    ]:
+        if not cand.is_file():
+            continue
+        try:
+            raw = json.loads(cand.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(raw, list):
+            for item in raw:
+                norm = str(item).replace("\\", "/").strip("/").lower()
+                if norm:
+                    rels.add(norm)
+        if rels:
+            break
+    return rels
+
+
+def process_all_collages(input_dir: Path, output_dir: Path, manifest_path: Path, cropped_set_path: Path,
+                          needs_crop_path: Path | None = None) -> dict:
+    prev_rel_map, prev_box_map = _load_previous_crop_state(manifest_path, cropped_set_path)
+    collage_sources = _load_collage_sources(input_dir)
+    manual_rels = _load_manual_crops(input_dir, input_dir.parent)
+    if needs_crop_path is None:
+        needs_crop_path = manifest_path.parent / "collage_needs_crop.json"
+
+    # 1. Bersihkan folder output cropped sebelumnya.
+    # PENTING: hasil crop MANUAL user harus bertahan. Semua file yang sudah ada dibaca dulu
+    # ke memori. Folder TIDAK lagi dihapus total (rmtree): berkas yang tidak ditulis ulang
+    # di run ini dibiarkan apa adanya, sehingga Step 1.5 idempoten dan mtime berkas
+    # normalisasi kanonik tidak berubah. Berkas basi dihapus selektif di akhir.
+    preserved: dict[str, tuple[str, bytes]] = {}
+    existing_rel_set: set[str] = set()
     if output_dir.exists():
-        shutil.rmtree(output_dir)
+        for old_p in output_dir.rglob("*.jpg"):
+            try:
+                old_rel = str(old_p.relative_to(output_dir)).replace("\\", "/")
+                preserved[old_rel.lower()] = (old_rel, old_p.read_bytes())
+                existing_rel_set.add(old_rel.lower())
+            except Exception:
+                pass
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -278,11 +374,32 @@ def process_all_collages(input_dir: Path, output_dir: Path, manifest_path: Path,
         "method": "white_seam_isolation",
         "total_scanned": len(all_jpgs),
         "total_collages_cropped": 0,
-        "collages": []
+        "normalized": 0,
+        "normalizations": [],
+        "needs_manual_crop": 0,
+        "collages": [],
+        "needs_crop": [],
+        "target_px": TARGET_PX,
     }
 
     cropped_rel_set = set()
+    needs_crop_rel: list[dict] = []
     new_box_map: dict[str, list] = {}
+    written_rel_set: set[str] = set()
+
+    # Rel yang pada run sebelumnya dinormalisasi (bukan hasil auto-crop). Berkas ini TIDAK
+    # boleh hilang saat Step 1.5 dijalankan ulang: sumbernya sudah 300x300 sehingga tidak
+    # akan ditulis lagi, sementara folder output dihapus total di atas.
+    prev_normalized_rels: set[str] = set()
+    if manifest_path.is_file():
+        try:
+            _mprev = json.loads(manifest_path.read_text(encoding="utf-8"))
+            for _n in (_mprev.get("normalizations") or []):
+                _rp = str(_n.get("rel_path") or "").replace("\\", "/").strip("/")
+                if _rp:
+                    prev_normalized_rels.add(_rp.lower())
+        except Exception:
+            pass
 
     total_jpgs = len(all_jpgs)
     for idx_jpg, p in enumerate(all_jpgs, 1):
@@ -293,64 +410,181 @@ def process_all_collages(input_dir: Path, output_dir: Path, manifest_path: Path,
             rel_str = str(rel).replace("\\", "/")
             parts = rel.parts
 
-            # Filter kategori (kategori di luar ini dijamin 100% single photo)
+            # Kategori: deteksi kolase TETAP dibatasi ke kategori kolase (mencegah salah
+            # tandai foto tunggal), tetapi NORMALISASI 300x300 berlaku untuk SEMUA kategori.
             cat = parts[1].upper() if len(parts) >= 2 else ""
-            if cat not in COLLAGE_ELIGIBLE_CATEGORIES and not any(k in cat for k in ("CATUDAYA", "CATU DAYA", "PDSE", "PTDS", "PTLS", "WAYSTATION", "BASESTATION")):
+            is_collage_cat = cat in COLLAGE_ELIGIBLE_CATEGORIES or any(
+                k in cat for k in ("CATUDAYA", "CATU DAYA", "PDSE", "PTDS", "PTLS",
+                                   "WAYSTATION", "BASESTATION"))
+
+            # Crop MANUAL user: jangan dideteksi ulang, jangan ditimpa, dan jangan masuk PERLU CROP
+            if rel_str.lower() in manual_rels:
+                cropped_rel_set.add(rel_str.lower())
+                restored = preserved.get(rel_str.lower())
+                if restored:
+                    dst_keep = output_dir / rel
+                    dst_keep.parent.mkdir(parents=True, exist_ok=True)
+                    dst_keep.write_bytes(restored[1])
+                print(f"🔒 Crop manual dipertahankan: {rel_str}", flush=True)
                 continue
 
-            layout, crop_box, stats = detect_white_seam_collage(p)
+            # --- Aturan User: pisahkan foto TUNGGAL (1:1) dari KOLASE (non-1:1) ---
+            # Dibaca sekali di sini agar tidak membuka file dua kali.
+            try:
+                with Image.open(p) as _im:
+                    w, h = _im.size
+            except Exception as e:
+                print(f"[SKIP] Tidak bisa membaca {rel_str}: {e}", file=sys.stderr)
+                continue
+
+            # KOLASE = bukan persegi. Jangan tebak potongannya: tandai PERLU CROP.
+            # (Auto-crop seam terbukti belum layak: v7 0% TP, v1 65.2% FP.)
+            if w != h:
+                manifest["needs_manual_crop"] += 1
+                needs_crop_rel.append({
+                    "rel_path": rel_str,
+                    "original_size": [w, h],
+                    "reason": "non_square_collage",
+                })
+                print(f"✋ [{manifest['needs_manual_crop']}] PERLU CROP (kolase non-1:1): "
+                      f"{rel_str} ({w}x{h})", flush=True)
+                continue
+
+            # FOTO PERSEGI: deteksi kolase hanya untuk kategori kolase atau berkas yang
+            # memang berasal dari halaman kolase. Kategori lain TIDAK dideteksi supaya
+            # tidak ada risiko foto tunggal salah ditandai.
+            is_src_collage = rel_str.lower() in collage_sources
+            layout, crop_box, stats = "single_photo", None, {}
+            if is_collage_cat or is_src_collage:
+                layout, crop_box, stats = detect_white_seam_collage(p)
 
             if layout != "single_photo" and crop_box is not None:
-                img = Image.open(p).convert("RGB")
-                w, h = img.size
-                x1, y1, x2, y2 = crop_box
-                cropped_img = img.crop((x1, y1, x2, y2))
-
-                # Resize ke 300x300 px
-                resized_img = cropped_img.resize((300, 300), Image.Resampling.LANCZOS)
-
-                dst_path = output_dir / rel
-                dst_path.parent.mkdir(parents=True, exist_ok=True)
-                resized_img.save(dst_path, quality=95, subsampling=0)
-
-                cropped_rel_set.add(rel_str.lower())
-                new_box_map[rel_str.lower()] = list(crop_box)
-                manifest["total_collages_cropped"] += 1
-                manifest["collages"].append({
+                # ATURAN USER (19/11/2026): PEMOTONGAN OTOMATIS DIMATIKAN TOTAL.
+                # Alasannya: detektor masih bisa salah potong foto tunggal (data hilang
+                # permanen). Foto kolase hanya DITANDAI, lalu User memotong manual di
+                # galeri (tombol "Potong Manual") atau mengganti fotonya sendiri.
+                # Deteksi tetap dipertahankan karena crop_box dipakai modal manual
+                # sebagai saran area potong.
+                manifest["needs_manual_crop"] += 1
+                needs_crop_rel.append({
                     "rel_path": rel_str,
                     "layout": layout,
                     "original_size": [w, h],
-                    "crop_box": list(crop_box),
+                    "suggested_crop_box": list(crop_box),
                     "stats": stats,
-                    "output_path": str(dst_path)
+                    "reason": "collage_detected_manual_required",
                 })
-                print(f"🖼️ [{manifest['total_collages_cropped']}] Kolase Terdeteksi: {rel_str}", flush=True)
-                print(f"  ├── Layout     : {layout.upper()}", flush=True)
-                print(f"  ├── Resolusi   : {w}x{h} -> Crop Box {crop_box}", flush=True)
-                print(f"  └── [OK] Disimpan ke {dst_path}\n", flush=True)
+                print(f"✋ [{manifest['needs_manual_crop']}] PERLU CROP (kolase terdeteksi): "
+                      f"{rel_str} (layout={layout}, saran box={crop_box})", flush=True)
+            elif is_src_collage:
+                # Berasal dari halaman kolase tapi layout tidak dikenali detektor
+                # (masonry / grid >2x2). Jangan tebak potongannya: tandai PERLU CROP.
+                manifest["needs_manual_crop"] += 1
+                needs_crop_rel.append({
+                    "rel_path": rel_str,
+                    "layout": layout,
+                    "stats": stats,
+                    "reason": "collage_page_unrecognized_layout",
+                })
+                print(f"✋ [{manifest['needs_manual_crop']}] PERLU CROP: {rel_str} "
+                      f"(layout={layout})", flush=True)
+            elif (w, h) != (TARGET_PX, TARGET_PX):
+                # FOTO TUNGGAL 1:1 (bukan kolase) yang resolusinya bukan TARGET_PX
+                # -> normalisasi (resize, BUKAN crop). Ditempatkan paling akhir agar
+                # deteksi kolase Bagian B tetap diutamakan.
+                dst_path = output_dir / rel
+                cached_ok = False
+                if dst_path.is_file():
+                    try:
+                        with Image.open(dst_path) as _c:
+                            if _c.size == (TARGET_PX, TARGET_PX) \
+                                    and dst_path.stat().st_mtime >= p.stat().st_mtime:
+                                cached_ok = True
+                    except Exception:
+                        cached_ok = False
+
+                if not cached_ok:
+                    img = Image.open(p).convert("RGB")
+                    resized_img = img.resize((TARGET_PX, TARGET_PX), Image.Resampling.LANCZOS)
+                    dst_path.parent.mkdir(parents=True, exist_ok=True)
+                    resized_img.save(dst_path, quality=95, subsampling=0)
+                written_rel_set.add(rel_str.lower())
+
+                # TIDAK dimasukkan ke cropped_rel_set: berkas ini bukan hasil crop kolase,
+                # agar metadata/routing kolase tidak tercemar.
+                manifest["normalized"] += 1
+                manifest["normalizations"].append({
+                    "rel_path": rel_str,
+                    "original_size": [w, h],
+                    "target_size": [TARGET_PX, TARGET_PX],
+                    "output_path": str(dst_path),
+                    "reused_cache": cached_ok,
+                })
+                print(f"📐 [{manifest['normalized']}] Normalisasi 1:1: {rel_str} "
+                      f"({w}x{h} -> {TARGET_PX}x{TARGET_PX})", flush=True)
 
         except Exception as e:
             print(f"[ERROR] Gagal memproses {p}: {e}", file=sys.stderr)
 
-    # Bersihkan sisa file editan lama di 04_photos_edited jika status/ukuran crop foto berubah atau batal
+    # 2. Bersihkan berkas temp yang sudah basi (tidak diproduksi ulang & sumbernya bukan 300x300
+    #    yang dinormalisasi sebelumnya). Berkas hasil crop lama dibiarkan? Tidak — kolase yang
+    #    dulu dipotong otomatis kini tidak lagi diproduksi, jadi berkasnya harus dibuang agar
+    #    UI tidak menampilkan crop lama yang sudah tidak sah.
+    stale_rels = [
+        rel_low for rel_low in existing_rel_set
+        if rel_low not in written_rel_set
+        and rel_low not in manual_rels
+        and rel_low not in prev_normalized_rels
+    ]
+    for rel_low in stale_rels:
+        try:
+            (output_dir / preserved[rel_low][0]).unlink()
+        except Exception:
+            pass
+    if stale_rels:
+        print(f"[INFO] {len(stale_rels)} berkas temp basi dibersihkan.", flush=True)
+    if prev_normalized_rels and not written_rel_set:
+        print(f"[INFO] {len(prev_normalized_rels)} berkas normalisasi dipertahankan (idempoten).", flush=True)
+
+    # Bersihkan sisa file editan lama di 04_photos_edited jika status/ukuran crop foto berubah atau batal.
+    # PENGAMAN (19/11/2026): sejak auto-crop DIMATIKAN, status crop tidak pernah berubah lagi,
+    # sehingga "foto tidak ada di cropped_rel_set" BUKAN alasan untuk menghapus hasil edit.
+    # Tanpa pengaman ini, semua foto yang dulu dipotong otomatis akan kehilangan editannya
+    # di 04_photos_edited pada Step 1.5 berikutnya. Invalidation kini hanya untuk foto yang
+    # crop manualnya benar-benar diubah/dibatalkan — dan itu pun sudah dijaga oleh
+    # `_load_manual_crops()` (rel manual selalu masuk cropped_rel_set).
     invalidated_rels = [
         orig_rel for rel_low, orig_rel in prev_rel_map.items()
-        if (rel_low not in cropped_rel_set)
-        or (rel_low in prev_box_map and new_box_map.get(rel_low) != prev_box_map[rel_low])
+        if rel_low in manual_rels and rel_low not in cropped_rel_set
     ]
     cleaned_edited = _cleanup_stale_edited_crops(input_dir.parent, invalidated_rels)
 
     # Simpan manifest dan update cropped_collages.json
+    # Crop manual tidak boleh muncul sebagai PERLU CROP lagi.
+    needs_crop_rel = [r for r in needs_crop_rel if r["rel_path"].lower() not in manual_rels]
+    manifest["needs_crop"] = needs_crop_rel
+    manifest["needs_manual_crop"] = len(needs_crop_rel)
+    manifest["manual_crops_preserved"] = len(manual_rels)
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
     cropped_set_path.write_text(json.dumps(sorted(list(cropped_rel_set)), indent=2, ensure_ascii=False), encoding="utf-8")
+    try:
+        needs_crop_path.parent.mkdir(parents=True, exist_ok=True)
+        needs_crop_path.write_text(
+            json.dumps(sorted(r["rel_path"].lower() for r in needs_crop_rel), indent=2, ensure_ascii=False),
+            encoding="utf-8")
+    except Exception as exc:
+        print(f"[WARN] Gagal menulis {needs_crop_path}: {exc}", file=sys.stderr)
 
     print(f"\n==========================================")
-    print(f"AUTO-CROP WHITE-SEAM SELESAI:")
-    print(f"  Total Foto Dipindai : {manifest['total_scanned']}")
-    print(f"  Total Kolase Dipotong: {manifest['total_collages_cropped']}")
+    print(f"DETEKSI KOLASE & NORMALISASI SELESAI:")
+    print(f"  Total Foto Dipindai      : {manifest['total_scanned']}")
+    print(f"  Total Kolase Ditandai    : {manifest['needs_manual_crop']} (perlu crop manual)")
+    print(f"  Total Dinormalisasi      : {manifest['normalized']} (1:1 -> {TARGET_PX}x{TARGET_PX})")
+    print(f"  Total Dipotong Otomatis  : 0 (fitur auto-crop DINONAKTIFKAN)")
     if cleaned_edited > 0:
         print(f"  File Edit Lama Dibersihkan: {cleaned_edited} berkas (batal/ubah crop)")
     print(f"  Manifest Disimpan di : {manifest_path}")
+    print(f"  Daftar Perlu Crop   : {needs_crop_path}")
     print(f"==========================================")
 
     return manifest
@@ -362,6 +596,7 @@ def main():
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT, help="Photos cropped temp folder")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST, help="Output manifest path")
     parser.add_argument("--cropped-set", type=Path, default=DEFAULT_CROPPED_SET, help="Cropped rel paths json")
+    parser.add_argument("--needs-crop", type=Path, default=DEFAULT_NEEDS_CROP, help="Collage rel paths needing manual crop")
     args = parser.parse_args()
 
     from export_pdf_foto import discover_period_workspaces, split_export_base_and_subdir
@@ -382,9 +617,10 @@ def main():
                 m_root / "03_photos_cropped_temp",
                 m_root / "logs" / "auto_crop_manifest.json",
                 m_root / "logs" / "cropped_collages.json",
+                m_root / "logs" / "collage_needs_crop.json",
             )
     else:
-        process_all_collages(args.input, args.output, args.manifest, args.cropped_set)
+        process_all_collages(args.input, args.output, args.manifest, args.cropped_set, args.needs_crop)
 
 
 if __name__ == "__main__":

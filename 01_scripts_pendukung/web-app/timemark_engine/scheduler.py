@@ -350,6 +350,12 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
     is_multi = category in MULTI_ROW_CATEGORIES
     asset_items = []
 
+    # PDSE: alokasi 420 menit per HARI sudah dihitung di _build_batch_date_info.
+    # Kosong = tanggal gagal di-parse atau batch < 2 PDF, jatuh ke rumus lama.
+    pdse_alloc = None
+    if category == "PDSE" and isinstance(multi_date_lookup, dict):
+        pdse_alloc = (multi_date_lookup.get("pdse_per_aset") or {}).get(str(pdf_path))
+
     if is_multi and all_funclocs:
         target_funclocs = all_funclocs
         # If the file specifically targets one asset (e.g. PERAWATAN WESEL W21A BOO ...),
@@ -406,7 +412,11 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                     core_val = get_target_core_for_asset(fl_clean, asset_name)
                     asset_w = core_val * 6
                 elif category == "PDSE":
-                    asset_w = max(15, round(420 / len(all_funclocs)))
+                    seq = len(seen_fl) - 1
+                    if pdse_alloc and seq < len(pdse_alloc):
+                        asset_w = pdse_alloc[seq]
+                    else:
+                        asset_w = max(15, round(420 / len(all_funclocs)))
                 elif category == "CATUDAYA":
                     asset_w = 45
                 else:
@@ -443,6 +453,9 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                 fl_line = all_funclocs[0] if all_funclocs else ""
                 core_val = get_target_core_for_asset(fl_line, identifier)
                 w = core_val * 6
+            elif category == "PDSE" and split_multi_asset and pdse_alloc:
+                # Jatah 420 menit milik HARI itu, bukan milik PDF ini sendiri.
+                w = pdse_alloc[0]
 
             btp = _determine_btp(identifier, pdf_path)
             target_ident = _apply_sched_date_suffix(identifier, btp)

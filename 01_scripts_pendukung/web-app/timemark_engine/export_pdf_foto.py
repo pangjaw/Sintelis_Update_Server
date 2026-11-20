@@ -339,12 +339,19 @@ def resolve_pdf_period_map(pdf_paths: list[Path]) -> tuple[dict[Path, str], bool
         ymd = _extract_pdf_date_ymd(p.name, "")
         if not ymd:
             try:
-                rdr = PdfReader(str(p))
-                if rdr.pages:
-                    p1 = rdr.pages[0].extract_text() or ""
-                    ymd = _extract_pdf_date_ymd(p.name, p1)
+                import pymupdf as fitz
+                with fitz.open(str(p)) as doc:
+                    if len(doc) > 0:
+                        p1 = doc[0].get_text() or ""
+                        ymd = _extract_pdf_date_ymd(p.name, p1)
             except Exception:
-                ymd = None
+                try:
+                    rdr = PdfReader(str(p))
+                    if rdr.pages:
+                        p1 = rdr.pages[0].extract_text() or ""
+                        ymd = _extract_pdf_date_ymd(p.name, p1)
+                except Exception:
+                    ymd = None
         return p, ymd
 
     import concurrent.futures
@@ -1182,6 +1189,200 @@ def save_asset_location_mapping(output_root: Path, log_dir: Path) -> None:
                 except Exception:
                     pass
 
+COLLAGE_SOURCES_LOCK = threading.Lock()
+COLLAGE_SOURCES_CACHE: set[str] = set()
+
+
+def _find_collage_photo_page(pdf_path: Path, min_side: int = 600) -> dict | None:
+    """Cari halaman dokumentasi kolase saat deteksi normal gagal (<3 gambar / tanpa teks FOTO).
+
+    Kolase multi-panel disimpan sebagai SATU gambar besar. Halaman seperti itu tidak punya
+    baris >=3 gambar, jadi jalur normal menganggapnya bukan halaman foto.
+
+    Kop/logo dikenali dari frekuensi xref (muncul di >80% halaman), bukan dari ukuran.
+    Syarat: sisi terpanjang gambar >= min_side DAN halaman itu berisi <3 gambar.
+
+    Returns: dict(page, xref, width, height, suffix, data) atau None.
+    """
+    try:
+        import pymupdf as fitz
+    except Exception:
+        return None
+    try:
+        with fitz.open(str(pdf_path)) as doc:
+            n_pages = len(doc)
+            if n_pages == 0:
+                return None
+            freq: dict[int, int] = {}
+            info: dict[int, tuple[int, int]] = {}
+            page_xrefs: list[set[int]] = []
+            for pg in range(n_pages):
+                imgs = doc[pg].get_images(full=True)
+                page_xrefs.append({im[0] for im in imgs})
+                for im in imgs:
+                    freq[im[0]] = freq.get(im[0], 0) + 1
+                    info[im[0]] = (im[2] or 0, im[3] or 0)
+            logos = {x for x, c in freq.items() if n_pages > 1 and c > n_pages * 0.8}
+
+            best = None  # (side, page, xref)
+            for pg in range(n_pages):
+                imgs = doc[pg].get_images(full=True)
+                if len(imgs) >= 3:
+                    continue
+                for im in imgs:
+                    xref = im[0]
+                    if xref in logos:
+                        continue
+                    w0, h0 = info.get(xref, (0, 0))
+                    side = max(w0, h0)
+                    if side < min_side:
+                        continue
+                    if best is None or side > best[0]:
+                        best = (side, pg, xref)
+            if best is None:
+                return None
+            side, pg, xref = best
+            img = doc.extract_image(xref)
+            if not img or "image" not in img:
+                return None
+            ext = str(img.get("ext", "jpg")).lstrip(".")
+            if ext.lower() not in ("jpg", "jpeg", "png"):
+                ext = "jpg"
+            w0, h0 = info.get(xref, (0, 0))
+            return {
+                "page": pg,
+                "xref": xref,
+                "width": w0,
+                "height": h0,
+                "suffix": ".jpg" if ext in ("jpg", "jpeg") else f".{ext}",
+                "data": img["image"],
+            }
+    except Exception:
+        return None
+
+
+def _as_jpeg_bytes(data: bytes, ext: str) -> bytes:
+    """Pastikan bytes gambar berformat JPEG (nama file konsumen wajib .jpg)."""
+    if ext.lower() in (".jpg", ".jpeg"):
+        return data
+    try:
+        import io as _io
+        from PIL import Image as _Image
+        with _Image.open(_io.BytesIO(data)) as im:
+            buf = _io.BytesIO()
+            im.convert("RGB").save(buf, format="JPEG", quality=95, subsampling=0)
+            return buf.getvalue()
+    except Exception:
+        return data
+
+
+def _export_collage_to_assets(collage_src: dict, category: str, all_funclocs: list[str],
+                              output_root: Path, pdf_path: Path, page1_text: str,
+                              pdf_name: str, multi_date_lookup: dict | None,
+                              period_prefix: str, log_path: Path, log_exists: bool) -> int:
+    """Ekspor halaman kolase tunggal ke tiap folder funcloc sebagai 0/50/100.jpg.
+
+    Nama file wajib tetap 0/50/100.jpg karena tiga konsumen memetakannya apa adanya:
+    edit_timemark_ide1.py, merge_pdf_foto.py, auto_crop_collages.py.
+    """
+    data = _as_jpeg_bytes(collage_src["data"], collage_src["suffix"])
+    exported = 0
+    log_rows: list[dict] = []
+    written: set[str] = set()
+
+    for funcloc_line in (all_funclocs or []):
+        identifier = extract_identifier(funcloc_line, category)
+        if not identifier:
+            continue
+        parts = funcloc_line.strip().split(":", 1)
+        asset_name = parts[1].strip() if len(parts) > 1 else funcloc_line.strip()
+        asset_name = re.sub(r'\s+', ' ', asset_name)
+        if identifier in written:
+            continue
+        written.add(identifier)
+
+        btp_row = determine_btp(identifier)
+        dated = _resolve_dated_identifier(identifier, category, pdf_name, page1_text,
+                                          multi_date_lookup, period_prefix=period_prefix)
+        row_out_dir = identifier_output_dir(output_root, btp_row, category, dated)
+        ensure_dir(row_out_dir)
+
+        for stem in ("0", "50", "100"):
+            out_file = row_out_dir / f"{stem}.jpg"
+            try:
+                out_file.write_bytes(data)
+                exported += 1
+            except OSError as exc:
+                log_rows.append({
+                    "pdf": pdf_name, "page": collage_src["page"] + 1,
+                    "asset_code": funcloc_line, "asset_name": identifier,
+                    "label": stem, "image_name": f"xref{collage_src['xref']}",
+                    "output_file": str(out_file), "status": f"failed: {exc}",
+                })
+                continue
+            log_rows.append({
+                "pdf": pdf_name, "page": collage_src["page"] + 1,
+                "asset_code": funcloc_line, "asset_name": identifier,
+                "label": stem, "image_name": f"xref{collage_src['xref']}",
+                "output_file": str(out_file), "status": "ok",
+            })
+            _record_collage_source(output_root, out_file)
+
+        # date.txt fallback dari tanggal di nama PDF (pola sama jalur multi-aset)
+        d_match = re.search(r'(\d{2})[-_](\d{2})[-_](\d{4})', pdf_name)
+        if d_match:
+            d_day, d_m, d_y = int(d_match.group(1)), int(d_match.group(2)), int(d_match.group(3))
+            months_short = {1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr", 5: "Mei", 6: "Jun",
+                            7: "Jul", 8: "Agt", 9: "Sep", 10: "Okt", 11: "Nov", 12: "Des"}
+            dt_file = row_out_dir / "date.txt"
+            if not dt_file.exists():
+                try:
+                    dt_file.write_text(f"{d_day:02d} {months_short.get(d_m, 'Mei')} {d_y}",
+                                       encoding="utf-8")
+                except Exception:
+                    pass
+
+        print(f"  │   ├── [{category}] {funcloc_line} -> {dated} (kolase: 0/50/100)", flush=True)
+
+    if log_rows:
+        with CSV_LOCK, log_path.open("a", newline="", encoding="utf-8") as log_file:
+            writer = csv.DictWriter(log_file,
+                fieldnames=["pdf", "page", "asset_code", "asset_name", "label",
+                            "image_name", "output_file", "status"])
+            if not log_exists:
+                writer.writeheader()
+            writer.writerows(log_rows)
+
+    return exported
+
+
+def _record_collage_source(output_root: Path, out_file: Path) -> None:
+    """Tandai foto yang diekspor dari halaman kolase (dibaca Step 1.5 untuk grup PERLU CROP)."""
+    try:
+        rel = str(out_file.relative_to(output_root)).replace("\\", "/")
+    except Exception:
+        return
+    with COLLAGE_SOURCES_LOCK:
+        COLLAGE_SOURCES_CACHE.add(rel)
+
+
+def save_collage_sources(output_root: Path, log_dir: Path) -> None:
+    """Flush daftar foto kolase ke logs/collage_sources.json (pola sama asset_location_mapping)."""
+    with COLLAGE_SOURCES_LOCK:
+        payload = sorted(COLLAGE_SOURCES_CACHE)
+    if not payload:
+        return
+    for target_dir in (output_root, log_dir):
+        if not target_dir:
+            continue
+        try:
+            ensure_dir(Path(target_dir))
+            (Path(target_dir) / "collage_sources.json").write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+
 def _cluster_images_into_rows(images: list) -> list[list]:
     """Group images into horizontal rows by clustering their 'top' coordinates (tolerance ~18px),
     then inside each row sort left-to-right by 'x0'."""
@@ -1421,15 +1622,28 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
 
     reader = PdfReader(str(pdf_path))
 
-    # ── Read ALL funclocs from page 1 (fast via pypdf) ──
+    # ── Read ALL funclocs from page 1 (fast via fitz, fallback to pypdf / pdfplumber) ──
     all_funclocs: list[str] = []
     page1_text = ""
     try:
-        if reader.pages:
-            page1_text = reader.pages[0].extract_text() or ""
-            all_funclocs = extract_all_funclocs(page1_text)
+        import pymupdf as fitz
+        with fitz.open(str(pdf_path)) as _p1_doc:
+            if len(_p1_doc) > 0:
+                page1_text = _p1_doc[0].get_text() or ""
+                all_funclocs = extract_all_funclocs(page1_text)
     except Exception:
         pass
+
+    if not all_funclocs or any(extract_identifier(fc, category) is None for fc in all_funclocs):
+        try:
+            if reader.pages:
+                p1_r = reader.pages[0].extract_text() or ""
+                fcs_r = extract_all_funclocs(p1_r)
+                if fcs_r:
+                    page1_text = p1_r
+                    all_funclocs = fcs_r
+        except Exception:
+            pass
 
     if not all_funclocs or any(extract_identifier(fc, category) is None for fc in all_funclocs):
         try:
@@ -1514,7 +1728,7 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
         if all_funclocs:
             record_asset_location_mapping(output_root, log_dir, btp, category, identifier, pdf_path.name, all_funclocs)
 
-    # ── Find photo pages (Blazing fast via PyMuPDF fitz, fallback to pdfplumber) ──
+    # ── Find photo pages (Blazing fast via PyMuPDF fitz, fallback to reader) ──
     photo_pages: list[int] = []
     try:
         import pymupdf as fitz
@@ -1526,23 +1740,36 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
                 for i in range(len(_doc)):
                     if len(_doc[i].get_images()) >= 3:
                         photo_pages.append(i)
+            # Fast text search in memory via PyMuPDF (eliminates 1.1s pdfplumber per file)
+            if not photo_pages:
+                for i in range(len(_doc)):
+                    txt = (_doc[i].get_text() or "").upper()
+                    if "FOTO DOKUMENTASI" in txt or "FOTO 0%" in txt:
+                        photo_pages.append(i)
     except Exception:
         pass
 
     if not photo_pages:
         try:
-            with pdfplumber.open(str(pdf_path)) as _detect_pdf:
-                for i in range(len(_detect_pdf.pages)):
-                    txt = (_detect_pdf.pages[i].extract_text() or "").upper()
+            for i in range(start_page - 1, len(reader.pages)):
+                if len(reader.pages[i].images) >= 3:
+                    photo_pages.append(i)
+            if not photo_pages:
+                for i in range(len(reader.pages)):
+                    txt = (reader.pages[i].extract_text() or "").upper()
                     if "FOTO DOKUMENTASI" in txt or "FOTO 0%" in txt:
                         photo_pages.append(i)
         except Exception:
-            try:
-                for i in range(start_page - 1, len(reader.pages)):
-                    if len(reader.pages[i].images) >= 3:
-                        photo_pages.append(i)
-            except Exception:
-                pass
+            pass
+
+    # ── Fallback B1: halaman dokumentasi KOLASE (gambar besar tunggal, bukan kop) ──
+    # Dasar: kolase multipanel tersimpan sebagai 1 gambar besar; halaman hanya berisi
+    # gambar itu + kop/logo yang berulang di hampir semua halaman.
+    collage_src: dict | None = None
+    if not photo_pages:
+        collage_src = _find_collage_photo_page(pdf_path)
+        if collage_src:
+            photo_pages.append(collage_src["page"])
 
     # ── Print Tree Information ──
     print(f"  ├── Kategori : {category} | Wilayah: {btp}", flush=True)
@@ -1572,6 +1799,13 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
                 total += count
                 # Advance offset by number of rows on this page
                 funcloc_offset += len(_multi_pdf.pages[page_idx].images) // 3
+        if total == 0 and collage_src:
+            # Halaman kolase tunggal: tidak ada baris >=3 gambar, jadi export_multi_row
+            # tidak menghasilkan apa pun. Tulis gambar kolase ke tiap folder aset.
+            total = _export_collage_to_assets(collage_src, category, all_funclocs, output_root,
+                                              pdf_path, page1_text, pdf_path.name,
+                                              multi_date_lookup, period_prefix,
+                                              log_path, log_exists)
         return total
 
     log_rows = []
@@ -1591,6 +1825,13 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
         if photo_page_idx is None and photo_pages:
             photo_page_idx = photo_pages[0]
         if photo_page_idx is not None:
+            # ── Halaman kolase (1 gambar besar tanpa baris >=3 gambar) ──
+            # Jalur normal akan menulis 1 file saja / gagal total; tangani khusus.
+            if collage_src and len(pdf.pages[photo_page_idx].images) < 3:
+                return _export_collage_to_assets(collage_src, category, all_funclocs, output_root,
+                                                 pdf_path, page1_text, pdf_path.name,
+                                                 multi_date_lookup, period_prefix,
+                                                 log_path, log_exists)
             # ── Single photo page found ──
             if not force_per_row:
                 # Standard export: 3 photos → one folder
@@ -1909,15 +2150,21 @@ def _export_worker_job(args_tuple):
 
 
 def _scan_pdf_batch_keys(pdf_path: Path, split_multi_asset: bool = False):
-    """Baca cepat halaman 1 PDF untuk mendeteksi (category, identifier_keys, yyyy) agar multi-tanggal aman."""
+    """Baca cepat halaman 1 PDF: (category, identifier_keys, yyyy, ymd, jumlah_aset_unik)."""
     cat = detect_category_from_filename(pdf_path.name)
     page1_text = ""
     try:
-        reader = PdfReader(str(pdf_path))
-        if reader.pages:
-            page1_text = reader.pages[0].extract_text() or ""
+        import pymupdf as fitz
+        with fitz.open(str(pdf_path)) as doc:
+            if len(doc) > 0:
+                page1_text = doc[0].get_text() or ""
     except Exception:
-        pass
+        try:
+            reader = PdfReader(str(pdf_path))
+            if reader.pages:
+                page1_text = reader.pages[0].extract_text() or ""
+        except Exception:
+            pass
 
     if cat in ("UNKNOWN", "PTLS") and page1_text:
         ws_bs = _detect_ws_bs_category(page1_text)
@@ -1959,24 +2206,38 @@ def _scan_pdf_batch_keys(pdf_path: Path, split_multi_asset: bool = False):
         else:
             keys.add(pdf_path.stem)
 
-    return cat, keys, yyyy
+    # Jumlah aset unik dengan aturan dedupe yang sama seperti scheduler._process_pdf_pass1,
+    # supaya alokasi menit per aset sejajar dengan urutan aset saat dijadwalkan.
+    seen_names: set[str] = set()
+    for fc in all_fcs:
+        parts = fc.strip().split(":", 1)
+        aname = re.sub(r'\s+', ' ', parts[1].strip() if len(parts) > 1 else fc.strip())
+        if aname:
+            seen_names.add(aname)
+
+    return cat, keys, yyyy, ymd, len(seen_names)
 
 
 def _build_batch_date_info(pdf_paths: list[Path], split_multi_asset: bool = False, pdf_to_prefix: dict | None = None) -> dict:
-    """Bangun peta frekuensi & tahun per (period_prefix, category, identifier) dari seluruh batch PDF."""
+    """Bangun peta frekuensi & tahun per (period_prefix, category, identifier) dari seluruh batch PDF.
+
+    Juga hitung `pdse_per_aset`: alokasi menit per aset untuk kategori PDSE, di mana 420 menit
+    adalah jatah SATU HARI (semua PDF pada tanggal itu), bukan per dokumen.
+    """
     from collections import Counter, defaultdict
     import concurrent.futures
 
     counts = Counter()
     years = defaultdict(set)
+    pdse_per_aset: dict[str, list[int]] = {}
     if len(pdf_paths) <= 1:
-        return {"counts": counts, "years": dict(years)}
+        return {"counts": counts, "years": dict(years), "pdse_per_aset": pdse_per_aset}
 
     max_w = min(8, max(2, len(pdf_paths)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as ex:
         results = list(ex.map(lambda p: (p, _scan_pdf_batch_keys(p, split_multi_asset)), pdf_paths))
 
-    for p, (cat, keys, yyyy) in results:
+    for p, (cat, keys, yyyy, _ymd, _n_assets) in results:
         pref = pdf_to_prefix.get(p, "") if pdf_to_prefix else ""
         for k in keys:
             counts[(cat, k)] += 1
@@ -1985,7 +2246,23 @@ def _build_batch_date_info(pdf_paths: list[Path], split_multi_asset: bool = Fals
                 years[(cat, k)].add(yyyy)
                 years[(pref, cat, k)].add(yyyy)
 
-    return {"counts": counts, "years": dict(years)}
+    # ── PDSE: 420 menit per HARI ──
+    per_day: dict[str, list[tuple[Path, int]]] = defaultdict(list)
+    for p, (cat, _keys, _yyyy, ymd, n_assets) in results:
+        if cat == "PDSE" and ymd and n_assets > 0:
+            per_day[ymd].append((p, n_assets))
+
+    for items in per_day.values():
+        share = 420 // len(items)
+        alloc = [[max(15, share // n)] * n for _p, n in items]
+        # Sisa pembulatan dibebankan ke aset pertama PDF pertama agar total per hari tepat 420.
+        diff = 420 - sum(sum(a) for a in alloc)
+        if diff:
+            alloc[0][0] += diff
+        for (p, _n), a in zip(items, alloc):
+            pdse_per_aset[str(p)] = a
+
+    return {"counts": counts, "years": dict(years), "pdse_per_aset": pdse_per_aset}
 
 
 def main() -> int:
@@ -2129,6 +2406,7 @@ def main() -> int:
             print(f"[WARN] Gagal menyimpan log error ke JSON: {log_err}", flush=True)
 
         save_asset_location_mapping(output_root, log_dir)
+        save_collage_sources(output_root, log_dir)
         if total_exported > 0:
             print(f"\n⚠️ {len(failed_files)} file gagal diekspor, namun {total_exported} foto berhasil diekspor. Melanjutkan pipeline...", flush=True)
             return 0
@@ -2138,6 +2416,7 @@ def main() -> int:
 
     # Persist asset location mapping once at end of pipeline
     save_asset_location_mapping(output_root, log_dir)
+    save_collage_sources(output_root, log_dir)
     print("\n✅ SELURUH FILE PDF BERHASIL DIPROSES TANPA ERROR!\n", flush=True)
     return 0
 

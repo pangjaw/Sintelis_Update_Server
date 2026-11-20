@@ -373,7 +373,7 @@ export default function TimemarkModule() {
                       </strong>
                       <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block', marginTop: '0.15rem' }}>
                         {overwriteOriginal
-                          ? '⚠️ Aktif: Berkas asli akan dicadangkan otomatis ke subfolder backups/ sebelum digabungkan.'
+                          ? '⚠️ Aktif: Berkas PDF di folder sumber ditimpa langsung tanpa cadangan.'
                           : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.'}
                       </span>
                     </div>

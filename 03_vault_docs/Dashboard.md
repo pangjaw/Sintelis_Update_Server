@@ -1,6 +1,26 @@
 # 🧭 SINTELIS UTILITY & UPDATE SERVER DASHBOARD
 > **Pusat Kendali Aplikasi Desktop & Peladen Pembaruan Otomatis (Cloudflare Auto-Updater)**
-> Terakhir Diperbarui: 2026-10-18 19:25:00 | Versi Aktif: **v1.8.7**
+> Terakhir Diperbarui: 2026-11-17 | Versi Aktif: **v1.8.7**
+
+## Ringkasan status kerja (2026-11-17)
+
+Sumber: `PROGRESS.md` + `git diff --stat`. Repo sesi: `D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\Sintelis_Update_Server` (`main...origin/main`).
+
+- Fase 1 Task 1–10: selesai (`py_compile` / `npm run build`).
+- Fase 2: Task 13 selesai (hapus 3 skrip crop + hiddenimports). Task 11 ditunda (seam rekursif over-split). Task 12 belum.
+- Fase 3 badge "Gagal Ocr": Task 14–19 `[x]`. Kode di commit `380a3e8` (2026-11-17, "update sistem OCR"): `paddle_worker.py`, `edit_timemark_ide1.py`, `export_pdf_foto.py`, badge UI.
+- Font tanggal pratinjau vs file: Task 1–3 `[x]`. Rasio `0.021` / `2.1cqw`. `py_compile` + `npm run build` lulus. Ukur vs screenshot belum.
+- `git diff` kerja juga berisi `.obsidian/`, `AGENTS.md`, `PLAN.md`, `PROGRESS.md`, `Dashboard.md`. Bukan sisa patch OCR.
+- Log lengkap: [[Changelog_dan_Bugfix]].
+- **2026-11-19 (Bagian H selesai):** centang per aset di galeri (default semua tercentang). Aset yang tidak dicentang dilewati di Step 4, Fast Update, dan Merge (`logs/photo_selection.json`, fail-open). Merge yang semua asetnya dikecualikan kini `skipped`, bukan gagal.
+- **2026-11-19:** Step 4 pipeline kini lewat resident daemon CUDA (warm) — 3 foto 16,81s vs 85,07s CPU; fallback lokal otomatis. Engine dev dipindah ke Python311 (`_gpu_python()`, rollback `SINTELIS_ENGINE_PY`). Pembuatan `backups/` pada mode timpa PDF dihapus.
+- **2026-11-19 (Bagian A selesai):** jatah 420 menit PDSE kini dihitung **per HARI** (`420 / jumlah PDF di tanggal itu`, lalu `/ jumlah aset`). Februari-April: 8 tanggal uji semua tepat 420 (sebelumnya 840/840/1260). Non-PDSE tidak berubah 1 field pun.
+- **2026-11-19 (Bagian B selesai):** deteksi kolase multi-panel. Halaman kolase (1 gambar besar tanpa baris ≥3 gambar) kini terdeteksi dan diekspor sebagai `0/50/100.jpg` per aset. AXC `ZP 10A BOO` 0→15 foto, WESEL `W21 MSG` 0→24 foto. Auto-crop tetap hanya 2x2/3-in-1 (detektor existing, 9/9 regresi OK); sisanya ditandai **`PERLU CROP`** lewat `logs/collage_needs_crop.json` dan badge merah di galeri.
+- **2026-11-19 (Bagian C selesai):** crop manual kolase tersambung. `ManualCropModal.jsx` (sebelumnya dead file, 0 import) kini dipakai lewat tombol **`✂️ Potong Manual`**; backend menerima `cropBox` persen (sebelumnya dibuang) sehingga user bisa mengambil panel mana pun secara presisi. Crop manual dicatat di `logs/manual_crops.json` dan **dilindungi** dari `shutil.rmtree` di Step 1.5 — tanpa ini potongan user hilang setiap pipeline dijalankan ulang. Diuji: 2 crop manual byte-identik setelah rerun, CGB 2x2 tetap 9/9, 5/5 skenario HTTP lulus.
+- **2026-11-19 (Bagian D diverifikasi):** bug LaMa menyisakan `2026 18:00` ternyata **sudah terperbaiki** di working tree — guard `0.40` sudah diganti `_box_exceeds_guard`, jadi mask kini menutup seluruh baris tanggal. Terukur: sisa putih **30.665 → 9.312**, zona yang dulu bocor (x 1000..1460) teks tersisa **0**. `clean_base_is_valid()` menolak `.clean.jpg` cacat (dimensi/mtime). Alur manual tanpa `schedule.json` (fallback `date.txt`) terbukti jalan. **Sisa masalah:** fallback `diffuse_fill` saat LaMa gagal hanya meng-blur (31.380 putih, teks masih terbaca) — butuh keputusan.
+- **2026-11-19 (Bagian F selesai):** normalisasi resolusi & penandaan kolase. **Foto 1:1 yang bukan 300×300 kini dikonversi (resize LANCZOS, bukan crop) ke 300×300**; **foto non-1:1 (kolase) tidak lagi diauto-crop**, hanya ditandai `PERLU CROP` agar user memotong manual. Konstanta baru `TARGET_PX = 300` (`auto_crop_collages.py:49`) menggantikan semua literal `300` di 3 modul. **Regresi ditemukan & diperbaiki:** normalisasi sempat ditaruh sebelum deteksi kolase sehingga kolase 2×2 **persegi** ikut di-downscale utuh dan tidak dipotong — kini normalisasi di akhir rantai, Bagian B utuh (uji 2×2 1536px → `2X2` terdeteksi). OCR terbukti tetap jalan di 300 px (`(23,249,142,260)` `stage_paddle_ocr`, turun proporsional dari 3048 px). Catatan cetak: slot PDF 148.8 pt = 2,07 in → **300 px ≈ 145 DPI**; ini sudah kondisi data lama (2.967/3.000 foto IMO = 300×300), naikkan `TARGET_PX` ke 620 bila mau 300 DPI. `DATE_FONT_WIDTH_RATIO` tidak disentuh (tetap `0.038`). Sisa: E4 & D4 masih menunggu keputusan User.
+- **2026-11-19 (Bagian E selesai, E4 pending):** font timemark mengecil jadi ±58% setelah tempel tanggal karena `DATE_FONT_WIDTH_RATIO` diturunkan ke `0.021` (disamakan dengan preview UI `2.1cqw`, padahal basisnya beda). **Dikembalikan ke `0.038` sesuai aturan Feature Specs (3.8% lebar foto)**, bukan kalibrasi ke watermark kamera — patokan = spec. Sempat dicoba `0.036` (hasil kalibrasi ke watermark kamera) tetapi dibatalkan User. Assert statis `date_font_size(4000) == 84` diganti `110 <= date_font_size(3048) <= 120` agar import tidak pernah gagal. Preview UI disetel `2.1cqw → 3.8cqw`. Catatan: mode `lama_ai` memang **tidak** menempel teks (Virtual Layer) — tanggal ditempel saat Merge PDF via `_stamp_clean_photo_direct()`, jadi mengukur font pada output `lama_ai` selalu salah. Sisa: E4 (`BOX_HEIGHT_RATIO` 162 px vs pill asli 275 px) butuh persetujuan User.
+- Build biner tetap manual (AGENTS.md §3). Jangan jalankan `build_and_deploy.bat` dari agen.
 
 ---
 
@@ -37,6 +57,7 @@ Sintelis_Update_Server/
 │
 ├── 📁 03_vault_docs/               <-- Dokumentasi Obsidian & SOP
 │   ├── Dashboard.md                <-- File Ini (Beranda Utama Vault)
+│   ├── Changelog_dan_Bugfix.md     <-- Riwayat task PROGRESS + git diff --stat
 │   ├── Feature_Specs_and_Rules.md  <-- BUKU PANDUAN EMAS: Flowchart & Aturan Baku Fitur (Anti-Lupa/Anti-Bug)
 │   ├── Architecture.md             <-- Spesifikasi Arsitektur Sistem
 │   ├── Update_SOP.md               <-- SOP 6 Aturan Emas Rilis Biner
@@ -70,6 +91,7 @@ Skrip akan secara otomatis:
 ---
 
 ## 🔗 Tautan Navigasi Vault
+- [[Changelog_dan_Bugfix|Changelog dan Bugfix]]
 - [[Architecture|Arsitektur Sistem]]
 - [[Update_SOP|SOP 6 Aturan Emas Pembaruan]]
 - [[Notes/Daily/2026-11-13|Log Pembaruan: Reset Per-Aset Folder 04, Native Drag & Drop WebView2, Personil Beda Tanggal, & Fix Duplikasi Tim]]

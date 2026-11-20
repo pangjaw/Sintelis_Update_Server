@@ -5,6 +5,21 @@ import shutil
 from pathlib import Path
 from PIL import Image
 
+
+def _target_px() -> int:
+    """Resolusi normalisasi bersama (lihat auto_crop_collages.TARGET_PX = 300).
+
+    Aturan User 19/11/2026: hasil crop manual selalu dinormalisasi ke TARGET_PX x TARGET_PX
+    agar seragam dengan pipeline auto-crop. Impor ditunda + fallback supaya modul ini tetap
+    jalan meski dijalankan sebagai skrip lepas.
+    """
+    try:
+        from auto_crop_collages import TARGET_PX
+        return int(TARGET_PX)
+    except Exception:
+        return 300
+
+
 def crop_photo_custom(photo_path: Path, quadrant: str = None, crop_box: tuple = None, photos_dir: str = "03_photos_export", temp_dir: str = "03_photos_cropped_temp"):
     if not photo_path.exists():
         print(f"[SKIP] File not found: {photo_path}")
@@ -51,7 +66,8 @@ def crop_photo_custom(photo_path: Path, quadrant: str = None, crop_box: tuple = 
                 box = (0, mid_y, mid_x, h)
 
         cropped = img.crop(box)
-        resized = cropped.resize((300, 300), Image.Resampling.LANCZOS)
+        tgt = _target_px()
+        resized = cropped.resize((tgt, tgt), Image.Resampling.LANCZOS)
         resized.save(out_temp_path, quality=95)
         print(f"[CROP SUCCESS] {rel} -> Saved clean crop to temp: {out_temp_path}")
         return True

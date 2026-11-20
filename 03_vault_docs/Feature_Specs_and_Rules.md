@@ -87,7 +87,7 @@ flowchart TD
     TargetPDF["02_pdf_target (PDF Checklist)"] --> S1
     S1 --> RawPhotos["03_export_foto (Foto Mentah 0/50/100)"]
     RawPhotos --> S15
-    S15 --> CroppedTemp["03_photos_cropped_temp (Foto Hasil Crop 300x300)"]
+    S15 --> CroppedTemp["03_photos_cropped_temp (Crop Kolase 300x300 + Normalisasi 1:1 300x300)"]
     S2 --> DateTxt["date.txt di setiap folder aset"]
     S3 --> ScheduleJson["schedule.json (Jadwal Terkoordinasi)"]
     ScheduleJson --> S4
@@ -122,14 +122,28 @@ flowchart TD
 #### ✂️ STEP 1.5: Auto-Crop Kolase (`auto_crop_collages.py` & `crop_collage_photos.py`)
 1. **Kategori Sasaran Kolase**:
    `CATUDAYA`, `CATU DAYA`, `CATU DAYA ER RADIO`, `CATU DAYA ER SINYAL`, `PDSE`, `PTDS`, `PTLS`.
-2. **Metode Pemotongan Proporsional 300x300 (White-Seam Isolation)**:
+2. **Aturan Resolusi Baku (`TARGET_PX = 300`)** — berlaku sejak 19/11/2026:
+   - **Foto tunggal 1:1 (persegi) yang resolusinya BUKAN 300×300 → dikonversi**
+     (`resize` LANCZOS, **bukan** crop) ke **300×300** dan disimpan di
+     `{export_root}/03_photos_cropped_temp/{BTP}/{KATEGORI}/{IDENTIFIER}/`.
+     Foto yang **sudah** 300×300 tidak disentuh (dipakai langsung dari `03_export_foto`).
+   - **Foto kolase (non-1:1) TIDAK diauto-crop.** Cukup ditandai `PERLU CROP` di
+     `{export_root}/logs/collage_needs_crop.json` agar User memotong manual di galeri.
+     Alasan: detektor seam belum andal (v7 mencapai 0% *true positive*, v1 65,2% *false positive*).
+   - **Foto persegi tetap melewati deteksi kolase lebih dulu** — kolase 2×2 bisa berbentuk persegi,
+     jadi tidak boleh langsung dinormalisasi utuh. Deteksi `2X2` / `3-in-1` yang berhasil tetap
+     dipotong lalu dinormalisasi ke `TARGET_PX`.
+   - **Catatan cetak:** slot foto di PDF = `148.8 pt` = **2,0667 inci**; 300 px ≈ **145 DPI**.
+     Bila mutu cetak perlu dinaikkan, ubah **hanya** konstanta `TARGET_PX`
+     (`auto_crop_collages.py:49`), bukan angka literal di tiap modul.
+3. **Metode Pemotongan Proporsional (White-Seam Isolation)**:
    - Meredupkan warna gambar menjadi greyscale/luminance (Saturation < 8%, Brightness > 110) untuk mengisolasi garis pembatas putih/netral pemisah sub-foto.
    - Deteksi layout otomatis: 2x2 (4-in-1) atau 3-in-1 (1 Atas + 2 Bawah) dengan presisi pemotongan kuadran kiri-atas atau panel atas.
-   - Hasil segmentasi disimpan ke direktori kerja sementara:  
-     `{export_root}/03_photos_cropped_temp/{BTP}/{KATEGORI}/{IDENTIFIER}/[0.jpg, 50.jpg, 100.jpg]`
    - Berkas asli mentah di `03_export_foto` di-backup dengan ekstensi `.original_backup.jpg`.
-3. **Manifest Pencatatan**:
+4. **Manifest Pencatatan**:
    - Setiap pemotongan dicatat di `{export_root}/logs/cropped_collages.json` dan `auto_crop_manifest.json` agar galeri dan runner mengetahui status foto telah dipotong.
+   - Setiap **normalisasi 1:1** dicatat di kunci `normalized` / `normalizations[]` pada
+     `auto_crop_manifest.json` (terpisah dari `collages[]` agar routing kolase tidak tercemar).
 
 ---
 
@@ -172,9 +186,14 @@ flowchart TD
    - Dikelompokkan per Tim:  
      `{export_root}/04_photos_edited/Tim_{N}/{BTP}/{KATEGORI}/{IDENTIFIER}/[0.jpg, 50.jpg, 100.jpg]`
 3. **Format Watermark Baru**:
-   - Font: Segoe UI / Arial Bold, Warna Putih dengan outline/drop shadow hitam tipis.
+   - Font: `Roboto-Bold.ttf` (font Timemark Android; ada di `timemark_engine/fonts/`, dengan fallback Arial/Segoe UI Bold), Warna Putih dengan outline/drop shadow hitam tipis.
+   - **Ukuran font baku: `DATE_FONT_WIDTH_RATIO = 0.038` (3.8% lebar foto)**, dihitung lewat `date_font_size(w)` = `max(9, min(160, int(w * 0.038)))` di `edit_timemark_ide1.py:48`.
+   - **Aturan: patokan ukuran font adalah konstanta spec ini, BUKAN kalibrasi ke watermark kamera.** Foto kamera pada umumnya *condensed* (lebar/cap ≈ 15.3) sehingga tidak mungkin disamakan tinggi **dan** lebarnya sekaligus dengan Roboto (lebar/cap ≈ 17.4). Jangan turunkan/naikkan rasio hanya karena hasil pengukuran foto berbeda dari watermark asli.
+   - **Jangan disamakan dengan `cqw` preview secara buta.** Basis benar: `DATE_FONT_WIDTH_RATIO × lebar foto`. Preview `BatchDateEditorPanel.jsx` memakai `3.8cqw` karena kontainernya `containerType: 'inline-size'` yang membungkus `<img>` sehingga `1cqw` = 1% lebar foto. Bila salah satu diubah, yang lain wajib ikut.
+   - Konsekuensi teknis: `draw_textbox` memakai `target_w = max(fit_w, BOX_WIDTH_RATIO × w)`, jadi pill **melebar mengikuti teks** bila perlu (pada 3048 px: 1463 px untuk string pendek, hingga ±1505 px untuk string terpanjang). Ini perilaku yang benar, bukan bug.
    - Format teks: `{Hari}, {BulanSingkat} {DD} {YYYY} {HH}:{MM}` (Contoh: `Kamis, Jan 08 2026 07:45`).
    - Foto 0% = Waktu Mulai ($T_0$), Foto 50% = Waktu Tengah ($T_{50}$), Foto 100% = Waktu Selesai ($T_{100}$).
+   - **Mode `lama_ai` / `paddle_ocr` tidak menempel teks ke JPG** (Virtual Layer, `edit_timemark_ide1.py:2048-2052`). Teks fisik baru dicap oleh `_stamp_clean_photo_direct()` (`run_desktop_webview.py:159`) saat **Tempel Tanggal** atau **Merge PDF**, dengan `no_bg=True` (tanpa pill).
 
 ---
 
