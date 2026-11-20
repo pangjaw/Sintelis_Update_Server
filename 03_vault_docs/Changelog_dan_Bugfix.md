@@ -2,6 +2,46 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-20 - Bagian L SELESAI: geser box ikut cap ulang JPG + clean URL jujur
+
+Sumber: eksekusi `PLAN.md` / `PROGRESS.md` Bagian L (konfirmasi User 2026-11-20).
+
+**Perubahan:**
+1. `01_scripts_pendukung/web-app/run_desktop_webview.py` — `_handle_timemark_manual_edit`
+   menerima `processImmediately` (default `false`, aman untuk caller lama). Kedua cabang
+   (Batch Date Editor ~4450 dan mode normal ~4624) kini memakai
+   `want_stamp = process_immediately or not save_only`. Saat drag kartu mengirim
+   `processImmediately:true` + `bake:true`, JPG `0/50/100.jpg` di-cap ulang dari `.clean.jpg`
+   lewat `_stamp_clean_photo_direct()` — tanpa subprocess/AI berat. Perilaku `saveOnly`
+   murni tetap ada bila flag tidak dikirim.
+2. `src/components/timemark/GalleryPanel.jsx` — request drag (~208-221) mengirim flag di atas;
+   `refreshSinglePhotoCard` (~1441-1461) tidak lagi memaksa `hasClean:true` dan tidak
+   mengarang URL `.clean.jpg` dari `editedUrl`. Clean hanya dipakai bila server mengirim
+   `cleanUrl`; jika tidak, kartu menampilkan `outputUrl` hasil cap terbaru (preview ikut berubah).
+3. Task 3 (normalisasi di `process_image`) **sengaja dilewat**: Bagian K sudah menormalkan
+   semua jalur cap, dan override koordinat diskalakan `w/h`, sehingga resize di sini berisiko
+   mengganggu erase/LaMa pada resolusi asli.
+
+**Verifikasi:** `py_compile run_desktop_webview.py` rc 0; `npm --prefix 01_scripts_pendukung\web-app run build` rc 0; `%TEMP%\l1_check.py` lulus — wire `processImmediately` ada di 2 cabang, frontend tidak mengarang clean URL, clean 3048×3048 → output 300×300 dengan clean asli byte+mtime identik, glyph bergeser y=100 → 104 dan y=220 → 223.
+
+**Status:** kode selesai, **belum di-commit**. Uji nyata perlu `run_dev` + restart daemon `58253`.
+
+## 2026-11-20 - Bagian L: Analisa Posisi Tanggal Masih Tidak Sama (arsip)
+
+**Gejala:** User melaporkan posisi tanggal di hasil edit `04_photos_edited` masih tidak sama dengan kartu foto, meskipun ukuran font sudah sesuai (Bagian I selesai).
+
+**Akar masalah yang ditemukan:**
+1. **Preview tidak real-time:** Setelah user menggeser box di kartu, koordinat disimpan ke `meta.json` tapi gambar TIDAK langsung di-stamp ulang. Gambar yang ditampilkan di kartu adalah hasil stamp LAMA (dengan koordinat lama), sehingga posisi box baru tidak sesuai dengan stamp lama yang masih terlihat.
+2. **Konversi koordinat sudah benar secara matematis:** Koordinat ternormalisasi 0-300 dikonversi ke piksel aktual dengan formula `y1 = int((y_override / 300.0) * h)`. Jika gambar asli 400x400 dan koordinat Y:249, maka `y1 = 332 piksel`. Di preview (tinggi 300px), posisi ditampilkan di `300 * (249/300) = 249 piksel`. Saat dikonversi kembali ke gambar asli: `400 * (249/300) = 332 piksel`. Jadi posisinya SAMA.
+3. **Normalisasi bukan masalah utama:** Foto persegi seharusnya dinormalisasi ke 300x300 oleh `auto_crop_collages.py`, tapi `process_image` membuka gambar dengan ukuran ASLI. Namun konversi koordinat tetap benar karena menggunakan persentase.
+
+**Rencana solusi:**
+1. **Real-time preview (P0):** Setelah user geser box, langsung proses ulang gambar dengan koordinat baru. Ubah endpoint `/api/timemark/manual-edit` agar memproses gambar (bukan hanya simpan koordinat).
+2. **Gambar clean di kartu (P2, opsional):** Pastikan kartu menampilkan gambar clean (tanpa stamp) sehingga box overlay terlihat jelas.
+3. **Normalisasi gambar (P3, opsional):** Tambahkan normalisasi di `process_image` untuk konsistensi.
+
+**Status:** Analisa selesai; konfirmasi user diterima 2026-11-20, eksekusi Task 1–3 dimulai. Catatan koreksi: font 3,05% sudah di-commit di `ef26def` (bukan lagi di working tree).
+
 ## 2026-11-20 - Bagian J: posisi vertikal teks tanggal sinkron kartu
 
 Gejala: ukuran font sudah sesuai (Bagian I selesai), tetapi posisi teks tanggal di hasil

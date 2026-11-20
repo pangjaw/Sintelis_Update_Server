@@ -4368,6 +4368,11 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             apply_to_folder = data.get("applyToFolder", True)
             tim_group = data.get("timGroup", "Tim_1")
             detector = data.get("detector") or "paddle_ocr"
+            # Bagian L (2026-11-20): drag kartu bisa meminta cap ulang JPG seketika.
+            # Default false → perilaku lama (saveOnly murni meta.json).
+            process_immediately = str(data.get(
+                "processImmediately", data.get("process_immediately", False)
+            )).lower() in ("1", "true", "yes")
 
             if not raw_rel:
                 self._json({"ok": False, "error": "rawRelPath wajib diisi."}, 400)
@@ -4447,11 +4452,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         if os.path.isfile(cand_s_clean):
                             clean_cand = cand_s_clean
 
-                    if save_only:
-                        # Non-destructive virtual layer (Ide User): simpan koordinat ke meta.json murni (<1 ms)
+                    want_stamp = process_immediately or not save_only
+                    if not want_stamp:
+                        # Non-destructive virtual layer: simpan koordinat ke meta.json murni (<1 ms)
                         processed_count += 1
                     elif bake and os.path.isfile(clean_cand):
-                        # Fast-path in-memory stamp tanpa subprocess
+                        # Fast-path in-memory stamp tanpa subprocess (Bagian L: dipakai saat drag kartu)
                         if _stamp_clean_photo_direct(clean_cand, out_target, date_text, x_pos, y_pos):
                             processed_count += 1
                     else:
@@ -4621,14 +4627,15 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             clean_target = cand_c
                             break
 
-                if save_only:
-                    # Jalur Virtual / Non-destructive (Ide User): simpan koordinat murni tanpa sentuh pixel (<1 ms)
+                want_stamp = process_immediately or not save_only
+                if not want_stamp:
+                    # Jalur Virtual / Non-destructive: simpan koordinat murni tanpa cap ulang (<1 ms)
                     last_out_target = out_target
                 elif bake and os.path.isfile(clean_target):
-                    # Fast-path stamping langsung dari clean base tanpa subprocess
+                    # Fast-path stamping dari clean base (Bagian L: dipakai saat drag kartu)
                     _stamp_clean_photo_direct(clean_target, out_target, p_date, x_pos, y_pos)
                     last_out_target = out_target
-                elif not save_only:
+                elif want_stamp:
                     # 1. Cari file input mentah
                     in_cand = None
                     for cand in [

@@ -215,7 +215,9 @@ function InlineTimemarkBox({
             yPos: lastNormY,
             xPos: lastNormX,
             applyToFolder: false, // HANYA FOTO INI
-            saveOnly: true,       // INSTAN 0 ms: simpan koordinat murni tanpa komputasi gambar
+            saveOnly: true,       // tetap tandai manual-edit (meta.json)
+            processImmediately: true, // Bagian L: JPG ikut di-cap ulang, bukan hanya koordinat
+            bake: true,           // fast-path _stamp_clean_photo_direct, tanpa subprocess AI
             detector: activeDetector
           })
         });
@@ -1450,11 +1452,13 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
             )
           );
           const freshEditedUrl = bustUrl(resolvedEditedUrl);
-          const freshCleanUrl = bustUrl(p.cleanUrl || (resolvedEditedUrl ? resolvedEditedUrl.replace(/\.jpg/i, '.clean.jpg') : null));
+          // Bagian L: clean hanya dipakai kalau server memang mengirim cleanUrl.
+          // Kalau tidak ada, tampilkan JPG hasil cap terbaru (preview ikut berubah).
+          const freshCleanUrl = p.cleanUrl ? bustUrl(p.cleanUrl) : null;
           return {
             ...p,
             hasEdited: true,
-            hasClean: true,
+            hasClean: Boolean(freshCleanUrl),
             editedUrl: freshEditedUrl,
             outputUrl: freshEditedUrl,
             cleanUrl: freshCleanUrl,
