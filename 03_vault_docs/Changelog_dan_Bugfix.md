@@ -2,6 +2,54 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-20 - Bagian V (analisa): Log & progres menu Timemark & Berkas harus selalu terlihat
+
+Gejala (laporan User): Step 4 tampak "stuck di Reset folder" — console diam dengan progress `0%` padahal proses berjalan.
+
+Akar masalah & bukti:
+
+1. `_collect_folder_consensus` (`edit_timemark_ide1.py:2169`, dipanggil `:2293`) meng-OCR **semua** foto folder sumber **tanpa satu pun print**. Terukur: satu `paddle_worker.py` = 10,8 s → 153 foto ≈ **27 menit** diam.
+2. Daemon `58253` **mati** (`connection refused`), jadi jalur cepat 0,14 s/foto tidak dipakai; setiap foto membayar 10,8 s penuh.
+3. Daemon di-spawn dengan `stdout=DEVNULL, stderr=DEVNULL` (`run_desktop_webview.py:126-132`) → penyebab kematian tidak pernah tercatat.
+4. Progress % hanya naik dari penanda `[PROGRESS] x/y` atau `[x/y]` (`pipeline_runner.py:92`); fase tanpa penanda = progress beku di angka awal.
+5. Reset folder hanya mencetak total setelah selesai (`:2286`).
+6. `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`, `edit_timemark_ide1.py` belum punya penanda `[PROGRESS]`.
+
+Rencana: `PLAN.md` Bagian V — V1 consensus pakai label + progres, V2 progres reset folder, V3 heartbeat 15 s di `run_cmd` (jaminan UI tidak pernah diam), V4 penanda progres di 3 script, V5 log daemon ke file, V6 dokumentasi. Status: **belum eksekusi**, menunggu konfirmasi User.
+
+## 2026-11-20 - Bagian U (analisa): LaMa blur di area hapus + sisa teks lama
+
+Gejala (laporan User): hasil edit LaMa di `04_photos_edited\Tim_1\BTP BD\AXC\ZP 10B BTT` dan `ZP 20B BTT` tidak membersihkan teks lama dengan bersih dan memunculkan **blok blur** di area hapus.
+
+Akar masalah **bukan** `diffuse_fill` (itu hanya fallback saat `lama_inpaint` gagal, `edit_timemark_ide1.py:2044-2054`; baris 2086/2091 ada di cabang non-LaMa). Penyebab nyata di `lama_inpaint`:
+
+1. ROI 183×64 px (rasio 2,86:1) di-resize langsung ke 512×512 (`:1019`) → regangan vertikal **8×** vs horizontal **2,8×**; output di-`INTER_CUBIC` balik ke 183×64 (`:1028`) → gumpalan halus = "blur besar".
+2. Tempel balik boolean keras `blended_roi[mask_bool] = out_roi[mask_bool]` (`:1033`) → tepi kotak terlihat.
+3. Mask persegi panjang (`:1016`) menutup kerikil di sela huruf → model mengarang 100% tekstur.
+
+Bukti terukur pada `ZP 10B BTT\0.jpg` 300×300 (box `(15,220,159,236)`): Laplacian variance dalam box 20.828 → **4.639** (−78%); piksel putih sisa 622 → 145. Uji A/B/C/D di `%TEMP%\lama_cmp` dengan model `lama_fp32.onnx`: (A) kode sekarang 4.639; (B) ROI dipad persegi 14.583; (C) B + mask per-glif 13.329 tapi sisa glif masih terbaca; (D) **B + feather blend 14.533 / 16.943 (ZP 20B)** dan teks hilang → varian D dipilih.
+
+Catatan: `ZP 10B BTT`, `20B BTT`, `22B BTT` memang 300×300 sejak awal (129/153 foto `03_export_foto` 300 px, 24 foto 4160 px), jadi hasil tetap lebih lembek dari foto 4160 — tapi blur blok besar berasal dari regangan, bukan resolusi. Blok alamat tetap dipertahankan sesuai guard `_box_exceeds_guard`.
+
+Rencana: `PLAN.md` Bagian U (U1 pad persegi, U2 feather, U3 scratch, U4 dokumentasi). **Status: U1+U2 sudah dieksekusi (diff working tree ±38 baris di `lama_inpaint`); hasil uji User sudah bersih.**
+
+## 2026-11-20 - Bagian D (analisa + selesai): Diffuse Fill Tidak Rapih (blur besar di area hapus)
+
+Gejala: folder `04_photos_edited\Tim_1\BTP BD\AXC\ZP 10B BTT` dan `ZP 20B BTT` — area hapus masih menampilkan blur besar (edge bleeding, ghosting).
+
+Akar masalah (sesuai PLAN): `edit_timemark_ide1.py` — `diffuse_fill(steps=20)` default terlalu sedikit iterasi; `lama_inpaint` margin `int(w*0.05)` + resize 512x512 + INTER_AREA/CUBIC menyisakan ghosting residu di foto terang.
+
+Rencana: O1 steps 20→60 + margin x 5%→8%; O2 opsional post-GaussianBlur (sengaja dilewat); O3 scratch `%TEMP%\zp_test_diffuse`; O4 dokumentasi.
+
+**Eksekusi selesai 2026-11-20 (Tahap B + C):**
+- **Solusi (O1):** `edit_timemark_ide1.py:883` default `steps=20` → `steps=60`; `:996` `roi_margin_x = max(24, int(w * 0.05))` → `int(w * 0.08)`. `py -3.11 -m py_compile` rc 0.
+- **O2 dilewat:** sesuai DEFAULT rencana (O1 dianggap cukup).
+- **File diubah:** `edit_timemark_ide1.py` (2 baris), `PROGRESS.md`, `Changelog_dan_Bugfix.md`, `Dashboard.md`.
+- **Verifikasi O3:** kedua folder disalin ke `%TEMP%\zp_test_diffuse`; uji sintetis `diffuse_fill` 20 vs 60 → gradien tepi turun 5,016→4,053 (lebih halus); LaMa sungguhan (model SSD `lama_fp32.onnx`, provider CUDA+CPU) jalan pada kedua foto 300x300, output shape benar. Laplacian variance area hapus: ZP 10B 5.615→6.557 (lebih tajam), ZP 20B 10.133→8.297 (lebih blur). Semua check PASS.
+- **Temuan penting saat eksekusi (perlu tindak lanjut User):** (1) semua pemanggil `diffuse_fill` di repo sudah mengirim `steps` eksplisit (80/60/60/25), sehingga perubahan **default** 20→60 tidak berdampak runtime saat ini; (2) pada foto 300x300, `max(24, int(w*0.05))` dan `max(24, int(w*0.08))` sama-sama **24** — perubahan margin hanya aktif di resolusi >300px (3048px: 152→243); (3) metrik ketajaman campuran, belum ada bukti objektif blur hilang. Jika keluhan masih ada, pertimbangkan mengubah call site `steps=60`→lebih tinggi dan/atau menjalankan O2 (post-blur).
+- **Status:** belum commit, belum push (mitigasi risiko PLAN melarang commit). Wajib restart daemon `58253` + `run_dev` sebelum uji UI.
+- **⚠️ Digantikan Bagian U (2026-11-20):** patch ini inert (semua caller kirim `steps` eksplisit) dan salah sasaran — blur berasal dari `lama_inpaint`, bukan `diffuse_fill`. Lihat entri Bagian U di atas.
+
 ## 2026-11-20 - Bagian T (analisa + selesai): Tempel Tanggal Jadi Putih-Pol os
 
 Gejala: Klik "Tempel Tanggal" lewat UI → hasil foto jadi putih-polos (hilang pill hitam blur + hitam belakang).
@@ -21,7 +69,7 @@ Rencana (PLAN.md Bagian T): O1 perbaiki 1 baris pad_x, O2 opsional padding defau
 - **O2 sengaja dilewat:** default aman O1 sudah cukup; `pad_x = 6 if no_bg ...` tidak diperlukan (pola sama seperti O2 di Bagian O).
 - **File diubah:** `edit_timemark_ide1.py` (1 baris), `PROGRESS.md`, `PLAN.md` (status), `Changelog_dan_Bugfix.md`, `Dashboard.md`.
 - **Verifikasi:** `py -3.11 -m py_compile edit_timemark_ide1.py` rc 0. O3 scratch `%TEMP%\zp22b_test` memakai `draw_textbox(..., no_bg=True)` persis seperti jalur bake: 3/3 lolos — `changed` 1065/1102/1127 px, piksel gelap naik 0.083→0.116 / 0.074→0.111 / 0.073→0.112, tidak ada foto white-polos (mean shift ≤0,09), `needCorrection: false` di semua meta. Folder tes `2026-10-20` tidak disentuh (mitigasi risiko #3).
-- **Status:** belum commit, belum push. Wajib restart daemon `58253` + `run_dev` sebelum uji UI agar kode lama tidak dipakai.
+- **Status:** commit `84f3717`, belum push. Wajib restart daemon `58253` + `run_dev` sebelum uji UI agar kode lama tidak dipakai.
 
 ## 2026-11-20 - Bagian O (analisa + selesai): LaMa AI tidak bisa edit — fallback saudara mati silently
 

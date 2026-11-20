@@ -1,42 +1,53 @@
-# PROGRESS — Bagian T: Tempel Tanggal Jadi Putih-Pol os
+# PROGRESS — Bagian V: Semua aktivitas menu Timemark & Berkas muncul di log
 
-**Tanggal:** 2026-11-20 | **Status:** ✅ SELESAI (O1 + O3 + O4; O2 opsional sengaja dilewat) — Tahap C selesai
-
-Rencana tertunda lain: Bagian O (LaMa) — sudah dieksekusi sebelumnya.
+**Tanggal:** 2026-11-20 | **Status:** Menunggu konfirmasi User untuk mulai eksekusi (Tahap B)
 
 ---
 
 ## Checklist Task
 
-- [x] **O1 — Perbaiki pad_x (1 baris)** ✅ 2026-11-20
-  - File: `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py` (baris 1089)
-  - Ubah: `pad_x = 0 if no_bg else max(6, int(w * 0.012))` → `pad_x = max(6, int(w * 0.012))`
-  - Verifikasi: `python -m py_compile` rc 0 + test Tempel Tanggal di salinan %TEMP% (foto tidak putih-polos, pill hitam ada)
+- [ ] **V1 — Consensus pakai label + progres per foto**
+  - File: `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py` (`_collect_folder_consensus` 2169–2194, pemanggil 2293)
+  - Ubah: label `0/50/100.txt` dibaca dulu, OCR hanya bila label tidak ada; print `[PROGRESS] i/total` + ringkasan per folder + total waktu
+  - Verifikasi: py_compile rc 0; fase consensus 153 foto < 5 s di `%TEMP%`, log tampil
 
-- [x] **O2 — (opsional) Buat padding default di no_bg** ⏭️ 2026-11-20 (sengaja dilewat — O1 sudah cukup)
-  - File: sama (baris 1089)
-  - Ubah: `pad_x = 6 if no_bg else max(6, int(w * 0.012))`
-  - DEFAULT: O1 saja cukup
+- [ ] **V2 — Reset folder dengan progres**
+  - File: sama (2265–2286)
+  - Ubah: print `[Reset] Menghapus <n> folder…` + `[PROGRESS] i/n` per folder dihapus
+  - Verifikasi: py_compile rc 0 + uji salinan `%TEMP%`
 
-- [x] **O3 — Verifikasi scratch** ✅ 2026-11-20
-  - Salin folder 03_export_foto + 04_photos_edited ke `%TEMP%\zp22b_test`
-  - Jalankan LaMa → lalu klik Tempel Tanggal di UI salinan
-  - Target: foto tidak putih-polos, pill hitam + blur tetap, meta `needCorrection: false`
+- [ ] **V3 — Heartbeat anti-diam di `run_cmd`**
+  - File: `timemark_engine/pipeline_runner.py` (80–180)
+  - Ubah: thread pengawas, 20 s tanpa output → `⏳ <step> masih berjalan… <elapsed>s`, ulang tiap 15 s
+  - Verifikasi: py_compile rc 0 + uji `python -c "import time; time.sleep(70)"` → ≥3 baris heartbeat
 
-- [x] **O4 — Dokumentasi & penutup** ✅ 2026-11-20
-  - `03_vault_docs/Changelog_dan_Bugfix.md`: lengkapi entri Bagian T
+- [ ] **V4 — Penanda progres di 3 script**
+  - File: `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`
+  - Ubah: `[PROGRESS] i/total` per item utama
+  - Verifikasi: py_compile rc 0 tiap file + progress bar naik bertahap
+
+- [ ] **V5 — Log daemon ke file**
+  - File: `run_desktop_webview.py` (126–132)
+  - Ubah: `stdout/stderr` daemon → `logs/resident_daemon.log`; `add_log` saat spawn
+  - Verifikasi: `logs/resident_daemon.log` terisi saat daemon crash
+
+- [ ] **V6 — Dokumentasi & penutup**
+  - `03_vault_docs/Changelog_dan_Bugfix.md` + `Dashboard.md`
   - Laporan akhir: `git status --short` + `git diff --stat`
 
 ---
 
 ## Bukti Kunci (ringkas)
 
-- `draw_textbox` default call Tempel Tanggal pakai `no_bg=True` → `pad_x=0` → box terlalu sempit → glyph hilang di foto terang
-- LaMa (`no_bg=False`) tetap normal karena pakai pad_x
-- 22 foto di batch tes kena bug ini setelah O1 sebelumnya
+- `_collect_folder_consensus` (`:2169`) meng-OCR **semua** foto tanpa satu pun print → 153 × 10,8 s ≈ 27 menit diam
+- Daemon `58253` mati (`connection refused`); spawn `paddle_worker.py` diukur **10,8 s**/foto
+- Progress % hanya naik dari `[PROGRESS] x/y` / `[x/y]` (`pipeline_runner.py:92`); fase tanpa penanda = 0% terus
+- `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`, `edit_timemark_ide1.py` tanpa penanda `[PROGRESS]`
+- Daemon di-spawn dengan `stdout/stderr=DEVNULL` (`run_desktop_webview.py:128-129`) → crash tak terlihat
 
 ## Catatan Eksekusi
 
-- Maks 2-3 task per giliran (O1 → O3 → O4)
-- DILARANG: build biner, membuat .bak-*, menimpa folder tes/
-- Setelah O1, User restart daemon lalu proses ulang dari UI
+- Maks 2–3 task per giliran (V1 → V2 → V3, lalu V4 → V5 → V6)
+- DILARANG: build biner, commit, `.bak-*`, menimpa folder `tes\`
+- Tidak perlu build frontend (tidak ada perubahan JSX)
+- Setelah patch: User restart daemon `58253` + `run_dev`, lalu ulangi Step 4 dari UI

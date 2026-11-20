@@ -880,7 +880,7 @@ def get_text_box(w: int, h: int) -> tuple[int, int, int, int]:
 
 
 # ─── Diffuse Fill (inpainting) ───
-def diffuse_fill(arr: np.ndarray, mask: np.ndarray, steps: int = 20) -> np.ndarray:
+def diffuse_fill(arr: np.ndarray, mask: np.ndarray, steps: int = 60) -> np.ndarray:
     filled = arr.copy().astype(np.float32)
     mask3 = mask[:, :, None]
     for _ in range(steps):
@@ -993,7 +993,7 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndar
         # ── LOCAL PATCH ROI (512x512) INPAINTING ──
         # Mencegah kompresi global 3048x3048 -> 512x512 yang mengecilkan glif teks dan meninggalkan ghosting residu.
         # Ambil ROI lokal di sekitar box watermark dengan margin kontekstual 48px
-        roi_margin_x = max(24, int(w * 0.05))
+        roi_margin_x = max(24, int(w * 0.08))
         roi_margin_y = max(24, int(h * 0.05))
         rx1 = max(0, x1 - roi_margin_x)
         ry1 = max(0, y1 - roi_margin_y)
@@ -1015,9 +1015,23 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndar
         by2_local = min(rh, (y2 - ry1) + max(4, int(rh * 0.015)))
         crop_mask[by1_local:by2_local, bx1_local:bx2_local] = 255
 
-        # Resize patch lokal ke input tensor LaMa (512, 512)
-        crop_resized = cv2.resize(crop_img, (512, 512), interpolation=cv2.INTER_AREA)
-        mask_resized = cv2.resize(crop_mask, (512, 512), interpolation=cv2.INTER_NEAREST)
+        # U1: pad ROI ke persegi n×n SEBELUM resize. ROI aslinya mis. 183×64 (rasio 2,86:1);
+        # resize langsung ke 512×512 meregangkan vertikal ~8×, horizontal ~2,8×. LaMa dilatih
+        # pada skala seragam → regangan anisotropik jadi gumpalan halus ("blok blur abu-abu").
+        # BORDER_REFLECT_101 menjaga tekstur kerikil di sekeliling area hapus tetap alami.
+        n = max(rw, rh)
+        pad_top = (n - rh) // 2
+        pad_bottom = n - rh - pad_top
+        pad_left = (n - rw) // 2
+        pad_right = n - rw - pad_left
+        sq_img = cv2.copyMakeBorder(crop_img, pad_top, pad_bottom, pad_left, pad_right,
+                                    cv2.BORDER_REFLECT_101)
+        sq_mask = cv2.copyMakeBorder(crop_mask, pad_top, pad_bottom, pad_left, pad_right,
+                                     cv2.BORDER_CONSTANT, value=0)
+
+        # Resize persegi → 512 (skala seragam), jalankan model, resize balik n×n, potong pad
+        crop_resized = cv2.resize(sq_img, (512, 512), interpolation=cv2.INTER_AREA)
+        mask_resized = cv2.resize(sq_mask, (512, 512), interpolation=cv2.INTER_NEAREST)
 
         img_t = (crop_resized.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
         mask_t = (mask_resized > 127).astype(np.float32)[None, None, ...]
@@ -1025,13 +1039,17 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndar
         outputs = sess.run(None, {'image': img_t, 'mask': mask_t})
         out = outputs[0][0].transpose(1, 2, 0)
         out = np.clip(out, 0, 255).astype(np.uint8)
-        out_roi = cv2.resize(out, (rw, rh), interpolation=cv2.INTER_CUBIC)
+        out_square = cv2.resize(out, (n, n), interpolation=cv2.INTER_CUBIC)
+        out_roi = out_square[pad_top:pad_top + rh, pad_left:pad_left + rw]
+
+        # U2: feather blend — alpha Gaussian di tepi mask menghilangkan garis lurus kotak
+        alpha = cv2.GaussianBlur(crop_mask, (0, 0), 2.0).astype(np.float32) / 255.0
+        alpha = alpha[:, :, None]
+        blended_roi = (crop_img.astype(np.float32) * (1.0 - alpha)
+                       + out_roi.astype(np.float32) * alpha)
+        blended_roi = np.clip(blended_roi, 0, 255).astype(np.uint8)
 
         # Tempel kembali patch bersih ke foto asli pada koordinat ROI
-        blended_roi = crop_img.copy()
-        mask_bool = crop_mask > 0
-        blended_roi[mask_bool] = out_roi[mask_bool]
-
         result = img_arr.copy()
         result[ry1:ry2, rx1:rx2] = blended_roi
         return result
