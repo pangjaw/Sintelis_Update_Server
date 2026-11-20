@@ -53,6 +53,22 @@ except ImportError:
 from date_changer_engine import _get_date_cell_bounds, _get_date_font
 from selection_filter import load_excluded, is_selected
 
+
+def _normalize_stamp_source(img, label: str = ""):
+    """Samakan sumber cap ke 300x300 (Bagian K, 2026-11-20).
+
+    Foto 1:1 bukan 300 di-resize LANCZOS in-memory; file .clean.jpg tidak ditimpa.
+    Foto non-1:1 (kolase) dibiarkan pada resolusi asli + ditandai PERLU CROP.
+    """
+    w, h = img.size
+    if w == h:
+        if (w, h) != (300, 300):
+            return img.resize((300, 300), Image.Resampling.LANCZOS)
+        return img
+    print(f"PERLU CROP: sumber cap {label or 'foto'} {w}x{h} bukan 1:1 — dicap di resolusi asli",
+          flush=True)
+    return img
+
 # ponytail: global set dibaca thread worker (read-only setelah main() set). Ganti ke parameter bila process_pdf dipanggil lintas proses.
 _EXCLUDED: set = set()
 
@@ -1641,7 +1657,7 @@ def main(override_args=None):
                         yp = p_info.get("yPos", 220)
                         xp = p_info.get("xPos", 14)
                         with Image.open(clean_p) as _cim:
-                            _cim = _cim.convert("RGB")
+                            _cim = _normalize_stamp_source(_cim.convert("RGB"), clean_p.name)
                             _w, _h = _cim.size
                             _y1 = int((yp / 300.0) * _h) if yp <= 300 else yp
                             _x1 = int((xp / 300.0) * _w) if xp <= 300 else xp

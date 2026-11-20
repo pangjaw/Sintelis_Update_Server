@@ -45,6 +45,23 @@ from edit_timemark_ide1 import (
 from selection_filter import load_excluded, is_selected
 
 
+def _load_stamp_ready_clean(path: Path):
+    """Baca clean base untuk mode LaMa, normalkan ke 300x300 in-memory (Bagian K).
+
+    File .clean.jpg di disk TIDAK ditimpa. Foto non-1:1 dibiarkan resolusinya
+    dan dicatat PERLU CROP.
+    """
+    with Image.open(path) as _im:
+        img = _im.convert("RGB")
+    w, h = img.size
+    if w == h:
+        if (w, h) != (300, 300):
+            img = img.resize((300, 300), Image.Resampling.LANCZOS)
+        return img
+    print(f"PERLU CROP: {path.name} {w}x{h} bukan 1:1 — disalin apa adanya", flush=True)
+    return img
+
+
 def _strip_date_suffix(ident: str) -> str:
     return re.sub(r'_\d{2}-\d{2}(?:_part\d+)?$', '', ident.strip())
 
@@ -326,7 +343,8 @@ def fast_update(
                     if found_clean and found_clean.is_file():
                         if found_clean.resolve() != clean_dest.resolve():
                             shutil.copy2(found_clean, clean_dest)
-                        shutil.copy2(clean_dest, dest_file)
+                        # Bagian K: tulis versi 300x300 ke dest_file, .clean.jpg asli tidak ditimpa.
+                        _load_stamp_ready_clean(clean_dest).save(dest_file, quality=95, subsampling=0)
                     else:
                         # Clean base belum ada: coba via Resident LaMa Daemon jika foto sumber tersedia
                         daemon_ok = False
@@ -349,7 +367,7 @@ def fast_update(
                     w, h = img.size
 
                     raw_x = cached_meta.get("xPos", 14)
-                    raw_y = cached_meta.get("yPos", int(h * 0.733))
+                    raw_y = cached_meta.get("yPos", 220)
                     x1 = int(round((raw_x / 300.0) * w)) if (raw_x <= 300 and w > 300) else int(raw_x)
                     y1 = int(round((raw_y / 300.0) * h)) if (raw_y <= 300 and h > 300) else int(raw_y)
 

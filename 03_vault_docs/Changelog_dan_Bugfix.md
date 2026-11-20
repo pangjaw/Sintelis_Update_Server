@@ -16,6 +16,27 @@ Target: `_standard_date_box()` → `y1 = int((220 / 300.0) * h)`, docstring dipe
 
 Kartu tidak diubah. Kode produksi belum diubah.
 
+## 2026-11-20 - Bagian K SELESAI: normalisasi 300×300 di semua jalur stamp
+
+Sumber: audit `temuan.md` (T1–T3). Tujuan: menutup celah yang membuat Merge PDF dan Fast Update menimpa output kembali ke resolusi `.clean.jpg` asli (3048×3048).
+
+Perubahan:
+- `merge_pdf_foto.py`: helper module-level `_normalize_stamp_source()` (LANCZOS in-memory,
+  persegi bukan 300 → 300×300; non-persegi → `PERLU CROP`) dipanggil sebelum `draw_textbox()`
+  pada deferred stamping. Posisi/kotak dihitung dari ukuran hasil resize.
+- `fast_update_timemark.py`: helper `_load_stamp_ready_clean()` dipakai mode LaMa saat menulis
+  `dest_file` → 300×300. **Keputusan aman:** `.clean.jpg` di disk sengaja **tidak ditimpa**
+  (konsisten dengan aturan Bagian I), jadi opsi overwrite pada PLAN K2 tidak dipilih.
+- `fast_update_timemark.py:352`: default `yPos` `int(h*0.733)` (219) → **`220`**.
+
+Verifikasi:
+- `py_compile` 4 file di Python314 rc 0; 2 file engine di Python311 (Pillow 12.2.0, `Image.Resampling` ada) rc 0.
+- `%TEMP%\k5_check.py`: clean 3048×3048 → helper merge & fast update = 300×300, berkas asli byte+mtime identik; clean 300 dipakai langsung; clean 800×600 tidak diresize + log `PERLU CROP`; output cap merge 300×300.
+- Default yPos: 2 kemunculan `220`, nol kemunculan `0.733`.
+- Glyph Fast Update dengan default 220 tetap **225 px** (box `max(18, 0.053h)` = 18 px). Plan K6 menulis target ≈223 px; target itu **tidak tercapai** karena tinggi pill sengaja tidak diubah di Bagian K (mitigasi PLAN: "selisih 1–3 px tidak diperbaiki", terkait E4). Kartu ~221, Tempel Tanggal 223.
+
+Catatan: output lama di `tes\2026-11-15\edit\04_photos_edited` masih 24×3048 + 3×300; normalisasi tidak retroaktif, berlaku saat reprocess/merge. `temuan.md` tetap dipertahankan sebagai catatan audit (T1–T5).
+
 ## 2026-11-20 - Bagian J SELESAI: posisi vertikal teks tanggal sinkron kartu (y=220/300)
 
 Gejala: ukuran font sudah pas (Bagian I), tetapi posisi vertikal teks tanggal di hasil edit folder 04 berbeda dengan preview kartu galeri.
