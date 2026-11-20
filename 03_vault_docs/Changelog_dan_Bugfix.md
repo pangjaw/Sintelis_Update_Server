@@ -31,7 +31,14 @@ Bukti terukur pada `ZP 10B BTT\0.jpg` 300×300 (box `(15,220,159,236)`): Laplaci
 
 Catatan: `ZP 10B BTT`, `20B BTT`, `22B BTT` memang 300×300 sejak awal (129/153 foto `03_export_foto` 300 px, 24 foto 4160 px), jadi hasil tetap lebih lembek dari foto 4160 — tapi blur blok besar berasal dari regangan, bukan resolusi. Blok alamat tetap dipertahankan sesuai guard `_box_exceeds_guard`.
 
-Rencana: `PLAN.md` Bagian U (U1 pad persegi, U2 feather, U3 scratch, U4 dokumentasi). **Status: U1+U2 sudah dieksekusi (diff working tree ±38 baris di `lama_inpaint`); hasil uji User sudah bersih.**
+Rencana: `PLAN.md` Bagian U (U1 pad persegi, U2 feather, U3 scratch, U4 dokumentasi).
+
+**Eksekusi selesai 2026-11-20 (Tahap B + C, commit `fc6bdc0`):**
+- **U1:** `lama_inpaint` — ROI di-pad ke persegi `n=max(rw,rh)` pakai `BORDER_REFLECT_101` (mask `BORDER_CONSTANT=0`) sebelum resize 512; output di-resize ke `n×n` lalu dipotong. Regangan anisotropik 183×64 → 512×512 hilang.
+- **U2:** hard paste `blended_roi[mask_bool] = out_roi[mask_bool]` diganti feather blend alpha `cv2.GaussianBlur(crop_mask,(0,0),2.0)` + campur linear `(1-alpha)/alpha`.
+- **U3 (scratch A/B, `%TEMP%\zp_u_test`, model `lama_fp32.onnx`):** ZP 10B — lap_box 4.639 → **14.532** (target ≥14.000), loncatan tepi 43,29 → **18,41**, putih sisa 181 → 49. ZP 20B — 5.540 → **16.729** (target ≥16.000), tepi 59,06 → **28,36**, putih 296 → 146. Sumber 20.828 / 23.517. Semua check PASS, `py_compile` rc 0. Crop 8×: tidak ada blok blur/garis kotak; teks di bawah box ZP 10B = blok alamat yang memang dipertahankan (Mitigasi #2).
+- **File diubah:** `edit_timemark_ide1.py` (U1+U2), `PROGRESS.md`, `PLAN.md`, `Changelog_dan_Bugfix.md`, `Dashboard.md`.
+- **Status:** commit `fc6bdc0`, belum push. Wajib restart daemon `58253` + `run_dev`, lalu proses ulang 2 folder dari UI.
 
 ## 2026-11-20 - Bagian D (analisa + selesai): Diffuse Fill Tidak Rapih (blur besar di area hapus)
 
