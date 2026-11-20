@@ -1,0 +1,322 @@
+{
+  "generated_at": "2026-11-19T12:07:40",
+  "method": "white_seam_isolation",
+  "total_scanned": 24,
+  "total_collages_cropped": 0,
+  "needs_manual_crop": 24,
+  "collages": [],
+  "needs_crop": [
+    {
+      "rel_path": "BTP BD/WESEL/W11 MSG_05-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W11 MSG_05-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W11 MSG_05-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W11 MSG_19-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W11 MSG_19-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W11 MSG_19-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W13 MSG_05-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W13 MSG_05-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W13 MSG_05-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W13 MSG_19-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W13 MSG_19-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W13 MSG_19-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W21 MSG_05-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W21 MSG_05-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W21 MSG_05-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W21 MSG_19-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W21 MSG_19-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W21 MSG_19-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W23 MSG_05-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W23 MSG_05-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W23 MSG_05-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.63,
+        "bottom_v_pct": 1.0,
+        "split_x": 438,
+        "split_y": 400,
+        "center_bright": 238.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W23 MSG_19-01/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W23 MSG_19-01/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP BD/WESEL/W23 MSG_19-01/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.165,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 436,
+        "center_bright": 229.9
+      },
+      "reason": "collage_page_unrecognized_layout"
+    }
+  ]
+}

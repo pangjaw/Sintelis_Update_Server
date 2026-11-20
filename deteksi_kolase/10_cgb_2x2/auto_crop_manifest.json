@@ -1,0 +1,233 @@
+{
+  "generated_at": "2026-11-19T01:39:39",
+  "method": "white_seam_isolation",
+  "total_scanned": 9,
+  "total_collages_cropped": 9,
+  "collages": [
+    {
+      "rel_path": "BTP BD/CATUDAYA/BATTERE ER SINYAL CGB/0.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        150,
+        0,
+        300,
+        150
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 245.0,
+        "chosen_quadrant": "TR",
+        "guide_hits": 34
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\BATTERE ER SINYAL CGB\\0.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/BATTERE ER SINYAL CGB/100.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        0,
+        0,
+        150,
+        150
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 250.4,
+        "chosen_quadrant": "TL",
+        "guide_hits": 34
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\BATTERE ER SINYAL CGB\\100.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/BATTERE ER SINYAL CGB/50.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        0,
+        150,
+        150,
+        300
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 246.1,
+        "chosen_quadrant": "BL",
+        "guide_hits": 33
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\BATTERE ER SINYAL CGB\\50.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/GENSET ER SINYAL CGB/0.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        150,
+        0,
+        300,
+        150
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 245.0,
+        "chosen_quadrant": "TR",
+        "guide_hits": 34
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\GENSET ER SINYAL CGB\\0.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/GENSET ER SINYAL CGB/100.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        0,
+        0,
+        150,
+        150
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 250.4,
+        "chosen_quadrant": "TL",
+        "guide_hits": 34
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\GENSET ER SINYAL CGB\\100.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/GENSET ER SINYAL CGB/50.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        0,
+        150,
+        150,
+        300
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 246.1,
+        "chosen_quadrant": "BL",
+        "guide_hits": 33
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\GENSET ER SINYAL CGB\\50.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/UPS ER SINYAL CGB/0.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        150,
+        0,
+        300,
+        150
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 245.0,
+        "chosen_quadrant": "TR",
+        "guide_hits": 34
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\UPS ER SINYAL CGB\\0.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/UPS ER SINYAL CGB/100.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        0,
+        0,
+        150,
+        150
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 250.4,
+        "chosen_quadrant": "TL",
+        "guide_hits": 34
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\UPS ER SINYAL CGB\\100.jpg"
+    },
+    {
+      "rel_path": "BTP BD/CATUDAYA/UPS ER SINYAL CGB/50.jpg",
+      "layout": "2x2",
+      "original_size": [
+        300,
+        300
+      ],
+      "crop_box": [
+        0,
+        150,
+        150,
+        300
+      ],
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 1.0,
+        "bottom_v_pct": 1.0,
+        "split_x": 150,
+        "split_y": 150,
+        "center_bright": 246.1,
+        "chosen_quadrant": "BL",
+        "guide_hits": 33
+      },
+      "output_path": "C:\\Users\\dikarm\\AppData\\Local\\Temp\\opencode\\ws_cgb\\03_photos_cropped_temp\\BTP BD\\CATUDAYA\\UPS ER SINYAL CGB\\50.jpg"
+    }
+  ]
+}

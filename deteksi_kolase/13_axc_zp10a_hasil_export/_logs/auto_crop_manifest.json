@@ -1,0 +1,205 @@
+{
+  "generated_at": "2026-11-19T12:07:38",
+  "method": "white_seam_isolation",
+  "total_scanned": 15,
+  "total_collages_cropped": 0,
+  "needs_manual_crop": 15,
+  "collages": [],
+  "needs_crop": [
+    {
+      "rel_path": "BTP JAK/AXC/ZP 10A BOO/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 10A BOO/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 10A BOO/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 10B BOO/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 10B BOO/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 10B BOO/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 21C BOO/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 21C BOO/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 21C BOO/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 31A BOO/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 31A BOO/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 31A BOO/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 31B BOO/0.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 31B BOO/100.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    },
+    {
+      "rel_path": "BTP JAK/AXC/ZP 31B BOO/50.jpg",
+      "layout": "single_photo",
+      "stats": {
+        "v_pct": 1.0,
+        "h_pct": 0.484,
+        "bottom_v_pct": 1.0,
+        "split_x": 400,
+        "split_y": 415,
+        "center_bright": 254.8
+      },
+      "reason": "collage_page_unrecognized_layout"
+    }
+  ]
+}

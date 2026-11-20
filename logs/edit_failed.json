@@ -1,10 +1,10 @@
 [
   {
-    "file": "0.jpg",
-    "asset_type": "ASET",
-    "detail": "scratch",
-    "photo": "0.jpg",
-    "reason": "negative dimensions are not allowed",
-    "timestamp": "2026-11-02 09:03:01"
+    "file": "OTB 1 ER MASENG\\0.jpg",
+    "asset_type": "",
+    "detail": "",
+    "photo": "",
+    "reason": "invalid_asset_path; expected BTP/category/identifier/photo.jpg",
+    "timestamp": "2026-11-19 17:09:46"
   }
 ]
