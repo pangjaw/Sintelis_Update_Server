@@ -1,170 +1,81 @@
 # PLAN.md — Sintelis Timemark
 
-> Rencana aktif: **Bagian H** (2026-11-19). Riwayat A–G ringkas di bawah.
+> Rencana aktif: **Bagian I — sinkronisasi hasil edit folder 04 ke preview kartu aktif** (2026-11-20).
+> Status: **SELESAI** — rincian bukti di `PROGRESS.md`.
+> Riwayat A–H ringkas di bawah.
 > Detail historis lengkap: `03_vault_docs/Changelog_dan_Bugfix.md`.
 
 ---
 
-## 📌 Status Ringkas A–G
+## 🎯 Goal Bagian J — Sinkronisasi Posisi Teks Tanggal (2026-11-20)
 
-| bagian | isi | status |
-|:--|:--|:--|
-| A | 420 menit PDSE dihitung per HARI | ✅ selesai |
-| B | Deteksi kolase multi-panel (ekspor 0/50/100 per aset) | ✅ selesai |
-| C | Crop manual kolase via `ManualCropModal.jsx` | ✅ selesai |
-| D | LaMa menghapus baris tanggal (sisa putih 30.665 → 9.312) | ✅ selesai, **D4 pending** |
-| E | Font timemark `DATE_FONT_WIDTH_RATIO = 0.038` (aturan spec) | ✅ selesai, **E4 pending** |
-| F | Normalisasi 1:1 → 300×300 + penandaan kolase non-1:1 | ✅ selesai |
-| G | Auto-crop dimatikan; normalisasi berlaku semua kategori | 🟡 G1–G4 selesai, **G5–G9 pending** |
+**Ukuran font sudah sesuai (Bagian I selesai), tetapi posisi vertikal teks tanggal di hasil
+edit folder 04 berbeda dengan preview kartu aktif.**
 
-**D4 pending** = fallback `diffuse_fill` masih meng-blur, menunggu keputusan User.
-**E4 pending** = `BOX_HEIGHT_RATIO` 162 px vs pill asli 275 px, menunggu keputusan User.
+Kartu tidak diubah; kartu adalah sumber acuan posisi.
 
 ---
 
-## 🎯 Goal Bagian H
+## 🔍 Akar Masalah & Bukti
 
-**Seleksi aset lewat centang di galeri** (ide 2 User), dengan aturan tegas:
+### Bukti 1 — Posisi default kartu vs engine fallback
 
-1. Semua berkas & foto **tetap diproses** oleh Step 1–3 (ekstraksi, normalisasi, tanggal, jadwal).
-2. Di galeri ada **centang per aset**. **Default: centang semua.**
-3. Aset yang **tidak** dicentang dilewati pada **Step 4 (edit timemark)** dan **Step 5 (merge PDF)**.
-4. **Tidak ada auto-skip** berdasarkan status "sudah selesai". Kalau User menjalankan ulang
-   pipeline, aset tetap diproses ulang — persis seperti sekarang. Centang adalah satu-satunya
-   penentu, bukan deteksi "sudah pernah diproses".
-
-Tujuan: memangkas waktu Step 4/5 saat User memang hanya butuh sebagian aset.
-
----
-
-## 🔍 Akar Masalah & Bukti (hasil pengukuran nyata)
-
-Semua angka di bawah diukur langsung dari data User di `IMO\`, bukan perkiraan.
-
-### Bukti 1 — Biaya Step 5 nyaris nol; biaya Step 4 yang besar
-
-| yang diukur | hasil |
-|:--|:--|
-| `process_pdf` **dengan** foto (`2026\JPL 02\08. AGUSTUS`) | **0,66 s** → `ok` |
-| `process_pdf` **tanpa** foto (`2026\1. JANUARI 2026`) | **0,01 s** → `failed: no matching edited photos` |
-| pre-scan Tim 1 di `main()` | **53,1 ms/PDF** (824 PDF → 43,8 s) |
-
-Kesimpulan: menyaring **hanya di merge** hematnya hampir nol. Yang benar-benar mahal adalah
-**Step 4** (`edit_timemark_ide1.py`: Paddle OCR + LaMa AI per foto, GPU, detik/foto) dan itu
-berjalan **sebelum** Step 5. Maka seleksi **wajib** menggerbangi Step 4, bukan cuma merge.
-
-### Bukti 2 — Skala arsip
-
-| lokasi | PDF | aset berfoto 0/50/100 |
-|:--|--:|--:|
-| `IMO` (semua periode ber-`04_photos_edited`) | 2.007 | 2.330 |
-| `IMO\2026\1. JANUARI 2026` | 824 | **0** |
-| `IMO\2025\DONE NEW` | 14.339 | 0 |
-
-24 dari 51 periode punya PDF > 0; 23 periode punya foto tapi PDF = 0. Artinya seleksi harus
-**tahan terhadap aset tanpa PDF pasangan** (tidak boleh error).
-
-### Bukti 3 — Titik masuk pipeline sudah siap
-
-`run_desktop_webview.py:3133` `_handle_timemark_start` menerima `data["steps"]` dari
-`TimemarkModule.jsx:215`, lalu meneruskan ke `pipeline_runner.start_pipeline(...)` (`:3142`).
-`pipeline_runner.py:509` menyimpan `steps_to_run`, lalu memecah pekerjaan per periode
-(`:570`, `:622`, `:637`) dan memanggil `_run_pipeline_unit(...)`. Jadi parameter seleksi
-cukup diteruskan pada rantai yang sudah ada — tidak perlu jalur baru.
-
-### Bukti 4 — Galeri sudah punya baris per aset
-
-`GalleryPanel.jsx:2485-2645` sudah merender satu baris per aset dengan tombol
-Edit/Merge/Bake dan badge `✅ Lengkap (3 Foto)`. Checkbox cukup ditambahkan di baris itu,
-tanpa membongkar layout.
-
-### Bukti 5 — Unit seleksi harus **per aset**, bukan per foto
-
-`merge_pdf_foto.py:991-1007` `_check_folder_photos()` mensyaratkan **ketiga** berkas
-`0.jpg`, `50.jpg`, `100.jpg` ada. Kalau seleksi per foto, merge bisa menerima 2 dari 3 foto
-dan menghasilkan PDF bolong. Maka unit centang = **satu folder aset** (`BTP/KATEGORI/IDENTIFIER`).
-
-### Bukti 6 — Filter yang sudah ada bisa ditiru
-
-`edit_timemark_ide1.py:2330` sudah punya pola filter per aset:
-```python
-if args.tim_filter is not None and (not schedule_lookup or asset_key not in schedule_lookup):
-    continue
+**Kartu** (`GalleryPanel.jsx:3729-3730`):
+```jsx
+top: `${((zoomPhoto.yPos ?? 220) / 300) * 100}%`,
+left: `${((zoomPhoto.xPos ?? 14) / 300) * 100}%`,
 ```
-`fast_update_timemark.py:236` juga punya `asset_filter`. Pola yang sama dipakai untuk seleksi,
-sehingga tidak ada mesin baru.
+Default: **y=220, x=14** (koordinat 300px).
+
+**Engine fallback** (`edit_timemark_ide1.py:62-66`):
+```python
+def _standard_date_box(w: int, h: int) -> tuple[int, int, int, int]:
+    """Fallback area baris tanggal pada posisi Timemark standar (240/300 dari atas)."""
+    y1 = int((240 / 300.0) * h)
+    x1 = int(w * 0.047)
+```
+Default: **y=240, x=14.1** (koordinat 300px).
+
+**Selisih Y = 20px** (engine 20px lebih bawah dari kartu pada foto 300×300).
+
+### Bukti 2 — Jalur posisi engine
+
+Engine memakai multi-stage detection (`locate_date_box`, line 1153):
+1. Custom collage guide → posisi dari guide collage
+2. Red/Yellow guide → posisi dari garis panduan merah/kuning
+3. Cyan guide → posisi dari garis cyan
+4. Folder consensus → median posisi dari foto lain di folder yang sama
+5. OCR → posisi dari bounding box teks terdeteksi
+6. **Fallback** → `_standard_date_box()` (y=240/300)
+
+Jika deteksi guide/OCR gagal, fallback dipakai. Fallback ini yang menyebabkan selisih 20px.
 
 ---
 
 ## 📋 Daftar Task Berurutan
 
-### Tahap 1 — Sumber kebenaran seleksi
+### Tahap 1 — Samakan posisi fallback engine dengan kartu
 
-- [ ] **H1** Berkas baru `logs/photo_selection.json` (di `export_root`), format:
-      `{"excluded": ["BTP BD/SERAT OPTIK/OTB 1 ER MASENG", ...], "updated_at": "..."}`
-      Simpan **yang dikecualikan**, bukan yang dipilih — supaya default kosong = **semua diproses**
-      (sesuai aturan User: default centang semua). Aset baru otomatis ikut terproses.
-  - Helper baca/tulis ditempatkan di `timemark_engine/selection_filter.py` (baru, ±40 baris)
-    agar `edit_timemark_ide1.py`, `fast_update_timemark.py`, dan `merge_pdf_foto.py` memakai
-    logika yang sama (hindari 3 salinan).
-  - Verifikasi: `python -m py_compile`.
+- [x] **J1** `edit_timemark_ide1.py:62` — posisi Y fallback `240/300` → **`220/300`**.
+  - Sebelum: `y1 = int((240 / 300.0) * h)`
+  - Sesudah: `y1 = (220 * h) // 300` (aritmetika bulat; `int(220/300*300)` = 219)
+  - Docstring diperbarui: "220/300 dari atas" + acuan kartu; assert `_standard_date_box(300,300)[:2] == (14, 220)`.
+  - Tambahan hasil analisa: `locate_date_box()` fallback kini memakai `_standard_date_box()`
+    (bukan `get_text_box()` dengan `y2 = 0.82h`) supaya kotak gambar = kotak mask LaMa.
+  - X tetap `0.047` (sudah cocok dengan kartu `14/300 = 0.0467`).
 
-### Tahap 2 — Gerbangi Step 4 (inti penghematan)
+### Tahap 2 — Verifikasi posisi
 
-- [ ] **H2** `timemark_engine/edit_timemark_ide1.py:2282` — di dalam loop, setelah
-      `identifier` dan `btp` diketahui (`:2325-2329`), tambahkan:
-      `if not selection.is_selected(btp, category, identifier): continue`
-      Diteruskan lewat argumen baru `--exclude-file <path>` (`:2165-2179`).
-  - **Jangan** mengubah logika deteksi/penempelan apa pun. Hanya `continue` di depan.
-  - Verifikasi: `py_compile`; jalankan 2 aset dengan 1 dikecualikan →
-        `04_photos_edited` hanya bertambah untuk aset yang dipilih.
+- [x] **J2** `%TEMP%\j2_check.py`: foto abu 300×300 tanpa guide → `locate_date_box` =
+      `(14, 220, 158, 235)` stage `stage_fallback`; glyph atas **224** (sebelum 229);
+      jalur Tempel Tanggal **223**; kartu ~221.
+- [x] **J3** `%TEMP%\j3_check.py`: salinan aset `OTB 1 ER MASENG` → `0/50/100.jpg` glyph
+      y = `yPos + 3` (meta 250 → 253), x = 24, ukuran 300×300; berkas asli tidak berubah.
+- [x] **J4** `py_compile` `edit_timemark_ide1.py` + `run_desktop_webview.py` rc 0; tidak ada build biner.
 
-- [ ] **H3** `timemark_engine/fast_update_timemark.py:150,236` — terima `excluded` yang sama
-      pada `fast_update(..., excluded=...)`, agar mode **Fast Update** ikut menghormati centang.
-  - Verifikasi: `py_compile`; uji `--filter` yang sudah ada tidak rusak.
+### Tahap 3 — Dokumentasi
 
-### Tahap 3 — Gerbangi Step 5
-
-- [ ] **H4** `timemark_engine/merge_pdf_foto.py` — saring `photo_paths` sebelum dipakai:
-      aset yang dikecualikan dibuang (`:1095-1106` area `missing`/`photo_paths`).
-      Tambah `--exclude-file` di `parse_args()` (`:1513-1522`).
-  - Bila setelah disaring `photo_paths` kosong → `return "skipped: no selected asset"`
-    (**bukan** `failed`). Ini sekaligus memperbaiki `merge_pdf_foto.py:1876` yang mengembalikan
-    exit 1 saat semua PDF tidak punya foto.
-  - Verifikasi: `py_compile`; uji 1 PDF dengan aset dikecualikan → keluaran `skipped`, exit 0.
-
-### Tahap 4 — Rantai parameter
-
-- [ ] **H5** `pipeline_runner.py` — `start_pipeline(...)` dan `_run_pipeline_unit(...)`
-      menerima `exclude_file` (default `None` = semua diproses), lalu menambahkannya ke
-      `step4_args` (`:415-420`), `fast_args` (`:438-444`), dan `step5_args` (`:461-466`).
-- [ ] **H6** `run_desktop_webview.py:3142` — `_handle_timemark_start` meneruskan
-      `data.get("excludeFile")`; endpoint baru `POST /api/timemark/selection` untuk
-      menyimpan centang (ditulis ke `logs/photo_selection.json`).
-  - Verifikasi: `py_compile`.
-
-### Tahap 5 — UI galeri
-
-- [ ] **H7** `src/components/timemark/GalleryPanel.jsx` —
-      checkbox per baris aset di `:2485` area, default **checked**; header
-      "Pilih semua / kosongkan" per kategori & global. State awal dibaca dari
-      `photo_selection.json` lewat payload `:3741`.
-  - [ ] verifikasi: `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` lulus
-  - [ ] verifikasi: uncheck 1 aset → badge baris jadi redup + counter "N aset dipilih"
-- [ ] **H8** `src/components/TimemarkModule.jsx:205-221` — sertakan `excludeFile` /
-      daftar aset terpilih di body `/api/timemark/start`; tombol Run menampilkan
-      "Jalankan (12 dari 15 aset)".
-
-### Tahap 6 — Verifikasi
-
-- [ ] **H9** uji pada **salinan** `tes\2026-11-15` (folder asli tidak disentuh):
-  - [ ] semua dicentang → hasil **identik** dengan perilaku sekarang (regresi nol)
-  - [ ] 1 aset di-uncheck → aset itu **tidak** muncul di `04_photos_edited`
-  - [ ] aset di-uncheck → **tidak** ikut ter-merge, PDF lain tetap `ok`
-  - [ ] jalankan ulang pipeline tanpa mengubah centang → aset yang dicentang **diproses ulang**
-        (mtime berubah), membuktikan tidak ada auto-skip
-  - [ ] semua di-uncheck → Step 4 & 5 selesai dengan pesan jelas, **bukan** gagal
-- [ ] **H10** dokumentasi: `Feature_Specs_and_Rules.md`, `Dashboard.md`,
+- [x] **J5** update `Feature_Specs_and_Rules.md`, `Dashboard.md`,
       `Changelog_dan_Bugfix.md`, `PROGRESS.md`.
 
 ---
@@ -173,24 +84,166 @@ sehingga tidak ada mesin baru.
 
 | Risiko | Mitigasi |
 |:--|:--|
-| Default "centang semua" = hemat nol untuk rutin | Diterima User. Nilainya = **seleksi**, bukan percepatan otomatis |
-| Aset di-uncheck tapi Step 4 dilewati → Step 5 memakai foto **lama** | H2 dan H4 membaca berkas seleksi yang **sama**; aset ter-uncheck dibuang di kedua step |
-| Seleksi per foto → PDF bolong (2 dari 3 foto) | Unit seleksi = **folder aset** (Bukti 5), bukan berkas |
-| `photo_selection.json` hilang / korup | Anggap kosong = semua diproses (fail-open). Tidak pernah menyebabkan data hilang |
-| Aset baru tidak ikut tercentang | Karena kita menyimpan **excluded**, aset baru otomatis diproses |
-| Nama aset berubah → entri excluded basi | Baca-cocokkan dengan normalisasi path yang sama seperti `cropped_collages.json` (`:228`) |
-| Salah gerbang membuat deteksi timemark rusak | H2 hanya `continue` sebelum proses; `--tim-filter` test lama wajib tetap lulus |
-| Sisa G5–G9 belum selesai | Bagian H tidak menyentuh label kolase/normalisasi; aman dikerjakan terpisah |
+| Guide detection override fallback | Fallback hanya dipakai jika semua deteksi gagal; guide detection tetap diprioritaskan |
+| Foto dengan guide posisi berbeda | Guide detection tetap memakai posisi guide; perubahan hanya pada fallback |
+| Posisi kartu berubah di masa depan | Fallback engine mengikuti kartu; jika kartu berubah, engine ikut diubah |
 | Build biner terpicu | Tidak menjalankan `build_and_deploy.bat` / `pyinstaller` (AGENTS.md §3) |
 
 ---
 
-## ✅ Definisi Selesai Bagian H
+## ✅ Definisi Selesai Bagian J
 
-1. Ada centang per aset di galeri, **default semua tercentang**. — bukti: H7.
-2. Aset ter-uncheck **tidak** masuk `04_photos_edited`. — bukti: H9.
-3. Aset ter-uncheck **tidak** ikut merge. — bukti: H9.
-4. Pipeline ulang **tetap memproses** aset tercentang (tidak ada auto-skip). — bukti: H9.
-5. Semua dicentang → perilaku **identik** dengan sebelum perubahan. — bukti: H9.
-6. `DATE_FONT_WIDTH_RATIO` tetap **0.038**; auto-crop tetap mati. — bukti: `grep`.
-7. Tidak ada commit, tidak ada build biner. — bukti: `git status --short`.
+1. Kartu tetap tidak berubah.
+2. Engine fallback `_standard_date_box()` memakai **y=220/300** (sama dengan kartu).
+3. Hasil edit folder 04 (tanpa guide) memiliki posisi Y teks tanggal ≈ 220px pada foto 300×300.
+4. Scratch/reprocess lulus tanpa mengubah input asli.
+5. `py_compile` lulus; tidak ada build biner.
+6. Tidak ada commit dan tidak ada `*.bak-*`. — bukti: `git status --short`.
+
+---
+
+## 📌 Status Ringkas A–H
+
+| bagian | isi | status |
+|:--|:--|:--|
+| A | 420 menit PDSE dihitung per HARI | ✅ selesai |
+| B | Deteksi kolase multi-panel | ✅ selesai |
+| C | Crop manual kolase via `ManualCropModal.jsx` | ✅ selesai |
+| D | LaMa menghapus baris tanggal | ✅ selesai, **D4 pending** |
+| E | Font timemark mengikuti spec kartu | ✅ selesai lewat Bagian I (rasio 0.0305) |
+| F | Normalisasi 1:1 → 300×300 + penandaan kolase | ✅ selesai |
+| G | Auto-crop dimatikan; normalisasi semua kategori | 🟡 G1–G4 selesai, G5–G9 pending |
+| H | Seleksi aset via centang di galeri | ✅ selesai (2026-11-19) |
+| I | Ukuran font cap fisik sinkron kartu | ✅ selesai (2026-11-20) |
+| J | Posisi vertikal teks tanggal sinkron kartu | ✅ selesai (2026-11-20) |
+
+**D4 pending** = fallback `diffuse_fill` masih meng-blur, menunggu keputusan User.
+**E4 pending** = `BOX_HEIGHT_RATIO` 162 px vs pill asli 275 px, menunggu keputusan User.
+
+---
+
+## 🎯 Goal Bagian I
+
+**Ukuran font yang ditempel ke JPG folder `04_photos_edited` harus mengikuti ukuran font
+preview kartu yang sedang aktif.** Kartu tidak diubah.
+
+User (2026-11-20): *"untuk kartu foto specs ukuran font sudah pas, tinggal hasil edit setelah
+tempel tanggal di folder 4 disesuaikan dengan size ini"*.
+
+---
+
+## 🔍 Akar Masalah & Bukti
+
+### Bukti 1 — Preview kartu aktif memakai piksel CSS tetap
+
+`GalleryPanel.jsx:3734` memakai `fontSize: 'clamp(14px, 1.8vw, 24px)'`.
+Pada screenshot User berukuran 1920×1080, ukuran CSS aktif = **24px** karena batas
+maksimum clamp. Foto tampil sekitar **788×788px**, jadi rasio kartu = `24 / 788 = 3,05%`.
+
+Modal menampilkan `cleanUrl` dengan overlay CSS; tanggal overlay bukan piksel JPG. Engine
+folder 04 sekarang memakai `0.038`, yaitu 115px pada foto 3048px, atau sekitar 29,7px
+saat ditampilkan pada lebar 788px.
+
+Target kerja: `DATE_FONT_WIDTH_RATIO = 0.0305`.
+Namun ukuran final wajib diverifikasi pada lebar foto modal aktual via DOM, bukan hanya
+perkiraan screenshot. Screenshot memberi estimasi `24 / 788 = 3,05%`.
+
+Karena pipeline menormalisasi input ke 300×300 sebelum Step 4, ukuran cap target utama:
+
+```text
+date_font_size(300) = int(300 × 0.0305) = 9px
+9 / 300 = 3,00% aktual karena pembulatan integer
+```
+
+Angka pada resolusi lain hanya diagnostik; bukan target pipeline:
+
+| lebar foto | font-size | lebar teks | % lebar foto |
+|--:|--:|--:|--:|
+| 3048 | 92 | diagnostik foto legacy | — |
+| 1524 | 46 | diagnostik foto legacy | — |
+| 900 | 27 | diagnostik foto legacy | — |
+| 620 | 18 | diagnostik foto legacy | — |
+| 400 | 12 | diagnostik foto legacy | — |
+| 300 | 9 | target pipeline | — |
+
+Rasio baru mengikuti preview kartu aktif; kartu tidak disentuh.
+
+---
+
+## 📋 Daftar Task Berurutan
+
+### Tahap 1 — Kunci ukuran kartu dan resolusi pipeline
+
+- [x] **I0** ukur lebar aktual foto pada modal kartu aktif melalui DOM/browser pada viewport
+      target 1920×1080; catat `img.getBoundingClientRect().width` dan ukuran font computed.
+  - Target awal: rasio sekitar `24px / 788px = 0.0305`.
+  - Jika ukuran aktual berbeda, hitung ulang `DATE_FONT_WIDTH_RATIO = font_px / image_width_px`.
+  - Jangan ubah kartu; kartu adalah sumber acuan.
+- [x] **I0b** verifikasi aturan normalisasi `TARGET_PX = 300`:
+  - `300×300` → dipakai langsung, tidak resize.
+  - Persegi selain `300×300` → resize LANCZOS ke `300×300` di `03_photos_cropped_temp`.
+  - Non-persegi → tidak auto-crop; tandai `PERLU CROP`.
+  - Crop manual → hasil crop dinormalisasi ke `300×300` sebelum Step 4.
+  - Step 4 normal mencari versi `03_photos_cropped_temp`; Fast Update menerima folder temp
+    eksplisit. Verifikasi ukuran sumber aktual sebelum cap.
+- [x] **I0c** tutup jalur Tempel Tanggal/manual edit langsung:
+  - `run_desktop_webview.py:4437` tidak boleh langsung mencap `clean.jpg` beresolusi asli.
+  - Sumber manual `clean.jpg` persegi selain `300×300` harus dinormalisasi ke scratch/temp
+    `300×300` sebelum `_stamp_clean_photo_direct()`.
+  - Sumber manual non-persegi harus ditolak/ditandai `PERLU CROP`, bukan dipaksa resize.
+  - Output `04_photos_edited/[0,50,100].jpg` dari jalur ini wajib `300×300`.
+
+### Tahap 2 — Samakan engine cap fisik dengan preview kartu
+
+- [x] **I1** `timemark_engine/edit_timemark_ide1.py:52-59` — setelah I0, ubah
+      `DATE_FONT_WIDTH_RATIO = 0.038` menjadi **`0.0305`**.
+  - Ubah komentar dan assert utama: `date_font_size(300) == 9`.
+  - Pertahankan batas minimum/maksimum `9..160`.
+  - `run_desktop_webview.py:159-177` otomatis memakai `date_font_size()` melalui
+    `draw_textbox`; tidak buat engine baru.
+
+### Tahap 3 — Verifikasi cap folder 04
+
+- [x] **I2** jalankan `py_compile`, self-check `date_font_size()`, dan render scratch.
+  - Jangan menimpa `IMO` atau folder asli `tes`.
+  - Ukur sumber Step 4: ukuran harus `300×300`; font-size harus `9px`.
+  - Uji foto `300×300`, `3048×3048` yang dinormalisasi, dan non-persegi yang ditandai.
+  - Pastikan `fast_update_timemark.py` ikut memakai helper yang sama.
+  - Uji endpoint manual/bake dengan clean `3048×3048`; pastikan source scratch dan output
+    menjadi `300×300`, font cap `9px`, bukan `92px`.
+
+### Tahap 4 — Re-stamp dan dokumentasi
+
+- [x] **I3** reprocess salinan folder 04 dengan alur tempel tanggal resmi; pastikan semua
+      `0.jpg`, `50.jpg`, `100.jpg` yang diproses ulang memakai rasio 0.0305.
+  - Verifikasi mtime/input asli tidak berubah.
+  - Tampilkan perbandingan visual kartu vs hasil folder 04.
+- [x] **I4** update `Feature_Specs_and_Rules.md`, `Dashboard.md`, dan changelog dengan
+      screenshot kartu aktif serta nilai final `0.0305`.
+
+---
+
+## 🛡️ Mitigasi Risiko
+
+| Risiko | Mitigasi |
+|:--|:--|
+| Foto hasil edit terlalu besar dibanding kartu | Pakai rasio terukur kartu aktif `0.0305`; kartu tidak disentuh |
+| Cap lama belum berubah | Reprocess scratch/folder target lewat alur resmi; tidak menimpa input asli |
+| Jalur stamping berbeda | `draw_textbox()` memakai helper `date_font_size()`; verifikasi jalur direct stamp dan fast update |
+| Ukuran modal berubah menurut resolusi layar | I0 mengukur DOM pada viewport target; rasio tidak dikunci hanya dari screenshot |
+| Foto Step 4 masih beresolusi asli | I0b + I2 memeriksa ukuran sumber sebelum stamping |
+| Build biner terpicu | Tidak menjalankan `build_and_deploy.bat` / `pyinstaller` (AGENTS.md §3) |
+
+---
+
+## ✅ Definisi Selesai Bagian I
+
+1. Kartu tetap tidak berubah.
+2. Sumber Step 4 yang diproses terverifikasi `300×300`.
+3. Jalur pipeline PDF dan jalur Tempel Tanggal/manual sama-sama memakai sumber `300×300`.
+4. `date_font_size(300) == 9` untuk rasio final terukur.
+5. Cap fisik folder 04 memakai rasio preview kartu aktif.
+6. Jalur Tempel Tanggal dan Fast Update memakai ukuran sama.
+7. Sumber asli tidak ditimpa saat normalisasi/stamping.
+8. `py_compile` lulus; tidak ada build biner.
+9. Tidak ada commit dan tidak ada `*.bak-*`. — bukti: `git status --short`.

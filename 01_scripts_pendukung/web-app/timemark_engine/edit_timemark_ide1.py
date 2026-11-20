@@ -49,10 +49,10 @@ X_OFFSET_FROM_GUIDE = 6      # px right of guide right edge
 Y_CENTER_OFFSET = 0          # textbox center = guide top (gy1)
 BOX_HEIGHT_RATIO = 0.053     # 5.3% of image height
 BOX_WIDTH_RATIO = 0.48       # 48% of image width
-DATE_FONT_WIDTH_RATIO = 0.038  # 3.8% lebar gambar — aturan font awal (Feature Specs)
-                               # Nilai baku sejak sebelum refactor: `int(w * 0.038)`.
-                               # JANGAN dikalibrasi ulang ke watermark kamera; patokan = spec.
-                               # Jangan diubah tanpa memperbarui Feature_Specs_and_Rules.md.
+DATE_FONT_WIDTH_RATIO = 0.0305  # 3,05% lebar gambar — ukuran preview kartu galeri aktif
+                                # (Bagian I, 2026-11-20): font kartu 24px pada foto tampil 788px
+                                # = 24/788 = 0,0305. Kartu dijadikan acuan, bukan watermark kamera.
+                                # Jangan diubah tanpa memperbarui Feature_Specs_and_Rules.md.
 
 
 def date_font_size(w: int) -> int:
@@ -60,8 +60,12 @@ def date_font_size(w: int) -> int:
 
 
 def _standard_date_box(w: int, h: int) -> tuple[int, int, int, int]:
-    """Fallback area baris tanggal pada posisi Timemark standar (240/300 dari atas)."""
-    y1 = int((240 / 300.0) * h)
+    """Fallback area baris tanggal pada posisi Timemark standar (220/300 dari atas).
+
+    Posisi ini wajib sama dengan preview kartu galeri (`GalleryPanel.jsx`):
+    `top: (yPos ?? 220) / 300`, `left: (xPos ?? 14) / 300`. Bagian J, 2026-11-20.
+    """
+    y1 = (220 * h) // 300
     x1 = int(w * 0.047)
     return (x1, y1, x1 + int(w * BOX_WIDTH_RATIO), min(h, y1 + int(h * BOX_HEIGHT_RATIO)))
 
@@ -102,12 +106,15 @@ def clean_base_is_valid(clean_path: Path, src_path: Path | None, w: int, h: int)
 
 assert date_font_size(100) == 9      # batas bawah (min 9, foto kecil)
 assert date_font_size(100000) == 160  # batas atas (max 160, foto sangat besar)
-# Foto uji 3048px: 3.8% -> font 115px. Assert mengunci RENTANG hasil ukur, bukan angka
+assert date_font_size(300) == 9       # target pipeline 300x300 -> 9px (9/300 = 3,00%)
+# Foto uji 3048px: 3,05% -> font 92px. Assert mengunci RENTANG hasil ukur, bukan angka
 # mentah, supaya penyesuaian kecil pada DATE_FONT_WIDTH_RATIO tidak mematikan engine
-# saat import. Patokan ukuran = Feature_Specs_and_Rules.md (3.8% lebar foto).
-assert 110 <= date_font_size(3048) <= 120
+# saat import. Patokan ukuran = preview kartu galeri (3,05% lebar foto).
+assert 88 <= date_font_size(3048) <= 96
 assert _box_exceeds_guard((11, 198, 208, 291), 300, 300) is True   # full_box CATUDAYA
 assert _box_exceeds_guard((11, 198, 78, 209), 300, 300) is False   # baris tanggal saja
+# Fallback posisi wajib sama dengan kartu galeri: yPos 220/300, xPos 14/300 (Bagian J).
+assert _standard_date_box(300, 300)[:2] == (14, 220)
 
 # Default paths
 DEFAULT_INPUT = Path("03_photos_export")
@@ -862,7 +869,9 @@ def find_old_date_by_ocr(arr: np.ndarray, w: int, h: int) -> tuple[int, int, int
 
 
 def get_text_box(w: int, h: int) -> tuple[int, int, int, int]:
-    """Fallback area when no guide detected (bottom-left watermark position)."""
+    """DEPRECATED (Bagian J, 2026-11-20): kotak lama, y2 = 0.82h membuat teks ~9px
+    lebih bawah dari kartu. Jangan dipakai untuk fallback; gunakan `_standard_date_box()`.
+    """
     x1 = int(w * 0.047)
     y1 = int(h * 0.735)
     x2 = int(w * 0.49)
@@ -1208,8 +1217,9 @@ def locate_date_box(arr_orig: np.ndarray, w: int, h: int,
     if ocr_box is not None:
         return ocr_box, "stage_ocr_old_date"
 
-    # Fallback
-    fallback = get_text_box(w, h)
+    # Fallback: kotak tanggal standar (sama dengan definisi Bagian J: y=220/300, x=14/300).
+    # `get_text_box()` lama (y2 = 0.82h) membuat teks tergambar ~9px lebih bawah dari kartu.
+    fallback = _standard_date_box(w, h)
     return fallback, "stage_fallback"
 
 

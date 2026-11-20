@@ -1,106 +1,120 @@
-# PROGRESS.md — Bagian H: Seleksi Aset via Centang di Galeri
+# PROGRESS.md — Bagian J: Posisi Vertikal Teks Tanggal Sinkron Kartu
 
-> Rencana lengkap: `PLAN.md`. Aturan kerja: `AGENTS.md` (maks 2–3 task per giliran).
-> Status: **BELUM DIEKSEKUSI** — menunggu konfirmasi User.
+> Rencana lengkap: `PLAN.md` (Bagian J). Aturan kerja: `AGENTS.md`.
+> Status: **SELESAI** (2026-11-20). Sisa: uji tampilan nyata di aplikasi oleh User.
 
-**Aturan kunci dari User (19/11/2026):**
-- Ide 2 dipilih: **centang per aset** di galeri, **default centang semua**.
-- Aset ter-uncheck → dilewati di **Step 4 (edit timemark)** dan **Step 5 (merge PDF)**.
-- **TIDAK ADA auto-skip.** Aset yang sudah selesai tetap **diproses ulang** saat pipeline
-  dijalankan kembali. Centang adalah satu-satunya penentu.
-- Step 1–3 (ekstraksi, normalisasi 300×300, tanggal, jadwal) tetap memproses **semua** berkas.
+**Putusan User (2026-11-20):** ukuran font sudah sesuai, tetapi posisi teks tanggal di
+hasil edit folder 04 tidak sama dengan kartu foto.
 
-**Sudah selesai di luar Bagian H (jangan diulang):**
-- Bagian A, B, C, D (D4 pending), E (E4 pending), F.
-- Bagian G: G1–G4 selesai (auto-crop mati, normalisasi semua kategori, idempoten).
-  **G5–G9 masih pending** (label UI "Kolase Terpotong", uji `04_photos_edited`, dokumentasi).
+**Akar masalah (terverifikasi):** ada tiga definisi posisi di engine —
+`get_text_box()` (`y1=0.735h`, `y2=0.82h`) dipakai fallback `locate_date_box()`,
+`_standard_date_box()` (`y=240/300`) dipakai kotak mask LaMa, dan jalur Tempel Tanggal (`yPos`
+meta, default 220). Akibatnya mask LaMa tidak sebaris dengan teks, dan teks fallback
+tergambar **229 px** (di-center dalam box `y2=0.82h`) sedangkan kartu di **~221 px**.
+
+**Putusan arah:** posisi fallback = kartu (`220/300`), kotak gambar = kotak mask LaMa.
 
 ---
 
-## Tahap 1 — Sumber kebenaran seleksi
+## Tahap 1 — Samakan posisi fallback
 
-- [x] **H1** `timemark_engine/selection_filter.py` (baru) + `logs/photo_selection.json`
-      menyimpan **daftar excluded** (bukan daftar terpilih), default kosong = semua diproses.
-  - [x] verifikasi: `py_compile` exit 0
-  - [x] verifikasi: berkas tidak ada → `is_selected()` selalu `True` (self-test `python selection_filter.py`)
+- [x] **J1** `edit_timemark_ide1.py` — `_standard_date_box()`:
+  - [x] `y1 = int((240 / 300.0) * h)` → **`y1 = (220 * h) // 300`**
+        (aritmetika bulat; `int(220/300*300)` = **219**, bukan 220)
+  - [x] docstring: "220/300 dari atas" + acuan kartu
+  - [x] assert `_standard_date_box(300, 300)[:2] == (14, 220)`
+  - [x] `locate_date_box()` fallback memakai `_standard_date_box()` (bukan `get_text_box()`)
+  - [x] `get_text_box()` ditandai DEPRECATED (tidak dihapus; tidak ada pemakai lain)
+  - [x] X tetap `0.047` (`int(300*0.047)` = 14 = `14/300` kartu)
 
-## Tahap 2 — Gerbangi Step 4
+## Tahap 2 — Verifikasi
 
-- [x] **H2** `edit_timemark_ide1.py:2282` — `continue` untuk aset ter-exclude;
-      argumen baru `--exclude-file` (`:2165-2179`)
-  - [x] verifikasi: `py_compile` exit 0
-  - [x] verifikasi: 1 aset di-uncheck → tidak muncul di `04_photos_edited` (`%TEMP%\h2_check.py`)
-  - [ ] regresi: `--tim-filter` lama tetap bekerja (baris tidak diubah; belum diuji runtime)
-- [x] **H3** `fast_update_timemark.py:150,236` — mode Fast Update ikut menghormati exclude
-  - [x] verifikasi: `py_compile` exit 0
+- [x] **J2** `%TEMP%\j2_check.py` — foto abu 300×300 tanpa guide:
+      `locate_date_box` → `(14, 220, 158, 235)` stage `stage_fallback`;
+      glyph atas fallback **224** (sebelum 229), Tempel Tanggal **223**, kartu ~221
+- [x] **J3** `%TEMP%\j3_check.py` — salinan aset `OTB 1 ER MASENG`: `0/50/100.jpg`
+      glyph y = `yPos + 3` (meta 250 → 253; x 24 → 24), ukuran 300×300; asli tidak berubah
+- [x] **J4** `py_compile edit_timemark_ide1.py run_desktop_webview.py` → rc 0; tidak ada build biner
 
-## Tahap 3 — Gerbangi Step 5
+## Tahap 3 — Dokumentasi
 
-- [x] **H4** `merge_pdf_foto.py` — saring `asset_entries` sebelum cari foto; `--exclude-file`;
-      semua aset ter-exclude → `skipped: no selected asset`, **bukan** `failed`
-  - [x] verifikasi: `py_compile` exit 0
-  - [x] verifikasi: PDF semua aset ter-exclude → `skipped` (`%TEMP%\h4_check.py`)
-  - [x] regresi: mode `--file` kini exit 0 bila ada `skipped` (sama dengan mode batch `:1891`)
+- [x] **J5** `Feature_Specs_and_Rules.md`, `Dashboard.md`, `Changelog_dan_Bugfix.md`,
+      `PLAN.md`, `PROGRESS.md`
 
-## Tahap 4 — Rantai parameter
+---
 
-- [x] **H5** `pipeline_runner.py` — `sel_args` otomatis dari `<export_root>/logs/photo_selection.json`
-      (bila ada) ke step4/fast/step5. Tanpa parameter berantai baru.
-  - [x] verifikasi: `py_compile` exit 0
-- [x] **H6** `run_desktop_webview.py` — endpoint `GET/POST /api/timemark/selection`
-      (start tidak perlu `excludeFile`: runner baca berkas sendiri)
-  - [x] verifikasi: `py_compile` exit 0
-  - [ ] verifikasi: kirim seleksi dari app → `logs/photo_selection.json` terisi (uji User)
+# Bagian I: Ukuran Font Cap Fisik (SELESAI 2026-11-20)
 
-## Tahap 5 — UI galeri
+**Putusan User (2026-11-20):** kartu foto/specs sudah pas; hanya hasil edit setelah Tempel
+Tanggal ke folder 04 yang harus mengikuti ukuran tersebut.
 
-- [x] **H7** `GalleryPanel.jsx` — checkbox per aset (default checked), baris redup bila
-      tidak dipilih, tombol "Pilih semua / Kosongkan" (aset terfilter), counter "N dipilih"
-  - [x] verifikasi: build Vite lulus
-  - [ ] verifikasi: uncheck 1 aset di app → baris redup, counter berkurang (uji User)
-- [x] **H8** DIBATALKAN — tidak perlu ubah `TimemarkModule.jsx`; seleksi dibaca runner dari berkas.
+**Rasio final:** `DATE_FONT_WIDTH_RATIO = 0.0305` (preview kartu: 24px / 788px).
+Target pipeline 300×300 → **9px** (9/300 = 3,00% karena pembulatan integer).
 
-## Tahap 6 — Verifikasi
+---
 
-- [x] **H9** uji pada **salinan** di `%TEMP%` (folder asli tidak disentuh)
-  - [x] 1 aset di-uncheck → tidak muncul di `04_photos_edited` (`h2_check.py`)
-  - [x] semua aset PDF di-uncheck → merge `skipped`, bukan gagal (`h4_check.py`)
-  - [x] tanpa berkas seleksi → `sel_args` kosong = perilaku lama
-  - [ ] pipeline penuh dari app (uji User)
-- [x] **H10** dokumentasi: `Dashboard.md`, `Changelog_dan_Bugfix.md`
+## Tahap 1 — Kunci acuan kartu dan normalisasi
+
+- [x] **I0** ukur acuan kartu: `GalleryPanel.jsx:3734` `clamp(14px, 1.8vw, 24px)` → 24px
+      pada viewport 1920×1080; foto tampil `78vh` ≈ 788px (screenshot User) → `24/788 = 0.0305`.
+      Diukur dari kode + geometri (aplikasi tidak dijalankan).
+- [x] **I0b** verifikasi normalisasi `TARGET_PX = 300` (`auto_crop_collages.py`):
+  - [x] `300×300` dipakai langsung (cache `:497-504`)
+  - [x] persegi bukan `300×300` di-resize LANCZOS ke `300×300` (`:508`)
+  - [x] non-persegi ditandai `PERLU CROP`, tidak auto-crop (`:476-490`)
+  - [x] crop manual dinormalisasi ke `300×300` (`run_desktop_webview.py:5049`)
+  - [x] Step 4 membaca `03_photos_cropped_temp` (`run_desktop_webview.py:3632`)
+- [x] **I0c** jalur Tempel Tanggal/manual ditutup:
+  - [x] `_normalize_stamp_source()` (baru, `run_desktop_webview.py:159`) me-resize clean
+        persegi bukan 300 → `300×300` in-memory; clean asli tidak ditimpa
+  - [x] clean non-persegi tidak dipaksa resize; dicatat `PERLU CROP` di log
+  - [x] output manual `0/50/100.jpg` = `300×300` (bukti `%TEMP%\i3_check.py`)
+
+## Tahap 2 — Samakan engine cap fisik
+
+- [x] **I1** `edit_timemark_ide1.py:52` — `0.038` → **`0.0305`**
+  - [x] komentar diperbarui; assert `date_font_size(300) == 9`; rentang `88..96` untuk 3048
+  - [x] batas minimum/maksimum `9..160` dipertahankan
+  - [x] semua jalur cap memakai `date_font_size()` (`:1073`, `:1961`, `fast_update:359`)
+  - [x] `BatchDateEditorPanel.jsx` preview `3.8cqw` → `3.05cqw`
+
+## Tahap 3 — Verifikasi cap folder 04
+
+- [x] **I2** `py_compile` 4 file OK; self-check `date_font_size(300)==9`, `(3048)==92`;
+      `%TEMP%\i2_check.py`: sumber cap 300×300, output 300×300, non-persegi tidak diresize
+- [x] **I3** `%TEMP%\i3_check.py`: salinan aset `OTB 1 ER MASENG` (clean 3048×3048) →
+      `0/50/100.jpg` = 300×300; 8 berkas asli byte+mtime identik (tidak ditimpa)
+
+## Tahap 4 — Dokumentasi
+
+- [x] **I4** `Feature_Specs_and_Rules.md`, `Dashboard.md`, `Changelog_dan_Bugfix.md`,
+      `PLAN.md`, `PROGRESS.md`
 
 ---
 
 ## Perintah verifikasi cepat
 
 ```powershell
-# compile semua file yang akan disentuh
-& "C:\Python314\python.exe" -m py_compile `
-  "01_scripts_pendukung\web-app\timemark_engine\selection_filter.py" `
-  "01_scripts_pendukung\web-app\timemark_engine\edit_timemark_ide1.py" `
-  "01_scripts_pendukung\web-app\timemark_engine\fast_update_timemark.py" `
-  "01_scripts_pendukung\web-app\timemark_engine\merge_pdf_foto.py" `
-  "01_scripts_pendukung\web-app\timemark_engine\pipeline_runner.py" `
-  "01_scripts_pendukung\web-app\run_desktop_webview.py"
-
-# jangan berubah
+# 1. rasio engine harus 0.0305
 Select-String -Path "01_scripts_pendukung\web-app\timemark_engine\edit_timemark_ide1.py" `
   -Pattern "DATE_FONT_WIDTH_RATIO ="
-Select-String -Path "01_scripts_pendukung\web-app\timemark_engine\auto_crop_collages.py" `
-  -Pattern "cropped_img|total_collages_cropped \+="
 
-# frontend
-cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"
+# 2. self-check import engine
+& "C:\Python314\python.exe" -c "from timemark_engine.edit_timemark_ide1 import date_font_size; assert date_font_size(300) == 9"
 
-# akhir
+# 3. Python syntax
+& "C:\Python314\python.exe" -m py_compile `
+  "01_scripts_pendukung\web-app\timemark_engine\edit_timemark_ide1.py" `
+  "01_scripts_pendukung\web-app\run_desktop_webview.py"
+
+# 4. akhir
 git status --short; git diff --stat
 ```
 
 ## Catatan penting
 
-- **Jangan** menambahkan auto-skip "sudah selesai" — User secara eksplisit menolaknya.
-- **Jangan** menyimpan daftar "terpilih". Simpan **excluded** agar default = semua diproses
-  dan aset baru otomatis ikut.
-- Unit seleksi = **folder aset** (0/50/100), bukan per berkas foto.
-- **Jangan** mengubah `DATE_FONT_WIDTH_RATIO` (tetap `0.038`); auto-crop tetap mati.
+- Kartu foto/spec tidak diubah (hanya preview Batch Date Editor yang disamakan).
+- Target engine: `DATE_FONT_WIDTH_RATIO = 0.0305`; cap 300×300 = 9px.
+- **Dilarang** membuat `PLAN.md.bak-*` / `PROGRESS.md.bak-*` (AGENTS.md revisi 2026-11-20).
 - Uji hanya di salinan folder; jangan menimpa `IMO` atau `tes\2026-11-15\edit`.
+- Belum diuji: tampilan nyata di aplikasi (UI) — menunggu uji User.

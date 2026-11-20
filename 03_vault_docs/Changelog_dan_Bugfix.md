@@ -2,6 +2,162 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-20 - Bagian J: posisi vertikal teks tanggal sinkron kartu
+
+Gejala: ukuran font sudah sesuai (Bagian I selesai), tetapi posisi teks tanggal di hasil
+edit folder 04 berbeda dari preview kartu aktif.
+
+Akar masalah: engine fallback `_standard_date_box()` memakai `y=240/300` (80% dari atas),
+sedangkan kartu memakai `yPos=220/300` (73.3% dari atas). Selisih 20px pada foto 300×300.
+Perubahan hanya pada fallback; guide detection (red/yellow/cyan guide, collage guide,
+folder consensus, OCR) tetap diprioritaskan dan memakai posisi guide terdeteksi.
+
+Target: `_standard_date_box()` → `y1 = int((220 / 300.0) * h)`, docstring diperbarui.
+
+Kartu tidak diubah. Kode produksi belum diubah.
+
+## 2026-11-20 - Bagian J SELESAI: posisi vertikal teks tanggal sinkron kartu (y=220/300)
+
+Gejala: ukuran font sudah pas (Bagian I), tetapi posisi vertikal teks tanggal di hasil edit folder 04 berbeda dengan preview kartu galeri.
+
+Akar masalah:
+- Kartu memakai `top: (yPos ?? 220)/300` (`GalleryPanel.jsx:3729`). Engine punya tiga definisi posisi: `get_text_box()` (`y1 = 0.735h`, `y2 = 0.82h`) untuk fallback `locate_date_box()`, `_standard_date_box()` (`y=240/300`) untuk kotak mask LaMa, dan `_stamp_clean_photo_direct()` (default `yPos=220`).
+- Akibatnya `_standard_date_box()` (240) tidak sebaris dengan teks yang digambar fallback (220..246) → sisa tanggal lama tidak terhapus penuh, dan teks fallback tergambar ~9 px lebih bawah dari kartu karena box `y2 = 0.82h` lalu di-center.
+
+Solusi:
+- `edit_timemark_ide1.py`: `_standard_date_box()` kini `y1 = (220*h)//300` (aritmetika bulat, bukan float — `int(220/300*300)` = 219), docstring menyebut acuan kartu, plus assert `_standard_date_box(300,300)[:2] == (14, 220)`.
+- `locate_date_box()` fallback memakai `_standard_date_box()` (bukan `get_text_box()`), jadi kotak gambar = kotak mask LaMa = posisi kartu. `get_text_box()` ditandai DEPRECATED (tidak dihapus agar import lama tidak patah).
+- Jalur Tempel Tanggal tidak berubah (`yPos` dari `meta.json`, default 220).
+
+Verifikasi (`%TEMP%\j2_check.py`, `j3_check.py`; input asli tidak disentuh):
+- `locate_date_box` pada foto abu 300×300 → `(14, 220, 158, 235)`, stage `stage_fallback`.
+- Glyph atas hasil `draw_textbox(no_bg=True)`: **224**; jalur Tempel Tanggal: **223**; kartu: ~221. Sebelumnya fallback **229**.
+- Reprocess salinan aset `OTB 1 ER MASENG`: `0/50/100.jpg` glyph y = `meta.yPos + 3` (meta 250 → 253, x 24 → 24). 300×300.
+- `py_compile` `edit_timemark_ide1.py` + `run_desktop_webview.py` rc 0. Tidak ada build biner.
+
+## 2026-11-20 - Bagian I SELESAI: font cap folder 04 = 3,05% (mengikuti preview kartu galeri)
+
+Gejala: hasil Tempel Tanggal di `04_photos_edited` tampak lebih besar daripada preview kartu foto yang sudah dianggap pas oleh User.
+
+Akar masalah: engine memakai `DATE_FONT_WIDTH_RATIO = 0.038` (3,8%) sedangkan preview kartu galeri aktif memakai `clamp(14px, 1.8vw, 24px)` → **24px** pada foto tampil **788px** di viewport 1920×1080, yaitu **3,05%**. Ditambah lagi, jalur Tempel Tanggal (`_stamp_clean_photo_direct`) mencap pada resolusi clean asli (3048 px) sehingga menulis cap 115 px (≈11,3 px saat ditampilkan 300 px) dan menyimpan output 3048×3048.
+
+Solusi:
+- `edit_timemark_ide1.py`: `DATE_FONT_WIDTH_RATIO` **0.038 → 0.0305**; assert baru `date_font_size(300) == 9`, rentang `88..96` untuk 3048. Semua jalur cap (engine `:1073`, `:1961`, `fast_update_timemark.py:359`) memakai helper `date_font_size()`, tidak ada angka mentah.
+- `run_desktop_webview.py`: `_normalize_stamp_source()` (baru) menormalkan clean persegi bukan 300 ke **300×300** secara in-memory (LANCZOS) sebelum `draw_textbox`; file clean asli tidak ditimpa. Clean non-persegi (kolase) tidak dipaksa resize — hanya dicatat `PERLU CROP` di log.
+- `BatchDateEditorPanel.jsx`: preview `3.8cqw → 3.05cqw` agar pratinjau sama dengan hasil cap.
+- Dokumentasi: `Feature_Specs_and_Rules.md` (rasio, 300×300), `Dashboard.md`.
+
+Verifikasi (semua `%TEMP%`, folder asli tidak disentuh):
+- `py_compile` 4 file OK; self-check `date_font_size(300)==9`, `date_font_size(3048)==92`.
+- `i2_check.py`: clean 3048×3048 → cap dihitung pada sumber 300×300, output 300×300; clean 300 dipakai langsung; clean 800×600 tidak diresize.
+- `i3_check.py`: aset `OTB 1 ER MASENG` (clean 3048×3048) di salinan → `0/50/100.jpg` semuanya **300×300**, 8 berkas asli byte+mtime identik.
+
+## 2026-11-20 - pematangan plan: resolusi Step 4 dikunci 300x300
+
+Plan sebelumnya masih memakai contoh `3048px` sebagai target font. Itu hanya resolusi foto
+legacy pada folder `tes`, bukan resolusi pipeline aktif.
+
+- `auto_crop_collages.py:57` menetapkan `TARGET_PX = 300`.
+- Foto persegi `300x300` dipakai langsung.
+- Foto persegi selain `300x300` di-resize LANCZOS ke `300x300` di
+  `03_photos_cropped_temp`.
+- Foto non-persegi tidak auto-crop; ditandai `PERLU CROP`.
+- Hasil crop manual dinormalisasi ke `300x300` sebelum Step 4.
+- `edit_timemark_ide1.py` mencari kandidat `03_photos_cropped_temp`; Fast Update menerima
+  folder temp secara eksplisit.
+
+Dengan rasio kerja kartu aktif `0.0305`, target pipeline adalah:
+`date_font_size(300) = int(300 * 0.0305) = 9px`. I0 tetap wajib mengukur lebar DOM aktual
+agar rasio final tidak hanya bergantung pada estimasi screenshot.
+
+### Celah yang ditutup sebelum eksekusi
+
+Jalur pipeline PDF sudah melewati `03_photos_cropped_temp`, tetapi endpoint manual/bake di
+`run_desktop_webview.py:4437` dapat memakai `clean.jpg` langsung dari folder 04. Plan kini
+mewajibkan normalisasi sumber manual persegi ke `300×300` sebelum `_stamp_clean_photo_direct()`;
+non-persegi tetap `PERLU CROP`. Output manual juga wajib diverifikasi `300×300`.
+
+## 2026-11-20 - koreksi kedua Bagian I: cocokkan screenshot kartu aktif
+
+Screenshot terbaru menunjukkan modal `Foto 50% (Editan 04)` pada viewport 1920×1080.
+`GalleryPanel.jsx:3734` memakai `clamp(14px, 1.8vw, 24px)`, sehingga ukuran CSS aktif
+adalah 24px. Foto tampil sekitar 788×788px; rasio kartu = `24/788 = 3,05%`.
+
+Rencana `0.039` tidak cocok: foto 3048px akan menghasilkan 118px, yang tampil sekitar
+30,5px pada lebar 788px. Engine target dikoreksi menjadi `0.0305`: 92px pada foto
+3048px, setara sekitar 23,8px saat ditampilkan pada lebar yang sama.
+
+Kartu tidak diubah. Kode produksi belum diubah. Verifikasi akhir wajib memakai viewport
+target dan salinan folder 04.
+
+## 2026-11-20 - koreksi arah Bagian I: hasil edit folder 04 mengikuti spec kartu
+
+User menegaskan kartu foto/spec sudah pas. Yang harus disesuaikan hanya ukuran font hasil
+Tempel Tanggal pada JPG di `04_photos_edited`.
+
+### Akar masalah dan acuan
+
+- Engine Sintelis saat ini memakai `edit_timemark_ide1.py:52` = `DATE_FONT_WIDTH_RATIO = 0.038`.
+- Spec drive Y memakai `Y:\Server\App Jujun\app.js`: preview tanggal `3.9cqw` dan ekspor
+  `Math.round(exportW * 0.039 * fontScale * dateFontScale)`.
+- `run_desktop_webview.py:_stamp_clean_photo_direct()` memanggil `draw_textbox()`, yang
+  memakai `date_font_size(w)`. Satu perubahan konstanta akan menyamakan jalur Tempel Tanggal
+  dan fast update; engine baru tidak diperlukan.
+
+### Putusan
+
+1. Kartu foto tidak diubah.
+2. Target engine menjadi `DATE_FONT_WIDTH_RATIO = 0.039` (3,9%).
+3. `date_font_size(3048)` menjadi 118 px; pembulatan integer menghasilkan 3,87% aktual.
+4. Reprocess hanya dilakukan setelah konfirmasi eksekusi, memakai scratch/salinan; input asli
+   `IMO` dan folder sumber tidak ditimpa.
+
+Status: **rencana siap, kode produksi belum diubah**.
+
+## 2026-11-20 - analisa Bagian I: font kartu galeri tidak sama dengan hasil edit (BELUM dieksekusi)
+
+Keluhan User: *"ukuran font masih tidak sama dengan kartu foto, harusnya hasil edit sama
+dengan kartu foto."* Ini kelanjutan Bagian E yang tidak tuntas.
+
+### Akar masalah
+
+`GalleryPanel.jsx:282` memakai **piksel tetap**, bukan rasio:
+
+```jsx
+fontSize: 'clamp(9px, calc(7px + 0.2vw), 12px)',
+```
+
+`0.2vw` mengikuti **lebar layar**, bukan lebar gambar. Sementara `edit_timemark_ide1.py:58`
+memakai `int(w * 0.038)` = **3,8% lebar foto**. Diukur dengan font yang sama (Roboto-Bold),
+teks `"Minggu, Nov 15 2026 07:00"`:
+
+| sumber | font-size | % lebar gambar | lebar teks |
+|:--|--:|--:|--:|
+| engine Python (foto 3048 px) | 115 px | 3,77% | **47,0%** |
+| engine Python (foto 300 px) | 11 px | 3,67% | 45,0% |
+| `BatchDateEditorPanel.jsx:709` | `3.8cqw` | 3,80% | ≈47% |
+| **`GalleryPanel.jsx:282`** | ≈10,8 px | **2,52%** | **≈31,4%** |
+
+Selisih engine vs kartu galeri ≈ **1,5×** — persis yang terlihat di screenshot User.
+Rasio engine stabil di semua resolusi (3048→47,01%, 1524→46,85%, 900→47,44%, 620→45,97%,
+400→48,00%, 300→45,00%), jadi **engine tidak perlu diubah**.
+
+### Penyebab Bagian E tidak tuntas
+
+Saat Bagian E, hanya `BatchDateEditorPanel.jsx` yang disetel (`2.1cqw → 3.8cqw` +
+`containerType: 'inline-size'` di `:1886`). `GalleryPanel.jsx` **terlewat** — `grep "cqw"`
+di berkas itu menghasilkan **0 kecocokan**.
+
+### Rencana
+
+1. Jadikan wrapper gambar (`:3160` dual, `:3326` single) sebagai **query container**
+   (`containerType: 'inline-size'`) — keduanya sudah membungkus `<img>` + `InlineTimemarkBox`.
+2. Ganti font preview jadi **`clamp(9px, 3.8cqw, 40px)`** dan buang `letterSpacing: '0.1px'`.
+3. `edit_timemark_ide1.py` **tidak disentuh**; `DATE_FONT_WIDTH_RATIO` tetap `0.038`.
+
+Batas `clamp` bawah 9 px menjaga keterbacaan kartu kecil; batas atas 40 px mencegah font
+meledak saat kartu diperbesar. Pada ukuran normal, `3.8cqw` yang berlaku.
+
 ## 2026-11-19 - Bagian H SELESAI: seleksi aset via centang di galeri
 
 - Solusi: `timemark_engine/selection_filter.py` (baru) simpan **excluded** di `<export_root>/logs/photo_selection.json`; kunci `BTP/KATEGORI/IDENTIFIER` (sufiks `_DD-MM` dibuang). Berkas hilang/korup = semua diproses.

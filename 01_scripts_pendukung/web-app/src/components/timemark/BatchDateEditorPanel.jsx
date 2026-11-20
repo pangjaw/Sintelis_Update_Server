@@ -706,7 +706,7 @@ function InlineTimemarkBox({
       }}
     >
       <span style={{
-        fontSize: '3.8cqw',
+        fontSize: '3.05cqw',
         fontWeight: 800,
         color: '#ffffff',
         textShadow: '0 1px 2px #000',
