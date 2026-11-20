@@ -1086,7 +1086,7 @@ def draw_textbox(img: Image.Image, box: tuple[int,int,int,int], text: str, no_bg
     bbox = dummy.textbbox((0,0), text, font=font, stroke_width=fit_stroke)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    pad_x = 0 if no_bg else max(6, int(w * 0.012))
+    pad_x = max(6, int(w * 0.012))
     pad_y = max(2, int(h * 0.005))
     fit_w = tw + (2 * pad_x)
 

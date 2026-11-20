@@ -2,6 +2,27 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-20 - Bagian T (analisa + selesai): Tempel Tanggal Jadi Putih-Pol os
+
+Gejala: Klik "Tempel Tanggal" lewat UI → hasil foto jadi putih-polos (hilang pill hitam blur + hitam belakang).
+
+Akar masalah (BUG KODE NYATA):
+`draw_textbox` di `edit_timemark_ide1.py` baris 1089: `pad_x = 0 if no_bg else max(6, int(w * 0.012))`
+Default call Tempel Tanggal pakai `no_bg=True` → `pad_x=0` → `fit_w = tw` → `sx2 = min(w, sx1 + fit_w)` → box terlalu sempit → glyph hilang di foto terang.
+
+`no_bg=False` (LaMa) tetap pakai pad_x normal → pill hitam + blur OK.
+
+Bukti: 22 foto di batch tes yang sudah di-edit LaMa (dari O1 sebelumnya) kena bug ini.
+
+Rencana (PLAN.md Bagian T): O1 perbaiki 1 baris pad_x, O2 opsional padding default di no_bg, O3 verifikasi scratch %TEMP% (foto tidak putih-polos, pill hitam ada), O4 dokumentasi.
+
+**Eksekusi selesai 2026-11-20 (Tahap B + C):**
+- **Solusi (O1):** `edit_timemark_ide1.py:1089` → `pad_x = max(6, int(w * 0.012))` (kondisi `no_bg` dihapus). Jalur `no_bg=True` (Tempel Tanggal / `_stamp_clean_photo_direct` di `run_desktop_webview.py:192`) sekarang memakai padding sama seperti LaMa, sehingga glyph tidak menempel tepi kanan dan kontrasnya naik di foto terang. `no_bg=False` tidak berubah.
+- **O2 sengaja dilewat:** default aman O1 sudah cukup; `pad_x = 6 if no_bg ...` tidak diperlukan (pola sama seperti O2 di Bagian O).
+- **File diubah:** `edit_timemark_ide1.py` (1 baris), `PROGRESS.md`, `PLAN.md` (status), `Changelog_dan_Bugfix.md`, `Dashboard.md`.
+- **Verifikasi:** `py -3.11 -m py_compile edit_timemark_ide1.py` rc 0. O3 scratch `%TEMP%\zp22b_test` memakai `draw_textbox(..., no_bg=True)` persis seperti jalur bake: 3/3 lolos — `changed` 1065/1102/1127 px, piksel gelap naik 0.083→0.116 / 0.074→0.111 / 0.073→0.112, tidak ada foto white-polos (mean shift ≤0,09), `needCorrection: false` di semua meta. Folder tes `2026-10-20` tidak disentuh (mitigasi risiko #3).
+- **Status:** belum commit, belum push. Wajib restart daemon `58253` + `run_dev` sebelum uji UI agar kode lama tidak dipakai.
+
 ## 2026-11-20 - Bagian O (analisa + selesai): LaMa AI tidak bisa edit — fallback saudara mati silently
 
 Gejala: `tes\2026-10-20\...\ZP 22B BTT` tidak bisa diedit LaMa AI; hanya muncul penanda
