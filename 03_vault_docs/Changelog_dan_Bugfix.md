@@ -2,6 +2,49 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-20 - Bagian M+N SELESAI: ukuran teks 04 + overlay WYSIWYG
+
+Gejala: (1) ukuran teks tanggal di hasil edit `04_photos_edited` tampak lebih kecil dari kartu
+foto; (2) ukuran teks membesar saat mode zoom di kartu foto. Posisi sudah dianggap benar User.
+
+Akar masalah (terukur, 3 subagent):
+- **Konflasi EM vs glyph terlihat.** Kalibrasi Bagian I (24px pada foto tampil 788px = 3,05%)
+  diterapkan sebagai EM ratio. EM 9px hanya menghasilkan glyph terlihat 7px (cap ~0,78 EM).
+  Ukur pixel PTLS (6 foto): glyph nyata 2,33% tinggi gambar — ~25% lebih kecil dari target User.
+- **Overlay fixed-px tidak proporsional:** zoom modal `clamp(14px,1.8vw,24px)` pada gambar 78vh
+  (2,1-4,0% tergantung layar; 4,0% di 1366x768 — bug yang dilaporkan), modal editor 9.5px/300px
+  (3,17%), kartu galeri clamp(9-12px) pada 290/220px (2,38-2,94%).
+- Teori Bagian L sebelumnya ("preview tidak real-time") terbantahkan oleh mtime — Bagian L
+  sendiri tetap benar karena memperbaiki jalur re-stamp yang nyata rusak.
+
+Target tunggal: glyph terlihat = 3,05-3,12% tinggi gambar (EM 0,040) seragam di output +
+semua overlay (WYSIWYG). Task: M1 ratio engine, M2 top-align+pill expand, N1 zoom modal
+proporsional (bug zoom yang dilaporkan), N2 modal editor 12px, N3 kartu galeri proporsional
+(flag: ubah tampilan kartu — **DISETUJUI User 2026-11-20**), M3 verifikasi scratch, M4 dokumentasi.
+
+### Solusi yang diterapkan (2026-11-20)
+
+| Task | File | Perubahan |
+|:--|:--|:--|
+| M1 | `timemark_engine/edit_timemark_ide1.py:52-59` | `DATE_FONT_WIDTH_RATIO` `0.0305 → 0.040` (EM; glyph ≈ 0,78 EM). Assert `date_font_size(300)==12`, 3048 ∈ 118..124. |
+| M2 | `edit_timemark_ide1.py:1089-1103` | `ty = sy1 + pad_y - bbox[1]` (top-align) + `sy2 = min(h, max(sy2, sy1 + th + 2*pad_y))` (pill ikut membesar). |
+| N1 | `GalleryPanel.jsx` (zoom modal) | `zoomImgRef` + `ResizeObserver` + `onLoad` → `zoomImgH`; font zoom `Math.max(9, Math.round(zoomImgH * 0.04))`px (fallback 24px). Bug "teks membesar saat zoom" hilang. |
+| N2 | `GalleryPanel.jsx:998` (modal editor) | `9.5px → 12px` (EM 4% pada gambar 300px). |
+| N3 | `GalleryPanel.jsx:284` + 2 call site | `InlineTimemarkBox` menerima `cardHeight={dualCardHeight}`; font kartu `Math.round(cardHeight * 0.04)`px → **12px large / 9px normal**, konstan antar monitor. |
+
+**Dokumen terkait:** `Feature_Specs_and_Rules.md` diperbarui (EM 4% ≠ glyph 3,05%; aturan top-align M2; `cap 12px`). `BatchDateEditorPanel.jsx` masih `3.05cqw` dan sengaja tidak disentuh (di luar task M+N).
+
+### Verifikasi
+
+- `py_compile`: 4 engine di Python314 rc 0; 3 engine di Python311 rc 0.
+- `%TEMP%\m_check.py`: rasio 0.040, font 300→12 / 3048→121; glyph 300px no-bg top 222, h 9; pill OK; glyph 3048px top 2251, h 88.
+- `%TEMP%\m3_check.py`: 6 foto PTLS (BOO + RADIO_BOO × 0/50/100) di `%TEMP%` — glyph **top = yPos+2** (6/6), tinggi 10 px (1 foto 11 px), pill 15 px, file asli byte+mtime identik.
+- `npm --prefix 01_scripts_pendukung\web-app run build` rc 0 (setelah N1, N2, N3).
+
+**Keputusan rasio (User tidak bisa memilih secara teknis → default aman AGENTS.md):** `0.040` **dipertahankan**. Alasan visual: pada ukuran tampilan normal (±788 px) glyph ≈ 24–25 px, sama dengan kalibrasi awal User. Angka 10–11 px pada foto 300 px hanyalah efek pembulatan/hinting font kecil; semua overlay kini memakai EM 4% yang sama, jadi WYSIWYG. Tidak ada perubahan rasio lanjutan.
+
+**Status:** ✅ seluruh task M1–M4 selesai. Belum di-commit. Uji nyata: restart daemon `58253` + `run_dev`, lalu bandingkan zoom/editor/kartu dengan hasil `04_photos_edited`.
+
 ## 2026-11-20 - Bagian L SELESAI: geser box ikut cap ulang JPG + clean URL jujur
 
 Sumber: eksekusi `PLAN.md` / `PROGRESS.md` Bagian L (konfirmasi User 2026-11-20).

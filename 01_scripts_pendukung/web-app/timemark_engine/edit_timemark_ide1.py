@@ -49,10 +49,11 @@ X_OFFSET_FROM_GUIDE = 6      # px right of guide right edge
 Y_CENTER_OFFSET = 0          # textbox center = guide top (gy1)
 BOX_HEIGHT_RATIO = 0.053     # 5.3% of image height
 BOX_WIDTH_RATIO = 0.48       # 48% of image width
-DATE_FONT_WIDTH_RATIO = 0.0305  # 3,05% lebar gambar — ukuran preview kartu galeri aktif
-                                # (Bagian I, 2026-11-20): font kartu 24px pada foto tampil 788px
-                                # = 24/788 = 0,0305. Kartu dijadikan acuan, bukan watermark kamera.
-                                # Jangan diubah tanpa memperbarui Feature_Specs_and_Rules.md.
+DATE_FONT_WIDTH_RATIO = 0.040  # EM = 4% lebar gambar → glyph terlihat ~3,05-3,12% (Bagian M)
+                               # Ukuran 3,05% yang diukur User adalah GLYPH, bukan EM:
+                               # cap height Roboto-Bold ≈ 0,78 EM → 0,0305/0,78 ≈ 0,040.
+                               # 300px → EM 12px (glyph ~9,4px); 3048px → EM 121px.
+                               # Jangan diubah tanpa memperbarui Feature_Specs_and_Rules.md.
 
 
 def date_font_size(w: int) -> int:
@@ -106,11 +107,10 @@ def clean_base_is_valid(clean_path: Path, src_path: Path | None, w: int, h: int)
 
 assert date_font_size(100) == 9      # batas bawah (min 9, foto kecil)
 assert date_font_size(100000) == 160  # batas atas (max 160, foto sangat besar)
-assert date_font_size(300) == 9       # target pipeline 300x300 -> 9px (9/300 = 3,00%)
-# Foto uji 3048px: 3,05% -> font 92px. Assert mengunci RENTANG hasil ukur, bukan angka
-# mentah, supaya penyesuaian kecil pada DATE_FONT_WIDTH_RATIO tidak mematikan engine
-# saat import. Patokan ukuran = preview kartu galeri (3,05% lebar foto).
-assert 88 <= date_font_size(3048) <= 96
+assert date_font_size(300) == 12      # EM 12px → glyph ~9,4px = 3,12% dari 300px
+# Foto uji 3048px: EM 4% -> 121px (glyph ~94px = 3,1%). Assert mengunci RENTANG hasil
+# ukur, bukan angka mentah, supaya penyesuaian kecil tidak mematikan engine saat import.
+assert 118 <= date_font_size(3048) <= 124
 assert _box_exceeds_guard((11, 198, 208, 291), 300, 300) is True   # full_box CATUDAYA
 assert _box_exceeds_guard((11, 198, 78, 209), 300, 300) is False   # baris tanggal saja
 # Fallback posisi wajib sama dengan kartu galeri: yPos 220/300, xPos 14/300 (Bagian J).
@@ -1095,10 +1095,13 @@ def draw_textbox(img: Image.Image, box: tuple[int,int,int,int], text: str, no_bg
     target_w = max(fit_w, x2 - x1) if (x2 > x1 and not _box_exceeds_guard((x1, y1, x2, y2), w, h)) else fit_w
     sx2 = min(w, sx1 + target_w)
     sy2 = min(h, y2)
+    # Bagian M2: band OCR bisa lebih pendek dari glyph baru; pill ikut membesar.
+    sy2 = min(h, max(sy2, sy1 + th + 2 * pad_y))
     shape_box = (sx1, sy1, sx2, sy2)
 
     tx = sx1 + pad_x
-    ty = sy1 + ((box_h - th) // 2) - bbox[1]
+    # Bagian M2: top-align. Center lama membuat glyph keluar pill saat font 12px.
+    ty = sy1 + pad_y - bbox[1]
 
     out = img.copy()
 

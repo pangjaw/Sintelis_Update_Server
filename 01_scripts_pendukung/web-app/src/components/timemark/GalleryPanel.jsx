@@ -89,6 +89,7 @@ function InlineTimemarkBox({
   localCoord,
   exportDir,
   activeDetector = 'paddle_ocr',
+  cardHeight = 220, // Bagian N3: tinggi kartu tampil, dipakai untuk EM 4% proporsional
   lastTimemarkPos,
   onPosChange,
   onSaved,
@@ -281,7 +282,7 @@ function InlineTimemarkBox({
       <span
         style={{
           fontFamily: '"Roboto", "Segoe UI", sans-serif',
-          fontSize: 'clamp(9px, calc(7px + 0.2vw), 12px)',
+          fontSize: `${Math.round(cardHeight * 0.04)}px`, // Bagian N3: 290→12px, 220→9px
           fontWeight: 700,
           color: dragging ? '#38bdf8' : '#f8f8f8',
           textShadow: '0 1px 2px rgba(0,0,0,0.95), 0 0 1.5px #000',
@@ -995,7 +996,7 @@ function TimemarkEditorModal({
 
                       <span
                         style={{
-                          fontSize: '9.5px',
+                          fontSize: '12px', // Bagian N2: EM 4% pada gambar tampil 300px
                           fontWeight: 800,
                           color: '#ffffff',
                           textShadow: '0 1px 3px rgba(0,0,0,0.9)',
@@ -1517,6 +1518,21 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
 
   // Zoom Preview Modal State
   const [zoomPhoto, setZoomPhoto] = useState(null); // { url, title }
+  // Bagian N1: ukuran teks zoom mengikuti tinggi gambar tampil (EM 4%), bukan viewport.
+  const [zoomImgH, setZoomImgH] = useState(24);
+  const zoomImgRef = useRef(null);
+  useEffect(() => {
+    if (!zoomPhoto) return;
+    setZoomImgH(24); // fallback sebelum gambar terukur
+    const el = zoomImgRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(([entry]) => {
+      const h = entry?.contentRect?.height || el.clientHeight;
+      if (h > 0) setZoomImgH(h);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [zoomPhoto]);
 
   // Timemark Editor Modal State
   const [editingModal, setEditingModal] = useState(null); // { asset, photo }
@@ -3192,6 +3208,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                                     localCoord={photoCoordsMap[targetKey] || photoCoordsMap[targetKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')]}
                                     exportDir={exportDir}
                                     activeDetector={activeDetector}
+                                    cardHeight={dualCardHeight}
                                     lastTimemarkPos={lastTimemarkPos}
                                     onPosChange={(k, c) => {
                                       updatePhotoLocalPos(k, c);
@@ -3357,6 +3374,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                                   localCoord={photoCoordsMap[targetKey] || photoCoordsMap[targetKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')]}
                                   exportDir={exportDir}
                                   activeDetector={activeDetector}
+                                  cardHeight={dualCardHeight}
                                   lastTimemarkPos={lastTimemarkPos}
                                   onPosChange={(k, c) => {
                                     updatePhotoLocalPos(k, c);
@@ -3722,8 +3740,10 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
             <div style={{ maxWidth: '85vw', maxHeight: '80vh', overflow: 'auto', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <div style={{ position: 'relative', display: 'inline-block' }}>
                 <img
+                  ref={zoomImgRef}
                   src={zoomPhoto.url}
                   alt={zoomPhoto.title}
+                  onLoad={(e) => setZoomImgH(e.currentTarget.clientHeight)}
                   style={{ maxWidth: '100%', maxHeight: '78vh', objectFit: 'contain', borderRadius: '6px', display: 'block' }}
                 />
                 {zoomPhoto.dateText && (
@@ -3735,7 +3755,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                       fontFamily: '"Roboto", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif',
                       fontWeight: 700,
                       color: '#f8f8f8',
-                      fontSize: 'clamp(14px, 1.8vw, 24px)',
+                      fontSize: `${Math.max(9, Math.round((zoomImgH || 24) * 0.04))}px`,
                       lineHeight: 1.15,
                       textShadow: '0 1px 2px rgba(0, 0, 0, 0.95), 0 0 1.5px #000, 0 0 1px #000',
                       pointerEvents: 'none',
