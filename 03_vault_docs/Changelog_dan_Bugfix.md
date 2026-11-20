@@ -2,6 +2,18 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-20 - Bagian V (selesai): Log & progres Timemark & Berkas selalu terlihat
+
+Eksekusi Tahap B (V1–V5) + Tahap C (V6) selesai. File diubah: `edit_timemark_ide1.py`, `pipeline_runner.py`, `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`, `run_desktop_webview.py`, `PROGRESS.md`, `PLAN.md`, `Changelog_dan_Bugfix.md`, `Dashboard.md`.
+
+- **V1** — `_collect_folder_consensus` baca label `0/50/100.txt` lebih dulu, OCR hanya cadangan. Sekaligus perbaiki bug latent: unpack 2-tuple dari fungsi 3-tuple (`detect_timemark_via_paddle_ocr`) ditelan `except` → consensus selama ini selalu kosong. Print `[PROGRESS] i/total`, `[Consensus] <aset>: gy1=… dari <label|ocr>` dan total waktu. Uji `%TEMP%\zp_v1_test`: 153 foto → **1,28 s** (dulu ≈27 menit), 43 folder consensus.
+- **V2** — reset folder: kumpulkan target dulu, baru hapus sambil print `[Reset] Menghapus <n> folder…` + `[PROGRESS] i/n`. Uji `%TEMP%\zp_v2_test`: folder lama terhapus, kedua penanda muncul.
+- **V3** — `run_cmd` watchdog thread: 20 s tanpa output → `⏳ <step> masih berjalan… <elapsed>s`, ulang tiap 15 s, reset saat ada output, mati via `finally`. **Tidak menyentuh `progress`**. Uji sleep 70 s → heartbeat di 20/35/50/65 s; progress baru 100 saat proses selesai.
+- **V4** — `[PROGRESS] i/total` di `export_pdf_foto.py` (per PDF diekstrak), `merge_pdf_foto.py` (per PDF digabung), `scheduler.py` (per 10 unit-aset). Bug tambahan: format lama `[{idx:3d}/{len}]` punya spasi setelah `[` → tidak cocok regex `pipeline_runner`; penanda eksplisit menggantikannya. Uji regex: 3/3 format cocok (`('7','52')`, `('7','52')`, `('10','52')`).
+- **V5** — spawn daemon `58253` tidak lagi `DEVNULL`: stdout + stderr → `logs/resident_daemon.log` (append, line-buffered, handle ditutup di `_stop_*`). `add_log` saat `/health` aktif/tidak dan saat spawn sukses. Verifikasi statis 8/8 PASS: DEVNULL hilang, redirect ada, stderr digabung ke stdout, `buffering=1`, 3 `add_log`, handle ditutup.
+
+Verifikasi: `py -3.11 -m py_compile` rc 0 untuk 6 file; scratch V4/V5 16/16 PASS. Uji hanya di `%TEMP%`, folder `tes\` tidak disentuh. Tidak ada perubahan JSX → tidak perlu build frontend. **Belum di-commit** (Mitigasi #4 PLAN). Setelah patch: User restart daemon `58253` + `run_dev`, lalu ulangi Step 4 dari UI.
+
 ## 2026-11-20 - Bagian V (analisa): Log & progres menu Timemark & Berkas harus selalu terlihat
 
 Gejala (laporan User): Step 4 tampak "stuck di Reset folder" — console diam dengan progress `0%` padahal proses berjalan.
@@ -15,7 +27,7 @@ Akar masalah & bukti:
 5. Reset folder hanya mencetak total setelah selesai (`:2286`).
 6. `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`, `edit_timemark_ide1.py` belum punya penanda `[PROGRESS]`.
 
-Rencana: `PLAN.md` Bagian V — V1 consensus pakai label + progres, V2 progres reset folder, V3 heartbeat 15 s di `run_cmd` (jaminan UI tidak pernah diam), V4 penanda progres di 3 script, V5 log daemon ke file, V6 dokumentasi. Status: **belum eksekusi**, menunggu konfirmasi User.
+Rencana: `PLAN.md` Bagian V — V1 consensus pakai label + progres, V2 progres reset folder, V3 heartbeat 15 s di `run_cmd` (jaminan UI tidak pernah diam), V4 penanda progres di 3 script, V5 log daemon ke file, V6 dokumentasi. Status: **selesai dieksekusi 2026-11-20** — lihat entri "Bagian V (selesai)" di atas.
 
 ## 2026-11-20 - Bagian U (analisa): LaMa blur di area hapus + sisa teks lama
 

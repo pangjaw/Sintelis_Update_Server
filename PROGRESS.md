@@ -6,32 +6,32 @@
 
 ## Checklist Task
 
-- [ ] **V1 — Consensus pakai label + progres per foto**
+- [x] **V1 — Consensus pakai label + progres per foto** ✅ 2026-11-20
   - File: `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py` (`_collect_folder_consensus` 2169–2194, pemanggil 2293)
   - Ubah: label `0/50/100.txt` dibaca dulu, OCR hanya bila label tidak ada; print `[PROGRESS] i/total` + ringkasan per folder + total waktu
   - Verifikasi: py_compile rc 0; fase consensus 153 foto < 5 s di `%TEMP%`, log tampil
 
-- [ ] **V2 — Reset folder dengan progres**
+- [x] **V2 — Reset folder dengan progres** ✅ 2026-11-20
   - File: sama (2265–2286)
   - Ubah: print `[Reset] Menghapus <n> folder…` + `[PROGRESS] i/n` per folder dihapus
   - Verifikasi: py_compile rc 0 + uji salinan `%TEMP%`
 
-- [ ] **V3 — Heartbeat anti-diam di `run_cmd`**
+- [x] **V3 — Heartbeat anti-diam di `run_cmd`** ✅ 2026-11-20
   - File: `timemark_engine/pipeline_runner.py` (80–180)
   - Ubah: thread pengawas, 20 s tanpa output → `⏳ <step> masih berjalan… <elapsed>s`, ulang tiap 15 s
   - Verifikasi: py_compile rc 0 + uji `python -c "import time; time.sleep(70)"` → ≥3 baris heartbeat
 
-- [ ] **V4 — Penanda progres di 3 script**
+- [x] **V4 — Penanda progres di 3 script** ✅ 2026-11-20
   - File: `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`
   - Ubah: `[PROGRESS] i/total` per item utama
   - Verifikasi: py_compile rc 0 tiap file + progress bar naik bertahap
 
-- [ ] **V5 — Log daemon ke file**
+- [x] **V5 — Log daemon ke file** ✅ 2026-11-20
   - File: `run_desktop_webview.py` (126–132)
   - Ubah: `stdout/stderr` daemon → `logs/resident_daemon.log`; `add_log` saat spawn
   - Verifikasi: `logs/resident_daemon.log` terisi saat daemon crash
 
-- [ ] **V6 — Dokumentasi & penutup**
+- [x] **V6 — Dokumentasi & penutup** ✅ 2026-11-20
   - `03_vault_docs/Changelog_dan_Bugfix.md` + `Dashboard.md`
   - Laporan akhir: `git status --short` + `git diff --stat`
 

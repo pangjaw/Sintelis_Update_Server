@@ -91,6 +91,25 @@ def run_cmd(cmd_list, step_key, step_name, start_pct=0.0, end_pct=100.0):
 
     prog_re = re.compile(r'(?:\[PROGRESS\]\s*(\d+)\s*/\s*(\d+)|\[(\d+)\s*/\s*(\d+)\])')
 
+    # V3 — watchdog anti-diam: jaminan UI selalu punya tanda aktivitas walau script
+    # sedang diam >20 s. Hanya menambah baris log; TIDAK menyentuh state["progress"].
+    _hb_stop = threading.Event()
+    _hb_start = time.monotonic()
+    _hb_last = [_hb_start]
+
+    def _heartbeat():
+        next_at = 20.0
+        while not _hb_stop.wait(1.0):
+            now = time.monotonic()
+            idle = now - _hb_last[0]
+            if idle >= next_at:
+                add_log("info", f"⏳ {step_name} masih berjalan… {int(now - _hb_start)}s")
+                next_at = idle + 15.0
+            elif idle < 2.0:
+                next_at = 20.0
+
+    threading.Thread(target=_heartbeat, daemon=True).start()
+
     try:
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
@@ -111,6 +130,7 @@ def run_cmd(cmd_list, step_key, step_name, start_pct=0.0, end_pct=100.0):
             state["active_process"] = proc
 
         for line in proc.stdout:
+            _hb_last[0] = time.monotonic()  # ada output baru → reset timer heartbeat
             line_str = line.strip()
             if not line_str:
                 continue
@@ -179,6 +199,8 @@ def run_cmd(cmd_list, step_key, step_name, start_pct=0.0, end_pct=100.0):
             state["active_process"] = None
         add_log("error", f"✗ Galat pada {step_name}: {e}")
         return False
+    finally:
+        _hb_stop.set()
 
 _GPU_PY_CACHE = None
 _GPU_PY_PROBE = "import pdfplumber, pypdf, pymupdf, pyzbar, numpy, cv2, openpyxl, requests"

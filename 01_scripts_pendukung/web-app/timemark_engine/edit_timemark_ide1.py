@@ -2167,22 +2167,37 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
 
 
 def _collect_folder_consensus(input_dir: Path, all_jpgs: list[Path]) -> dict[tuple[str, str, str], int]:
+    import time
     from collections import defaultdict
     folder_guides = defaultdict(list)
+    folder_sources = defaultdict(set)
 
-    for src in all_jpgs:
+    total = len(all_jpgs)
+    t0 = time.perf_counter()
+    print(f"[Consensus] Mulai: {total} foto (label dulu, OCR cadangan).", flush=True)
+
+    for i, src in enumerate(all_jpgs, 1):
         rel = src.relative_to(input_dir)
         fkey = _folder_key_from_path(rel, input_dir)
         if not fkey:
             continue
         try:
-            img = Image.open(src).convert('RGB')
-            p_box, _ = detect_timemark_via_paddle_ocr(src, img.width, img.height)
-            if p_box:
-                folder_guides[fkey].append(p_box[1])
-            continue
+            with Image.open(src) as img:
+                w, h = img.size
+            # V1: label saudara (0/50/100.txt) dibaca lebih dulu — tanpa spawn OCR 10,8 s.
+            box = _read_yolo_label(src, w, h)
+            if box:
+                folder_guides[fkey].append(box[1])
+                folder_sources[fkey].add("label")
+            else:
+                p_box, _p_stage, _p_full = detect_timemark_via_paddle_ocr(src, w, h)
+                if p_box:
+                    folder_guides[fkey].append(p_box[1])
+                    folder_sources[fkey].add("ocr")
         except Exception:
             pass
+        if i % 10 == 0 or i == total:
+            print(f"[PROGRESS] {i}/{total} foto consensus ({time.perf_counter() - t0:.1f}s)", flush=True)
 
     consensus = {}
     for fkey, gy1s in folder_guides.items():
@@ -2191,6 +2206,9 @@ def _collect_folder_consensus(input_dir: Path, all_jpgs: list[Path]) -> dict[tup
             median = gy1s[len(gy1s) // 2]
             if all(abs(g - median) <= 10 for g in gy1s):
                 consensus[fkey] = median
+                kind = "label" if "ocr" not in folder_sources[fkey] else "ocr"
+                print(f"[Consensus] {fkey[2]}: gy1={median} dari {kind} ({len(gy1s)} foto)", flush=True)
+    print(f"[Consensus] Selesai: {len(consensus)} folder dari {total} foto, {time.perf_counter() - t0:.1f}s.", flush=True)
     return consensus
 
 
@@ -2275,13 +2293,19 @@ def main(override_args=None):
                     _reset_asset_rels.add(asset_output_dir(Path(""), "", _p_parts[0], _p_parts[1]))
             except Exception:
                 pass
-        _reset_count = 0
+        _reset_targets = []
         for _asset_rel in _reset_asset_rels:
             for _tim_dir in ("Tim_1", "Tim_2", "Tim_3", "Tim_4", ""):
                 _target_sub = (output_dir / _tim_dir / _asset_rel) if _tim_dir else (output_dir / _asset_rel)
                 if _target_sub.exists():
-                    shutil.rmtree(_target_sub, ignore_errors=True)
-                    _reset_count += 1
+                    _reset_targets.append(_target_sub)
+        _reset_count = len(_reset_targets)
+        if _reset_count:
+            print(f"[Reset] Menghapus {_reset_count} folder aset lama…", flush=True)
+        for _i, _target_sub in enumerate(_reset_targets, 1):
+            shutil.rmtree(_target_sub, ignore_errors=True)
+            if _i % 10 == 0 or _i == _reset_count:
+                print(f"[PROGRESS] {_i}/{_reset_count} folder dihapus", flush=True)
         if _reset_count:
             print(f"[INFO] Reset {_reset_count} folder aset lama di 04_photos_edited (lintas Tim) sebelum rerun Step 4.", flush=True)
 

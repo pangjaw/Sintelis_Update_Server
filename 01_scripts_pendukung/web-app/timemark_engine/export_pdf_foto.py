@@ -2343,6 +2343,8 @@ def main() -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_task = {executor.submit(_export_worker_job, t): t[0] for t in tasks}
         for idx, future in enumerate(concurrent.futures.as_completed(future_to_task), 1):
+            # V4: regex progress pipeline_runner membaca [PROGRESS] i/total.
+            print(f"[PROGRESS] {idx}/{len(pdf_paths)} PDF diekstrak", flush=True)
             pdf_path, exported, captured_logs, err_info, is_missing = future.result()
             if is_missing:
                 print(f"[{idx}/{len(pdf_paths)}] ⏩ [SKIP] File tidak ditemukan: {pdf_path.name}", flush=True)

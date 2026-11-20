@@ -568,6 +568,10 @@ def build_schedule(pdf_dir: Path, photos_dir: Path,
             files_by_date[pdf_date] = []
         files_by_date[pdf_date].append(pdf_entry)
 
+        # V4: format lama [{idx:3d}/{len}] punya spasi setelah '[' → tidak cocok
+        # dengan regex progress di pipeline_runner. Tambah penanda eksplisit tiap 10.
+        if idx % 10 == 0 or idx == 1 or idx == len(files):
+            print(f"[PROGRESS] {idx}/{len(files)} unit-aset dijadwalkan", flush=True)
         if idx % 50 == 0 or idx == 1 or idx == len(files):
             print(f"  [{idx:3d}/{len(files)}] {pdf_entry['file'][:50]}...")
 

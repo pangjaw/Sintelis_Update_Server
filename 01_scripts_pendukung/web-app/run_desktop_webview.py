@@ -92,20 +92,25 @@ def make_script_cmd(script_name, script_args):
 
 _RESIDENT_DAEMON_PORT = 58253
 _RESIDENT_DAEMON_PROC = None
+_RESIDENT_DAEMON_LOG_FH = None  # V5: handle log daemon, ditutup saat worker dihentikan
 
 def _start_timemark_resident_daemon():
     """Start background Timemark Resident Worker (LaMa AI on GPU + PaddleOCR in RAM) asynchronously."""
-    global _RESIDENT_DAEMON_PROC
+    global _RESIDENT_DAEMON_PROC, _RESIDENT_DAEMON_LOG_FH
     try:
         import urllib.request
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/health")
             with urllib.request.urlopen(req, timeout=1.0) as resp:
                 if resp.status == 200:
-                    _log(f"[Resident Daemon] Worker sudah aktif dan siap di port {_RESIDENT_DAEMON_PORT}.")
+                    msg = f"[Resident Daemon] Worker sudah aktif dan siap di port {_RESIDENT_DAEMON_PORT}."
+                    _log(msg)
+                    pipeline_runner.add_log("success", msg)
                     return
         except Exception:
-            pass
+            msg = f"[Resident Daemon] /health port {_RESIDENT_DAEMON_PORT} tidak aktif — worker akan diluncurkan."
+            _log(msg)
+            pipeline_runner.add_log("info", msg)
 
         gpu_py = _find_gpu_python()
         if not gpu_py:
@@ -122,20 +127,35 @@ def _start_timemark_resident_daemon():
 
         cmd.extend([daemon_script, str(_RESIDENT_DAEMON_PORT)])
         _log(f"[Resident Daemon] Meluncurkan background AI worker: {cmd}")
+
+        # V5: stdout/stderr DEVNULL menyembunyikan traceback saat daemon mati.
+        # Redirect ke logs/resident_daemon.log (append, line-buffered) agar
+        # penyebab kematian tetap terbaca setelah UI di-restart.
+        daemon_log = os.path.join(BASE_DIR, "logs", "resident_daemon.log")
+        try:
+            os.makedirs(os.path.dirname(daemon_log), exist_ok=True)
+            _RESIDENT_DAEMON_LOG_FH = open(daemon_log, "a", encoding="utf-8", buffering=1)
+        except Exception as e:
+            _RESIDENT_DAEMON_LOG_FH = None
+            pipeline_runner.add_log("warn", f"[Resident Daemon] Gagal buka log {daemon_log}: {e}")
+
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         _RESIDENT_DAEMON_PROC = subprocess.Popen(
             cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=_RESIDENT_DAEMON_LOG_FH if _RESIDENT_DAEMON_LOG_FH else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
             creationflags=creationflags,
             cwd=BASE_DIR
         )
-        _log(f"[Resident Daemon] Worker AI berhasil diluncurkan (PID: {_RESIDENT_DAEMON_PROC.pid}).")
+        msg = (f"[Resident Daemon] Worker AI berhasil diluncurkan "
+               f"(PID: {_RESIDENT_DAEMON_PROC.pid}). Log: {daemon_log}")
+        _log(msg)
+        pipeline_runner.add_log("success", msg)
     except Exception as e:
         _log(f"[Resident Daemon] Gagal memulai worker: {e}")
 
 def _stop_timemark_resident_daemon():
-    global _RESIDENT_DAEMON_PROC
+    global _RESIDENT_DAEMON_PROC, _RESIDENT_DAEMON_LOG_FH
     try:
         import urllib.request
         req = urllib.request.Request(
@@ -152,6 +172,13 @@ def _stop_timemark_resident_daemon():
         except Exception:
             pass
         _RESIDENT_DAEMON_PROC = None
+    if _RESIDENT_DAEMON_LOG_FH is not None:
+        try:
+            _RESIDENT_DAEMON_LOG_FH.flush()
+            _RESIDENT_DAEMON_LOG_FH.close()
+        except Exception:
+            pass
+        _RESIDENT_DAEMON_LOG_FH = None
 
 import atexit
 atexit.register(_stop_timemark_resident_daemon)

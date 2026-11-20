@@ -1779,6 +1779,8 @@ def main(override_args=None):
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
         future_to_pdf = {executor.submit(_merge_worker_wrapper, t): t[0] for t in tasks}
         for idx, future in enumerate(concurrent.futures.as_completed(future_to_pdf), 1):
+            # V4: log() meneruskan ke print(flush=True); progress bar naik per PDF.
+            log(f"[PROGRESS] {idx}/{len(pdf_files)} PDF digabung")
             pdf_path, status, captured_lines = future.result()
             log(f"[{idx}/{len(pdf_files)}] 📄 {pdf_path.name}")
             if captured_lines:
