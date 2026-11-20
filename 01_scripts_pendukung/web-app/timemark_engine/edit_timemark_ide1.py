@@ -1824,7 +1824,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         for sib_name in ("0.txt", "100.txt", "50.txt"):
                             sib_txt = p_dir / sib_name
                             if sib_txt.exists() and sib_txt != actual_input_path.with_suffix(".txt"):
-                                sib_b = _read_yolo_label(actual_input_path.with_name(sib_name.replace(".txt", ".jpg")), (w, h))
+                                sib_b = _read_yolo_label(actual_input_path.with_name(sib_name.replace(".txt", ".jpg")), w, h)
                                 if sib_b is not None:
                                     sibling_box = sib_b
                                     break
@@ -1887,7 +1887,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         for sib_name in ("0.txt", "100.txt", "50.txt"):
                             sib_txt = p_dir / sib_name
                             if sib_txt.exists() and sib_txt != actual_input_path.with_suffix(".txt"):
-                                sib_b = _read_yolo_label(actual_input_path.with_name(sib_name.replace(".txt", ".jpg")), (w, h))
+                                sib_b = _read_yolo_label(actual_input_path.with_name(sib_name.replace(".txt", ".jpg")), w, h)
                                 if sib_b is not None:
                                     sibling_box = sib_b
                                     break

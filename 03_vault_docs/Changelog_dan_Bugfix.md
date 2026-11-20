@@ -2,6 +2,62 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-20 - Bagian O (analisa + selesai): LaMa AI tidak bisa edit — fallback saudara mati silently
+
+Gejala: `tes\2026-10-20\...\ZP 22B BTT` tidak bisa diedit LaMa AI; hanya muncul penanda
+`.jpg.unedited` (0 byte) + meta `stage_fallback_skipped`, `needCorrection: true`;
+output 04 **byte-identik** dengan sumber 03 (hanya copy).
+
+Akar masalah (BUG KODE NYATA, terverifikasi masih ada di working tree terbaru):
+`edit_timemark_ide1.py` **baris 1827** (jalur paddle/lama/timpa) dan **baris 1890**
+(jalur vision) memanggil `_read_yolo_label(path, (w, h))` — fungsi butuh `(path, w, h)`,
+arg `h` hilang → TypeError setiap saat → ditelan `except Exception: pass` → fallback
+label saudara (0/50/100.txt) DAN fallback meta.json yPos (satu blok try yang sama)
+TIDAK PERNAH jalan. Saat OCR gagal deteksi watermark → `stage_fallback` → skip
+(copy as-is + penanda). Desain "OCR gagal = skip + tandai" (commit `83eeab7`) berjalan
+lebih dulu daripada seharusnya.
+
+Bukti: label YOLO guide-line ada di folder sumber (format bw<0.08 didukung engine;
+simulasi manual → box valid (15, 206, 159, 221) @300x300); timestamps skip 3 foto
+hanya berjarak 30-40 ms; dampak scan batch tes\2026-10-20: **22 foto / 12 folder**
+`stage_fallback_skipped` (ZP 10B BTT, 12A/12B BTT, 13 MSG, 14A MSG, 14B BTT-MSG,
+20B BTT, 20C MSG, 22A/22B BTT, 24A BTT/MSG; 59 foto lain sukses stage_paddle_ocr).
+
+Scan perluasan .unedited (diminta User 20/11): 22 penanda semuanya di
+`Tim_1\BTP BD\AXC`; tes\2026-11-15 dan tes\PTLS bersih. **Seluruh 12 folder bermasalah
+punya label 0/50/100.txt lengkap** — setiap foto skip punya 2 label saudara. Beberapa
+folder campuran (foto lain di folder sama sukses dan menulis label baru, mis.
+ZP 22A BTT 50.txt 20:14:58) → OCR tidak stabil; fallback saudara adalah penyelamat
+yang dirancang untuk ini. **Prediksi: O1 saja cukup — seluruh 22 foto tertolong
+(`stage_consensus_sibling`), O2 tidak diperlukan untuk batch ini.**
+
+## 2026-11-20 - Bagian O SELESAI: fallback saudara LaMa hidup kembali
+
+### Solusi yang diterapkan
+
+| Task | File | Perubahan |
+|:--|:--|:--|
+| O1 | `timemark_engine/edit_timemark_ide1.py:1827` & `:1890` | `_read_yolo_label(path, (w, h))` → `_read_yolo_label(path, w, h)` (2 lokasi: jalur paddle/lama/timpa & google_vision). TypeError tidak lagi ditelan, sehingga fallback label saudara + `meta.json` bisa jalan. |
+| O2 | — | **Sengaja tidak diubah.** Default aman "OCR gagal = skip + tandai" dipertahankan. Seluruh 22 foto bermasalah punya label saudara lengkap → O1 sudah cukup. |
+| O3 | `%TEMP%\zp22b_test` | Scratch 03+04 ZP 22B BTT; `process_image(..., ignore_manual=True)` dipanggil langsung (melewati daemon 58253 yang masih memuat kode lama). |
+| O4 | `PLAN.md`, `PROGRESS.md`, vault | Dokumentasi + laporan akhir Tahap C. |
+
+### Verifikasi
+
+- `py_compile edit_timemark_ide1.py` rc 0 di **Python314 dan Python311**.
+- `%TEMP%\o1_check.py`: `0.txt` @300×300 → box **(15, 206, 159, 221)**; panggilan lama terbukti
+  `TypeError: missing 1 required positional argument: 'h'`.
+- `%TEMP%\o3_check.py`: 3/3 foto (`0/50/100.jpg`) → `stage_consensus_sibling`,
+  `needCorrection=False`, output byte berubah (ter-stamp), penanda `.unedited` terhapus.
+  Folder `tes\2026-10-20` asli **byte-identik** (03 dan 04).
+- Catatan: jalur CLI tanpa `--ignore-manual` memakai koordinat manual lama → `stage_0_override`
+  (foto tetap berubah, tapi tidak menguji O1). Karena itu verifikasi O3 sengaja lewat
+  `process_image()` langsung.
+- **Wajib User:** restart daemon `58253` supaya kode O1 aktif di jalur daemon/UI, lalu
+  re-proses 22 foto `stage_fallback_skipped` di `Tim_1\BTP BD\AXC`.
+
+Bagian M+N sudah **ter-commit di `6514d50`** — catatan lama "belum di-commit" tidak berlaku lagi.
+
 ## 2026-11-20 - Bagian M+N SELESAI: ukuran teks 04 + overlay WYSIWYG
 
 Gejala: (1) ukuran teks tanggal di hasil edit `04_photos_edited` tampak lebih kecil dari kartu
@@ -43,7 +99,7 @@ proporsional (bug zoom yang dilaporkan), N2 modal editor 12px, N3 kartu galeri p
 
 **Keputusan rasio (User tidak bisa memilih secara teknis → default aman AGENTS.md):** `0.040` **dipertahankan**. Alasan visual: pada ukuran tampilan normal (±788 px) glyph ≈ 24–25 px, sama dengan kalibrasi awal User. Angka 10–11 px pada foto 300 px hanyalah efek pembulatan/hinting font kecil; semua overlay kini memakai EM 4% yang sama, jadi WYSIWYG. Tidak ada perubahan rasio lanjutan.
 
-**Status:** ✅ seluruh task M1–M4 selesai. Belum di-commit. Uji nyata: restart daemon `58253` + `run_dev`, lalu bandingkan zoom/editor/kartu dengan hasil `04_photos_edited`.
+**Status:** ✅ seluruh task M1–M4 selesai, ter-commit di `6514d50`. Uji nyata: restart daemon `58253` + `run_dev`, lalu bandingkan zoom/editor/kartu dengan hasil `04_photos_edited`.
 
 ## 2026-11-20 - Bagian L SELESAI: geser box ikut cap ulang JPG + clean URL jujur
 
@@ -67,7 +123,7 @@ Sumber: eksekusi `PLAN.md` / `PROGRESS.md` Bagian L (konfirmasi User 2026-11-20)
 
 **Verifikasi:** `py_compile run_desktop_webview.py` rc 0; `npm --prefix 01_scripts_pendukung\web-app run build` rc 0; `%TEMP%\l1_check.py` lulus — wire `processImmediately` ada di 2 cabang, frontend tidak mengarang clean URL, clean 3048×3048 → output 300×300 dengan clean asli byte+mtime identik, glyph bergeser y=100 → 104 dan y=220 → 223.
 
-**Status:** kode selesai, **belum di-commit**. Uji nyata perlu `run_dev` + restart daemon `58253`.
+**Status:** kode selesai, ter-commit di `d377c22`. Uji nyata perlu `run_dev` + restart daemon `58253`.
 
 ## 2026-11-20 - Bagian L: Analisa Posisi Tanggal Masih Tidak Sama (arsip)
 
