@@ -1,37 +1,40 @@
-# PROGRESS — Bagian V: Semua aktivitas menu Timemark & Berkas muncul di log
+# PROGRESS — Bagian W: Tanggal lama tidak terhapus + output turun ke 300px
 
-**Tanggal:** 2026-11-20 | **Status:** Menunggu konfirmasi User untuk mulai eksekusi (Tahap B)
+**Tanggal:** 2026-11-21 | **Status:** Menunggu konfirmasi User untuk mulai eksekusi (Tahap B)
+
+Aset kasus: `ZP 12B BTT` (50), `ZP 13 MSG` (0,50), `ZP 14C CCR-MSG` (0,50), `ZP 20A BTT-MSG` (0,50).
+Aset kontrol: `ZP 10B BTT`, `ZP 20B BTT`.
 
 ---
 
 ## Checklist Task
 
-- [x] **V1 — Consensus pakai label + progres per foto** ✅ 2026-11-20
-  - File: `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py` (`_collect_folder_consensus` 2169–2194, pemanggil 2293)
-  - Ubah: label `0/50/100.txt` dibaca dulu, OCR hanya bila label tidak ada; print `[PROGRESS] i/total` + ringkasan per folder + total waktu
-  - Verifikasi: py_compile rc 0; fase consensus 153 foto < 5 s di `%TEMP%`, log tampil
+- [x] **W1 — Guard kualitas + retry mask lebih lebar**
+  - File: `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py` (2054–2059)
+  - Ubah: ukur residu `gray>205` dalam box+dilate 6; jika >3% glif → `lama_inpaint` ulang dengan box dilebarkan (`pad_up=box_h`, `pad_down=max(4,box_h//3)`, `pad_right=max(8,int(box_w*0.08))`); gagal → `diffuse_fill` + `needCorrection: true`
+  - Verifikasi: py_compile rc 0; residu `12B 50` 30% → <5% di `%TEMP%`
 
-- [x] **V2 — Reset folder dengan progres** ✅ 2026-11-20
-  - File: sama (2265–2286)
-  - Ubah: print `[Reset] Menghapus <n> folder…` + `[PROGRESS] i/n` per folder dihapus
-  - Verifikasi: py_compile rc 0 + uji salinan `%TEMP%`
+- [x] **W2 — Padding mask ikut tinggi glif**
+  - File: sama (`lama_inpaint` 1012–1016)
+  - Ubah: `max(4,int(rw*0.015))` → `max(6,int((x2-x1)*0.06))`; `max(4,int(rh*0.015))` → `max(6,int((y2-y1)*0.45))`
+  - Verifikasi: pad_y 300px = 7, 4160px = 99; alamat tidak ikut terhapus
 
-- [x] **V3 — Heartbeat anti-diam di `run_cmd`** ✅ 2026-11-20
-  - File: `timemark_engine/pipeline_runner.py` (80–180)
-  - Ubah: thread pengawas, 20 s tanpa output → `⏳ <step> masih berjalan… <elapsed>s`, ulang tiap 15 s
-  - Verifikasi: py_compile rc 0 + uji `python -c "import time; time.sleep(70)"` → ≥3 baris heartbeat
+- [x] **W3 — Ujung kanan pakai `full_box`**
+  - File: sama (2033–2044)
+  - Ubah: bila `full_box[2] > box[2]` dan guard lolos → `x2 = full_box[2]`
+  - Verifikasi: tinta `x159..173` (13 MSG) hilang
 
-- [x] **V4 — Penanda progres di 3 script** ✅ 2026-11-20
-  - File: `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`
-  - Ubah: `[PROGRESS] i/total` per item utama
-  - Verifikasi: py_compile rc 0 tiap file + progress bar naik bertahap
+- [ ] **W4 — Label salah tidak diwariskan**
+  - File: sama (`_write_yolo_label` 1817, baca saudara 1839–1848)
+  - Ubah: bila W1 gagal → tulis ulang `N.txt` dengan box final atau hapus label
+  - Verifikasi: run ulang di `%TEMP%`, box benar & residu tidak kembali
 
-- [x] **V5 — Log daemon ke file** ✅ 2026-11-20
-  - File: `run_desktop_webview.py` (126–132)
-  - Ubah: `stdout/stderr` daemon → `logs/resident_daemon.log`; `add_log` saat spawn
-  - Verifikasi: `logs/resident_daemon.log` terisi saat daemon crash
+- [ ] **W5 — Stop downscale ke 300px saat cap**
+  - File: `run_desktop_webview.py` (`_normalize_stamp_source` 188–201, `_stamp_clean_photo_direct` 221)
+  - Ubah: hapus resize foto; skala hanya template cap
+  - Verifikasi: `ZP 20A BTT-MSG\0.jpg` output 4160×4160, bukan 300
 
-- [x] **V6 — Dokumentasi & penutup** ✅ 2026-11-20
+- [ ] **W6 — Dokumentasi & penutup**
   - `03_vault_docs/Changelog_dan_Bugfix.md` + `Dashboard.md`
   - Laporan akhir: `git status --short` + `git diff --stat`
 
@@ -39,15 +42,16 @@
 
 ## Bukti Kunci (ringkas)
 
-- `_collect_folder_consensus` (`:2169`) meng-OCR **semua** foto tanpa satu pun print → 153 × 10,8 s ≈ 27 menit diam
-- Daemon `58253` mati (`connection refused`); spawn `paddle_worker.py` diukur **10,8 s**/foto
-- Progress % hanya naik dari `[PROGRESS] x/y` / `[x/y]` (`pipeline_runner.py:92`); fase tanpa penanda = 0% terus
-- `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`, `edit_timemark_ide1.py` tanpa penanda `[PROGRESS]`
-- Daemon di-spawn dengan `stdout/stderr=DEVNULL` (`run_desktop_webview.py:128-129`) → crash tak terlihat
+- `12B 50`: mask y 206–222, tanggal asli y 193–207 → **89,5% glif tanggal masih >205**; residu dalam box 480→145 px
+- `13 MSG 0`: residu malah naik 655→749 px; box x2=158 (53% lebar), tinta sampai x≈165
+- `14C 50`: 195 px tinta di `x>283` tidak dibersihkan → dua tanggal
+- `20A BTT-MSG 0`: sumber 4160 → output **300×300** (`_normalize_stamp_source` LANCZOS)
+- `.clean.jpg` selalu lebih baru dari hasil → hipotesis clean basi **ditolak**
+- Output = clean byte-identik = by design (virtual layer); cacat ada di clean base
 
 ## Catatan Eksekusi
 
-- Maks 2–3 task per giliran (V1 → V2 → V3, lalu V4 → V5 → V6)
+- Maks 2–3 task per giliran (W1 → W2 → W3, lalu W4 → W5 → W6)
 - DILARANG: build biner, commit, `.bak-*`, menimpa folder `tes\`
-- Tidak perlu build frontend (tidak ada perubahan JSX)
-- Setelah patch: User restart daemon `58253` + `run_dev`, lalu ulangi Step 4 dari UI
+- Setelah patch: User restart daemon `58253` + `run_dev`, lalu proses ulang dari UI
+- Bagian V (log & progres) tertunda; ringkasan ada di `PLAN.md` bagian akhir

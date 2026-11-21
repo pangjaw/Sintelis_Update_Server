@@ -978,6 +978,32 @@ def get_lama_session():
     return _LAMA_SESSION if _LAMA_SESSION else None
 
 
+def _glyph_residual_ratio(src: np.ndarray, out: np.ndarray, box: tuple[int, int, int, int], dilate: int = 6) -> float:
+    """W1: bandingkan glif terang di sumber vs hasil, di dalam box yang di-dilate.
+
+    Hanya piksel terang (>205) yang berdekatan dengan piksel gelap (<150) yang dihitung
+    sebagai glif, supaya latar beton terang tidak memicu retry. 0.0 bila tak ada glif.
+    """
+    import cv2
+
+    h, w = src.shape[:2]
+    x1, y1, x2, y2 = [int(v) for v in box]
+    x1, y1 = max(0, x1 - dilate), max(0, y1 - dilate)
+    x2, y2 = min(w, x2 + dilate), min(h, y2 + dilate)
+    if x2 <= x1 or y2 <= y1:
+        return 0.0
+
+    gray_src = cv2.cvtColor(src[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY)
+    gray_out = cv2.cvtColor(out[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY)
+    bright = gray_src > 205
+    dark_near = cv2.dilate((gray_src < 150).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    glyph = bright & dark_near
+    total = int(glyph.sum())
+    if total == 0:
+        return 0.0
+    return float((glyph & (gray_out > 205)).sum()) / total
+
+
 def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
     """Inpaint box region using local AI LaMa neural network with Local Patch ROI for crystal clean text removal."""
     sess = get_lama_session()
@@ -1005,14 +1031,19 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndar
         if rw <= 10 or rh <= 10:
             return None
 
-        # Masking di koordinat lokal ROI dengan padding 8px agar tepi glif tertutup rapat
+        # W2: padding mask mengikuti ukuran GLIF (box), bukan ukuran ROI.
+        # Sebelumnya 4 px di foto 300 (ROI 183x64) → halo di luar box tidak tertutup;
+        # di 4160 pad_x 37 / pad_y 9 tidak seimbang. Sekarang proporsional terhadap box.
+        box_w, box_h = x2 - x1, y2 - y1
+        pad_x = max(6, int(box_w * 0.06))
+        pad_y = max(6, int(box_h * 0.45))
         crop_img = img_arr[ry1:ry2, rx1:rx2]
         crop_mask = np.zeros((rh, rw), dtype=np.uint8)
 
-        bx1_local = max(0, (x1 - rx1) - max(4, int(rw * 0.015)))
-        by1_local = max(0, (y1 - ry1) - max(4, int(rh * 0.015)))
-        bx2_local = min(rw, (x2 - rx1) + max(4, int(rw * 0.015)))
-        by2_local = min(rh, (y2 - ry1) + max(4, int(rh * 0.015)))
+        bx1_local = max(0, (x1 - rx1) - pad_x)
+        by1_local = max(0, (y1 - ry1) - pad_y)
+        bx2_local = min(rw, (x2 - rx1) + pad_x)
+        by2_local = min(rh, (y2 - ry1) + pad_y)
         crop_mask[by1_local:by2_local, bx1_local:bx2_local] = 255
 
         # U1: pad ROI ke persegi n×n SEBELUM resize. ROI aslinya mis. 183×64 (rasio 2,86:1);
@@ -1788,6 +1819,10 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
     if eff_detector not in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal"):
         eff_detector = "paddle_ocr"
     ocr_failed = False
+    # W1/W3/W4: status residu dan box hapus final dipakai lintas-blok (meta + label)
+    residue_need_correction = False
+    final_erase_box = None
+    full_watermark_box = None
 
     # Prioritas 1: Override manual (dari UI / parameter CLI) -> Bypass semua deteksi
     if y_override is not None:
@@ -2043,6 +2078,18 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
             else:
                 p_box, _, _p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
                 old_box = p_box if p_box is not None else _standard_date_box(w, h)
+                if _p_full is not None:
+                    full_watermark_box = _p_full
+
+            # W3: pakai ujung kanan blok penuh bila ada dan masih lolos guard satu baris.
+            # Hanya x2 yang dipakai — tinggi box tidak diubah agar alamat tidak ikut hilang.
+            if full_watermark_box is not None and old_box is not None:
+                fx2 = int(full_watermark_box[2])
+                if fx2 > old_box[2]:
+                    extended = (old_box[0], old_box[1], min(w, fx2), old_box[3])
+                    if not _box_exceeds_guard(extended, w, h):
+                        print(f"  │   ├── [LaMa W3] x2 {old_box[2]} → {extended[2]} (full_box)", flush=True)
+                        old_box = extended
 
             arr_clean = arr_orig.copy()
             if old_box and old_box[3] > old_box[1] and old_box[2] > old_box[0]:
@@ -2051,7 +2098,55 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                     print(f"  │   ├── ⚠️ [LaMa Guard] box rejected {old_box}", flush=True)
                     old_box = _standard_date_box(w, h)
                 ai_inp = lama_inpaint(arr_clean, old_box)
+                fill_box = old_box
+
                 if ai_inp is not None:
+                    # W1: ukur sisa glif. >3% → retry sekali dengan area hapus lebih lebar.
+                    residu = _glyph_residual_ratio(arr_clean, ai_inp, old_box)
+                    if residu > 0.03:
+                        bx1, by1, bx2, by2 = [int(v) for v in old_box]
+                        bw, bh = bx2 - bx1, by2 - by1
+                        fill_box = (
+                            max(0, bx1),
+                            max(0, by1 - bh),
+                            min(w, bx2 + max(8, int(bw * 0.08))),
+                            min(h, by2 + max(4, bh // 3)),
+                        )
+                        print(f"  │   ├── ⚠️ [LaMa Residu] {residu * 100:.1f}% glif tersisa, retry {fill_box}", flush=True)
+                        ai_retry = lama_inpaint(arr_clean, fill_box)
+                        if ai_retry is not None:
+                            after = _glyph_residual_ratio(arr_clean, ai_retry, fill_box)
+                            if after <= 0.03:
+                                print(f"  │   ├── [LaMa Residu] retry bersih ({after * 100:.1f}%)", flush=True)
+                                ai_inp = ai_retry
+                            else:
+                                print(f"  │   ├── ⚠️ [LaMa Residu] retry masih {after * 100:.1f}%, diffuse_fill", flush=True)
+                                residue_need_correction = True
+                                ai_inp = ai_retry
+                        else:
+                            print("  │   ├── ⚠️ [LaMa Residu] retry gagal, diffuse_fill", flush=True)
+                            residue_need_correction = True
+                            ai_inp = None
+
+                if ai_inp is None or residue_need_correction:
+                    # LaMa gagal / residu masih ada: tutup area dengan diffuse_fill deterministik.
+                    ox1, oy1, ox2, oy2 = [int(v) for v in fill_box]
+                    target = ai_inp if ai_inp is not None else arr_clean
+                    if ox2 > ox1 and oy2 > oy1:
+                        crop = target[oy1:oy2, ox1:ox2]
+                        if crop.size > 0:
+                            target[oy1:oy2, ox1:ox2] = diffuse_fill(
+                                crop, np.ones((oy2 - oy1, ox2 - ox1), dtype=bool), steps=80
+                            )
+                    print(f"  │   ├── ⚠️ [LaMa Gagal] fallback diffuse_fill {fill_box}", flush=True)
+                    residue_need_correction = True
+                    arr_clean = target
+                    if clean_path.exists():
+                        try:
+                            clean_path.unlink()
+                        except Exception:
+                            pass
+                else:
                     arr_clean = ai_inp
                     # Simpan foto dasar bersih (clean base) hanya jika LaMa benar-benar sukses inpainting
                     try:
@@ -2059,22 +2154,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         Image.fromarray(arr_clean).save(clean_path, quality=95, subsampling=0)
                     except Exception:
                         pass
-                else:
-                    # LaMa gagal: jangan pakai foto asli apa adanya (teks lama tetap terlihat).
-                    # Tutup area tanggal dengan diffuse_fill sebagai fallback deterministik.
-                    print(f"  │   ├── ⚠️ [LaMa Gagal] inpainting gagal, fallback diffuse_fill {old_box}", flush=True)
-                    ox1, oy1, ox2, oy2 = [int(v) for v in old_box]
-                    if ox2 > ox1 and oy2 > oy1:
-                        crop = arr_clean[oy1:oy2, ox1:ox2]
-                        if crop.size > 0:
-                            arr_clean[oy1:oy2, ox1:ox2] = diffuse_fill(
-                                crop, np.ones((oy2 - oy1, ox2 - ox1), dtype=bool), steps=80
-                            )
-                    if clean_path.exists():
-                        try:
-                            clean_path.unlink()
-                        except Exception:
-                            pass
+
+                final_erase_box = fill_box
             arr_work = arr_clean
 
         img_erased = Image.fromarray(arr_work)
@@ -2150,7 +2231,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         elif ignore_manual:
             folder_meta[pname]["manualEdit"] = False
 
-        is_need_corr = False
+        is_need_corr = residue_need_correction  # W1: residu/inpainting gagal selalu butuh koreksi
         if not is_manual:
             if stage in ("stage_1c_guide_consensus", "stage_fallback", "stage_fallback_skipped"):
                 is_need_corr = True

@@ -14,6 +14,22 @@ Eksekusi Tahap B (V1–V5) + Tahap C (V6) selesai. File diubah: `edit_timemark_i
 
 Verifikasi: `py -3.11 -m py_compile` rc 0 untuk 6 file; scratch V4/V5 16/16 PASS. Uji hanya di `%TEMP%`, folder `tes\` tidak disentuh. Tidak ada perubahan JSX → tidak perlu build frontend. **Belum di-commit** (Mitigasi #4 PLAN). Setelah patch: User restart daemon `58253` + `run_dev`, lalu ulangi Step 4 dari UI.
 
+## 2026-11-21 - Bagian W (analisa): Tanggal lama tidak terhapus bersih + output turun ke 300px
+
+Gejala (laporan User): `ZP 12B BTT` (50), `ZP 13 MSG` (0,50), `ZP 14C CCR-MSG` (0,50), `ZP 20A BTT-MSG` (0,50) — tanggal lama masih terbaca setelah LaMa; beberapa aset menampilkan dua tanggal.
+
+Analisa 3 subagent (pixel, kode, data):
+
+1. **Mask bukan di baris tanggal.** `12B BTT\50.jpg` (300×300): label `50.txt` → box y 206–222, sedangkan `Sabtu, Apr 25, 2026` berada di y 193–207. Mask justru menutupi baris alamat (y 208–225). Hasil: **89,5% glif tanggal masih >205**; residu tinta dalam box 480→145 px.
+2. **Padding mask dari ROI, bukan tinggi glif** (`edit_timemark_ide1.py:1012-1016`): pad_y hanya **4 px** di 300 px (9 px di 4160), lalu feather U2 `GaussianBlur(2.0)` mengikis 2–3 px tepi → area efektif lebih sempit.
+3. **Box 53% lebar foto** (`x2=158`/300) → tinta sampai x≈165, strip `x159..173` tidak tersentuh. `full_box` (blok lengkap) disimpan (`:1824/:1836`) tapi tidak pernah dipakai untuk masking.
+4. **Tidak ada guard kualitas/retry** (`:2054` hanya `ai_inp is not None`): `13 MSG 0` residu malah naik 655→749 px; `14C 50` 195 px tinta di `x>283` lolos lalu tanggal baru digambar menimpa → dua tanggal.
+5. **Downscale paksa ke 300 px** (`run_desktop_webview.py:188-201` `_normalize_stamp_source` + `:221`): `ZP 20A BTT-MSG\0.jpg` sumber/clean 4160×4160 → output **300×300** (out ≈ resize LANCZOS).
+
+Hipotesis yang **ditolak**: `.clean.jpg` basi (mtime clean selalu 1–3 ms lebih baru dari hasil) dan "stempel tidak jalan" (output = clean byte-identik adalah by design virtual layer, `:2063-2066`) — cacat ada di clean base.
+
+Rencana: `PLAN.md` Bagian W — W1 guard+retry, W2 padding ikut glif, W3 ujung kanan `full_box`, W4 label salah tidak diwariskan, W5 stop downscale 300px, W6 dokumentasi. Status: **belum eksekusi**, menunggu konfirmasi User.
+
 ## 2026-11-20 - Bagian V (analisa): Log & progres menu Timemark & Berkas harus selalu terlihat
 
 Gejala (laporan User): Step 4 tampak "stuck di Reset folder" — console diam dengan progress `0%` padahal proses berjalan.
