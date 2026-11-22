@@ -2239,6 +2239,19 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 is_need_corr = True
         folder_meta[pname]["needCorrection"] = is_need_corr
 
+        # W4: label salah jangan diwariskan. Saat W1 gagal (residu), box asli di N.txt
+        # menunjuk baris alamat, bukan tanggal. Tulis ulang dengan box hapus final
+        # (sudah dilebarkan ke atas oleh retry) supaya consensus run berikutnya
+        # mengambil y-guide yang benar dan LaMa bebas pada percobaan pertama.
+        if residue_need_correction and final_erase_box is not None:
+            try:
+                _write_yolo_label(image_path, (w, h), final_erase_box)
+                if actual_input_path != image_path:
+                    _write_yolo_label(actual_input_path, (w, h), final_erase_box)
+                print(f"  │   ├── [W4] label diperbarui -> {final_erase_box}", flush=True)
+            except Exception as e:
+                print(f"  │   ├── ⚠️ [W4] gagal perbarui label: {e}", flush=True)
+
         with open(meta_path, "w", encoding="utf-8") as mf:
             json.dump(folder_meta, mf, indent=2, ensure_ascii=False)
     except Exception:

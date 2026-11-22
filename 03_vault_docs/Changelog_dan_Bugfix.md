@@ -28,7 +28,18 @@ Analisa 3 subagent (pixel, kode, data):
 
 Hipotesis yang **ditolak**: `.clean.jpg` basi (mtime clean selalu 1–3 ms lebih baru dari hasil) dan "stempel tidak jalan" (output = clean byte-identik adalah by design virtual layer, `:2063-2066`) — cacat ada di clean base.
 
-Rencana: `PLAN.md` Bagian W — W1 guard+retry, W2 padding ikut glif, W3 ujung kanan `full_box`, W4 label salah tidak diwariskan, W5 stop downscale 300px, W6 dokumentasi. Status: **belum eksekusi**, menunggu konfirmasi User.
+Rencana: `PLAN.md` Bagian W — W1 guard+retry, W2 padding ikut glif, W3 ujung kanan `full_box`, W4 label salah tidak diwariskan, W5 stop downscale 300px, W6 dokumentasi.
+
+**Status: SELESAI (Tahap B W1–W6).** File diubah: `edit_timemark_ide1.py`, `run_desktop_webview.py`, `PROGRESS.md`, `PLAN.md`, `Changelog_dan_Bugfix.md`, `Dashboard.md`.
+
+- **W1** — `_glyph_residual_ratio()` mengukur glif terang (`>205`, berdekatan piksel gelap `<150`) dalam box+dilate 6. Residu >3% → `lama_inpaint` retry sekali dengan box dilebarkan (`pad_up=box_h`, `pad_down=max(4,box_h//3)`, `pad_right=max(8,box_w*0.08)`); masih kotor → `diffuse_fill(steps=80)` + `needCorrection: true`, clean base tidak disimpan agar run berikutnya regen.
+- **W2** — padding mask mengikuti box glif: `pad_x=max(6,box_w*0.06)`, `pad_y=max(6,box_h*0.45)` (sebelumnya konstan 4 px dari ROI).
+- **W3** — `x2` area hapus diperlebar ke `full_watermark_box[2]` bila lolos `_box_exceeds_guard`; tinggi box tidak diubah agar alamat tidak ikut hilang.
+- **W4** — bila W1 menandai residu, `N.txt` ditulis ulang dengan box hapus final, sehingga consensus run berikutnya memakai y-guide baris tanggal, bukan baris alamat. Log: `[W4] label diperbarui -> …`.
+- **W5** — `_normalize_stamp_source` tidak lagi me-resize foto 1:1 ke 300 px; `draw_textbox` menskalakan font (`date_font_size(w)`) dan box (`BOX_*_RATIO`) dari resolusi asli.
+- **W6** — dokumentasi vault + penutup.
+
+Verifikasi: `py -3.11 -m py_compile` rc 0 (2 file). Uji 8 aset di `%TEMP%\bagian_w_test` (folder `tes\` tidak disentuh): `12B BTT/50` residu **26,4% → 0,0%** (target <5%); `13 MSG/0` 2,5%, `13 MSG/50` 0,6%, `20A BTT-MSG/0` 0,0%; kontrol `10B BTT/0` 0,6%, `20B BTT/0` 2,1%. Uji W4: label y205 → y190, residu baris tanggal run1 1,1% / run2 0,9%. Uji W5: `20A BTT-MSG/0.jpg` 4160×4160 → output **4160×4160** (dulu 300×300). `14C CCR-MSG` masih 16–62% di jalur override karena label lebar 0,897 dipangkas ke 0,48 — W3 hanya jalan di jalur OCR; perlu konfirmasi visual User. Tidak ada build biner/JSX. Setelah patch: User restart daemon `58253` + `run_dev`, lalu proses ulang dari UI.
 
 ## 2026-11-20 - Bagian V (analisa): Log & progres menu Timemark & Berkas harus selalu terlihat
 

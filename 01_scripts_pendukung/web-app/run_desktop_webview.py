@@ -186,18 +186,16 @@ atexit.register(_stop_timemark_resident_daemon)
 _STAMP_TARGET_PX = 300  # sama dengan auto_crop_collages.TARGET_PX (normalisasi Bagian F)
 
 def _normalize_stamp_source(img, label: str = ""):
-    """Samakan sumber cap ke `_STAMP_TARGET_PX` (Bagian I).
+    """W5: cap foto di resolusi asli — jangan turunkan ke `_STAMP_TARGET_PX`.
 
-    Foto 1:1 bukan 300 di-resize LANCZOS ke 300x300 (in-memory, file clean tidak ditimpa).
-    Foto non-1:1 (kolase) TIDAK dipaksa resize — cukup ditandai PERLU CROP di log.
+    `draw_textbox` menghitung font (`date_font_size(w)`) dan box (`BOX_*_RATIO`)
+    dari ukuran gambar, jadi template 300 px otomatis ikut ter-skala saat digambar.
+    Downscale LANCZOS lama membuat hasil merge turun ke 300×300 (kasus `20A`).
+    Foto non-1:1 (kolase) tetap hanya ditandai PERLU CROP di log.
     """
-    from PIL import Image
     w, h = img.size
-    if w == h:
-        if w != _STAMP_TARGET_PX:
-            img = img.resize((_STAMP_TARGET_PX, _STAMP_TARGET_PX), Image.Resampling.LANCZOS)
-        return img
-    _log(f"PERLU CROP: sumber cap {label or 'foto'} {w}x{h} bukan 1:1 — dicap di resolusi asli")
+    if w != h:
+        _log(f"PERLU CROP: sumber cap {label or 'foto'} {w}x{h} bukan 1:1 — dicap di resolusi asli")
     return img
 
 def _stamp_clean_photo_direct(clean_path: str, out_path: str, text: str, x_pos=14, y_pos=220) -> bool:

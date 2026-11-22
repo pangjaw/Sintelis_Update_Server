@@ -1,6 +1,6 @@
 # PLAN — Bagian W: Tanggal lama tidak terhapus bersih (ZP 12B/13 MSG/14C/20A) + output turun ke 300px
 
-**Tanggal:** 2026-11-21 | **Status:** Menunggu konfirmasi User untuk eksekusi (Tahap B)
+**Tanggal:** 2026-11-21 | **Status:** SELESAI — W1–W6 terverifikasi (Tahap B + C)
 
 ## Kasus
 

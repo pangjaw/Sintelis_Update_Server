@@ -1,6 +1,6 @@
 # PROGRESS — Bagian W: Tanggal lama tidak terhapus + output turun ke 300px
 
-**Tanggal:** 2026-11-21 | **Status:** Menunggu konfirmasi User untuk mulai eksekusi (Tahap B)
+**Tanggal:** 2026-11-21 | **Status:** SELESAI — W1–W6 terverifikasi (Tahap B + C)
 
 Aset kasus: `ZP 12B BTT` (50), `ZP 13 MSG` (0,50), `ZP 14C CCR-MSG` (0,50), `ZP 20A BTT-MSG` (0,50).
 Aset kontrol: `ZP 10B BTT`, `ZP 20B BTT`.
@@ -24,17 +24,17 @@ Aset kontrol: `ZP 10B BTT`, `ZP 20B BTT`.
   - Ubah: bila `full_box[2] > box[2]` dan guard lolos → `x2 = full_box[2]`
   - Verifikasi: tinta `x159..173` (13 MSG) hilang
 
-- [ ] **W4 — Label salah tidak diwariskan**
+- [x] **W4 — Label salah tidak diwariskan**
   - File: sama (`_write_yolo_label` 1817, baca saudara 1839–1848)
   - Ubah: bila W1 gagal → tulis ulang `N.txt` dengan box final atau hapus label
   - Verifikasi: run ulang di `%TEMP%`, box benar & residu tidak kembali
 
-- [ ] **W5 — Stop downscale ke 300px saat cap**
+- [x] **W5 — Stop downscale ke 300px saat cap**
   - File: `run_desktop_webview.py` (`_normalize_stamp_source` 188–201, `_stamp_clean_photo_direct` 221)
   - Ubah: hapus resize foto; skala hanya template cap
   - Verifikasi: `ZP 20A BTT-MSG\0.jpg` output 4160×4160, bukan 300
 
-- [ ] **W6 — Dokumentasi & penutup**
+- [x] **W6 — Dokumentasi & penutup**
   - `03_vault_docs/Changelog_dan_Bugfix.md` + `Dashboard.md`
   - Laporan akhir: `git status --short` + `git diff --stat`
 
