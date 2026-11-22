@@ -670,45 +670,106 @@ Tab `PersonnelChangerSubTab.jsx` mendukung konfigurasi personil berbeda per tang
 
 ---
 
-## 23. PANEL FOLDER TREE & NAVIGASI ATAS (BAGIAN X, 2026-11-22)
+## 23. PANEL FOLDER TREE & NAVIGASI ATAS (BAGIAN X + REVISI X7–X17, 2026-11-23)
 
-Komponen lepas: `src/components/FolderTreePanel.jsx`. Backend: `GET /api/fs/tree`, `GET /api/timemark/asset-status` di `run_desktop_webview.py`. Navigasi 5 modul berpindah dari `Sidebar.jsx` (dihapus) ke `BentoHeader.jsx`.
+Komponen: `src/components/FolderTreePanel.jsx` — ekspor `TreeBody` (satu root), `FolderGroupsPanel` (grup folder + mode + footer TAHAPAN, dipakai Timemark), dan `FolderTreePanel` default (wrapper lama, kompatibilitas). Backend: `GET /api/fs/tree`, `GET /api/timemark/asset-status` di `run_desktop_webview.py` (tidak berubah sejak X7). Navigasi 5 modul berada di `BentoHeader.jsx`; `Sidebar.jsx` sudah dihapus.
 
 ### 23.1 Props komponen
 ```jsx
-<FolderTreePanel
-  rootPath="/abs/path"           // node akar yang ditampilkan
-  selectedPath="/abs/path"       // highlight + auto-expand leluhur
-  onSelect={(path, node) => {}}  // klik node folder
-  onToggleCollapse={(bool) => {}}// opsional
-  storageKey="timemark"          // -> localStorage sintelis.tree.<key>.collapsed
+<FolderGroupsPanel
+  groups={[{key,label,icon,rootPath,selectedPath,chip,followOf,total,missing,dim}]}
+  activeKey="source"                         // grup tersorot sesuai sub-tab
+  onSelectNode={(key,path,node) => {}}       // klik node: folder DAN berkas
+  onChangeRoot={(key) => {}}                 // "Ganti folder…" -> dialog native
+  onClearGroup={(key) => {}}                 // "✕ Kosongkan"
+  onToggleFollow={(key) => {}}               // ikut anchor / mandiri
+  running={false}                            // -> Ganti folder… + mode disabled
+  storageKey="timemark"                      // -> sintelis.tree.<key>.collapsed
+  mode="single"                              // 'single' | 'dual'
+  onModeChange={(m) => {}}                   // segmented "1 Folder | 2 Folder"
+  steps={stepLabels}                         // [{id,key,short,name}]
+  selectedSteps={selectedSteps}              // -> counter n/6
+  onToggleStep={(id) => {}}                  // centang dari footer panel
+  stepStatus={pipelineState.step_statuses}   // pending|running|done|error
+  progress="57/153"                          // teks hanya saat step running
 />
 ```
-Wajib 280 px, rail 44 px saat ciut (bukan 0 px — target klik), `transition: flex-basis .22s`, toggle `Ctrl+B`.
+`TreeBody({rootPath, selectedPath, onSelect, storageKey, reloadToken, onRootCount, onMissing, maxHeight})` adalah badan lazy satu root; `reloadToken` dipakai tombol `⟳` header. Wajib **300 px** (naik dari 280 di X14 supaya segmented + label tahap tidak terpotong), rail 44 px saat ciut (bukan 0 px — target klik), `transition: flex-basis .22s`, toggle `Ctrl+B`.
 
-### 23.2 Sepuluh aturan baku panel
+### 23.2 Aturan baku panel
 1. **Read-only** — tanpa rename/delete/drag; hanya pilih + buka-tutup.
 2. **Lazy** — satu level per fetch. `▶` belum dimuat, `▼` sudah; folder kosong chevron hilang.
 3. **Tanpa scan rekursif** — backend `depth=1`, `os.scandir` early-break untuk `hasChildren`.
-4. **Ciut = rail 44 px** berisi tombol `»`, badge jumlah anak, label vertikal.
-5. **State ciut tersimpan** di `sintelis.tree.<storageKey>.collapsed` + `Ctrl+B`.
+4. **Ciut = rail 44 px** berisi tombol `»`, badge `n/6`, dan ikon grup (4 saat single, 5 saat dual) + dot bila terisi; `Ctrl+B`.
+5. **State ciut tersimpan** di `sintelis.tree.<storageKey>.collapsed`; state lipat TAHAPAN di `sintelis.<storageKey>.stepsCollapsed`.
 6. **Dot status** per node aset: hijau = sudah diedit, kuning = belum, merah = `needCorrection`, biru berdenyut = sedang diproses. Warna bukan satu-satunya penanda — selalu ada `title` teks.
 7. **Skip nama**: `Thumbs.db`, `desktop.ini`, `.git`, `node_modules`, `backups`, `__pycache__`, semua awalan `.`.
 8. **Urutan**: folder dulu, lalu file; natural sort (`ZP 10B` < `ZP 12A` < `ZP 12B`).
 9. **Gagal fetch** → baris error di dalam node, bukan `alert`.
 10. **Tidak menyentuh `tes\\`** — tidak ada operasi tulis sama sekali dari panel.
+11. **Accordion eksklusif** — maksimal satu grup terbuka; hanya grup terbuka yang fetch.
+12. **Path hilang** → probe `status=0`, chip merah `tidak ditemukan` + tombol aksi, tanpa render pohon.
+13. **Satu-satunya jalan pilih folder = panel** — tidak ada lagi field teks path di kolom form; dialog native tetap lewat `Ganti folder…`.
+14. **Footer `TAHAPAN` tetap** (`flex: 0 0 auto`), grup di atasnya yang scroll; baris 22 px, checkbox 14 px, dot 6 px (abu = menunggu, oranye berdenyut = jalan, hijau = selesai, merah = galat). Teks `57/153` hanya untuk step yang sedang jalan. Chevron header lipat footer tanpa mengubah `selectedSteps`.
+15. **Baris akar selalu tampil** (X16): chevron `▼` = muat ulang root itu saja, nama folder bold + `title` path, badge jumlah isi, `⟳`; klik baris = pilih root. Anak mulai `depth 1`, file menampilkan ukuran (`B`/`KB`/`MB`) dari field `size` endpoint.
+16. **`React.memo` efektif** (X17): `TreeBody` dan `GroupTree` di-`memo`; `renderRow` + semua callback panel di-`useCallback`; `groupList`/`RELEVANT` di-`useMemo`; konstanta `TAB_GROUP`/`RELEVANT_MAP`/`STEP_LABELS` di module scope. Tanpa virtualisasi — baris terlihat < 200.
 
-### 23.3 Semantik folder bersama vs override
-State di `TimemarkModule.jsx`, dipersisten dalam `localStorage` `sintelis.timemark.dirs` (`{sharedDir, overrides}`):
+### 23.3 Model grup + mode (menggantikan shared/override)
+State di `TimemarkModule.jsx`, dipersisten di `localStorage` `sintelis.timemark.groups` = `{groups:{source,target,foto,simpan,schedule}, follow:{foto,simpan}}`. Key lama `sintelis.timemark.dirs` dibaca sekali untuk migrasi `sharedDir → groups.source`, lalu diabaikan. Parse gagal → semua kosong. `folderMode` ('single' | 'dual') **tidak dipersisten** — default 'single' setiap buka modul.
+
+| Grup | Key | Default | Muncul | Dipakai sub-tab |
+|:--|:--|:--|:--|:--|
+| `FOLDER SUMBER PDF` | `source` | kosong (wajib) | selalu | Pipeline, Galeri, Ganti Tanggal, Koreksi |
+| `FOLDER TARGET PDF` | `target` | menunggu target | **hanya mode dual** | Pipeline, Schedule, Galeri, Koreksi, Ekspor |
+| `FOLDER FOTO` | `foto` | ikut anchor → `<anchor>\03_export_foto` + `04_photos_edited` | selalu | Pipeline (1.5), Galeri, Ganti Tanggal |
+| `FOLDER SIMPAN PDF` | `simpan` | ikut anchor → `<anchor>\05_pdf_merged` | selalu | Pipeline (5), Ekspor Dokumen |
+| `FOLDER SCHEDULE` | `schedule` | menunggu sumber | selalu | Schedule Sheet |
+
 ```js
-const dirFor = (tab) => dirOverrides[tab] ?? sharedDir;
+const anchorKey = folderMode === 'dual' ? 'target' : 'source';
+const dirOf = (key) => {
+  const anchor = groups[anchorKey] || '';
+  if (key === 'foto' && follow.foto && anchor) return `${anchor}\\03_export_foto`;
+  if (key === 'simpan' && follow.simpan && anchor) return `${anchor}\\05_pdf_merged`;
+  return groups[key] || '';
+};
+const pathOf = (key) => selectedPaths[key] || dirOf(key); // klik node = folder kerja, BUKAN root
 ```
-- Pilih folder di **Pipeline** → `setSharedDir(p)` + `setDirOverrides({})` (semua sub-tab ikut).
-- Pilih folder di sub-tab lain → `setDirOverrides({...prev, [tab]: p})` (hanya sub-tab itu).
-- Badge wajib **`khusus menu ini`** + tombol **"Pakai folder bersama"** di sub-tab yang sedang override.
-- Belum pernah pilih → semua kosong, tombol proses disabled (perilaku lama).
-- Tombol `…` (`/api/select-folder`) tetap dipertahankan sebagai jalan mundur bila endpoint gagal.
 
-### 23.4 Mapping status 03 → 04
+**Mode dual:** segmented `1 Folder | 2 Folder` di bawah header panel (disabled saat proses jalan). Pindah ke dual menyisipkan `FOLDER TARGET PDF` setelah `SUMBER`; `FOTO`/`SIMPAN` otomatis mengalihkan rantai `ikut` ke `TARGET` (chip `ikut TARGET` biru). Jika `TARGET` belum diisi → chip `menunggu target`. Grup lama tidak hilang, hanya anchor yang berubah. Pindah balik ke single → `TARGET` disembunyikan, `FOTO`/`SIMPAN` kembali mengikuti `SUMBER`.
+
+**Card form:** blok lama `Mode Pemilihan Folder Sumber` + `Tahapan Pipeline yang Dijalankan` sudah dihapus. Kolom kiri (360 px, turun dari 400) tinggal satu card **`Opsi Proses`**: detektor, `Bagi Foto Multi-Aset`, `Jam Watermark`, `Jadwal tersimpan`, dan `Timpa PDF sumber` (`overwriteOriginal` dipindah ke sini, tetap dikirim hanya saat single).
+
+### 23.4 Lima aturan ganti folder
+1. `Ganti folder…` → dialog native → `groups[key]` diganti; `follow[key]` dimatikan (foto/simpan); grup lain tidak berubah.
+2. `✕ Kosongkan` → slot `''`; foto/simpan kembali `ikut anchor` (`SUMBER` saat single, `TARGET` saat dual).
+3. `Pilih folder sendiri…` (grup ikut) → `follow[key]=false`; `↺ Ikut SUMBER/TARGET` (grup mandiri) → `follow[key]=true` + slot dikosongkan. Label tombol mengikuti mode aktif.
+4. Klik node di pohon ≠ ganti root — hanya mengisi `selectedPaths[key]` (tanpa reload). Klik berkas `.json`/`.xlsx` di grup schedule → `handleCustomScheduleChange(path)` + `useCustomSchedule=true`.
+5. `Ganti folder…` dan segmented mode disabled saat `pipelineState.running` (`title="Hentikan proses dulu"`); ganti root `source`/`target` mereset `selectedPaths` grup itu dan grup ikut menghitung ulang.
+
+**Chip:** `ikut SUMBER`/`ikut TARGET` biru `#93C5FD`, `menunggu sumber`/`menunggu target`/`belum` kuning `#eab308`, `tidak ditemukan` merah `#ef4444`, terisi/mandiri oranye `#FFB27A`. Grup tidak relevan `opacity .55` tapi tetap klikabel. Kondisi awal: `FOLDER SUMBER PDF` terbuka berisi CTA `📂 Buka Folder...`, grup lain tertutup. Header panel tanpa `＋` — hanya `⟳` + `«`. Tombol `…` (`/api/select-folder`) sudah tidak ada di form; jalan mundur satu-satunya adalah `Ganti folder…` di panel.
+
+### 23.5 Susunan panel final
+```
+FOLDER                 ⟳  «     header 32px
+[1 Folder] [2 Folder]           segmented 30px
+▾ 📄 FOLDER SUMBER PDF    153   scroll
+  ▾ 📁 ZP 12B BTT       7  ⟳    baris akar (X16)
+     ▶ 📁 BTP BD                anak folder
+     📄 0.jpg             94 KB anak file
+  Ganti folder…  ✕ Kosongkan
+▸ 🎯 FOLDER TARGET PDF         (dual saja)
+▸ 🖼 FOLDER FOTO  ikut SUMBER
+▸ 📦 FOLDER SIMPAN PDF  ikut SUMBER
+▸ 📅 FOLDER SCHEDULE
+TAHAPAN                4/6     footer tetap
+☑ 1 · Ekstrak & Ceklis PDF    ●selesai
+☑ 1.5 · Crop Kolase
+...
+☐ 5 · Gabung PDF A4
+```
+Footer ikut hilang saat panel diciut; rail menampilkan badge `4/6`.
+
+### 23.6 Mapping status 03 → 04
 `/api/timemark/asset-status?path=<.../03_export_foto/BTP BD/AXC/ZP 12B BTT>` mencari leluhur `03_export_foto`, mengambil `rel`, lalu `glob(<induk03>/04_photos_edited/*/<rel>)` karena ada level tim (`Tim_1`) yang tidak ada di 03. Hanya membaca `meta.json` — tanpa OCR/LaMa/scan rekursif. Output: `{ok, edited, total, needCorrection, ocrFailed, files[]}`. Cache tree TTL 8 detik.
 

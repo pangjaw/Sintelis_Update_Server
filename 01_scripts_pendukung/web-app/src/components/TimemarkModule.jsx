@@ -1,65 +1,103 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import GalleryPanel from './timemark/GalleryPanel';
 import EmployeeManagerPanel from './timemark/EmployeeManagerPanel';
 import CorrectionPanel from './timemark/CorrectionPanel';
 import ExcelExportPanel from './timemark/ExcelExportPanel';
 import ScheduleSheetPanel from './timemark/ScheduleSheetPanel';
 import BatchDateEditorPanel from './timemark/BatchDateEditorPanel';
-import FolderTreePanel from './FolderTreePanel';
+import { FolderGroupsPanel } from './FolderTreePanel';
 
-// X5: folder bersama + override per sub-tab, dipersisten dalam satu objek JSON
-function loadSavedDirs() {
+// X8: model 4 grup folder. Migrasi sekali dari key lama sintelis.timemark.dirs.
+const OLD_DIRS = (() => {
+  try { return JSON.parse(localStorage.getItem('sintelis.timemark.dirs') || '{}'); }
+  catch (_) { return {}; }
+})();
+function loadGroups() {
   try {
-    const j = JSON.parse(localStorage.getItem('sintelis.timemark.dirs') || '{}');
-    return { sharedDir: j.sharedDir || '', overrides: j.overrides || {} };
-  } catch (_) {
-    return { sharedDir: '', overrides: {} };
-  }
+    const j = JSON.parse(localStorage.getItem('sintelis.timemark.groups') || '{}');
+    if (j && j.groups) {
+      return {
+        groups: { source: '', target: '', foto: '', simpan: '', schedule: '', ...(j.groups || {}) },
+        follow: { foto: true, simpan: true, ...(j.follow || {}) },
+      };
+    }
+  } catch (_) {}
+  return {
+    groups: { source: OLD_DIRS.sharedDir || '', target: '', foto: '', simpan: '', schedule: '' },
+    follow: { foto: true, simpan: true },
+  };
 }
-const SAVED_DIRS = loadSavedDirs();
+const INITIAL_GROUPS = loadGroups();
+
+// X17: konstanta modul — tidak dibuat ulang tiap render
+const TAB_GROUP = {
+  pipeline: 'source', schedule: 'schedule', gallery: 'foto', 'batch-date': 'foto',
+  correction: 'source', export: 'simpan', employee: '',
+};
+const RELEVANT_MAP = {
+  pipeline: ['source', 'target', 'foto', 'simpan', 'schedule'],
+  schedule: ['source', 'target', 'schedule'],
+  gallery: ['source', 'target', 'foto'],
+  'batch-date': ['foto'],
+  correction: ['source', 'target'],
+  export: ['target', 'simpan'],
+  employee: [],
+};
+const STEP_LABELS = [
+  { id: '1', key: 'step1', short: 'Ekstrak & Ceklis PDF', name: 'Step 1: Ekstraksi Foto PDF' },
+  { id: '1.5', key: 'step1_5', short: 'Crop Kolase', name: 'Step 1.5: Auto-Crop Kolase (White-Seam)' },
+  { id: '2', key: 'step2', short: 'Ekstraksi Tanggal', name: 'Step 2: Ekstraksi Tanggal Checklist' },
+  { id: '3', key: 'step3', short: 'Penjadwalan Tim', name: 'Step 3: Penjadwalan Tim & Alokasi Waktu' },
+  { id: '4', key: 'step4', short: 'Timemark AI', name: 'Step 4: Edit Watermark Timemark Foto' },
+  { id: '5', key: 'step5', short: 'Gabung PDF A4', name: 'Step 5: Penggabungan PDF Final A4' }
+];
+const EMPTY_STATUS = {};
 
 export default function TimemarkModule() {
   const [activeSubTab, setActiveSubTab] = useState('pipeline'); // 'pipeline' | 'gallery' | 'employee' | 'correction' | 'export'
 
-  // Folder state
+  // Folder state (X8: 4 grup)
   const [folderMode, setFolderMode] = useState('single'); // 'single' | 'dual'
-  const [singleDir, setSingleDir] = useState('');
   const [overwriteOriginal, setOverwriteOriginal] = useState(false);
 
-  const [sourceDir, setSourceDir] = useState('');
-  const [targetDir, setTargetDir] = useState('');
-  const [exportDir, setExportDir] = useState('');
-  const [mergedDir, setMergedDir] = useState('');
+  const [groups, setGroups] = useState(INITIAL_GROUPS.groups);
+  const [follow, setFollow] = useState(INITIAL_GROUPS.follow);
+  const [selectedPaths, setSelectedPaths] = useState({}); // folder kerja hasil klik node (bukan root)
 
-  const [sharedDir, setSharedDir] = useState(SAVED_DIRS.sharedDir);
-  const [dirOverrides, setDirOverrides] = useState(SAVED_DIRS.overrides);
-  const dirFor = (tab) => dirOverrides[tab] ?? sharedDir;
+  // X13: foto/simpan mengikuti TARGET saat dual, SUMBER saat single
+  const anchorKey = folderMode === 'dual' ? 'target' : 'source';
+  const dirOf = useCallback((key) => {
+    const anchor = groups[anchorKey] || '';
+    if (key === 'foto' && follow.foto && anchor) return `${anchor}\\03_export_foto`;
+    if (key === 'simpan' && follow.simpan && anchor) return `${anchor}\\05_pdf_merged`;
+    return groups[key] || '';
+  }, [groups, follow, anchorKey]);
+  const pathOf = useCallback((key) => selectedPaths[key] || dirOf(key), [selectedPaths, dirOf]);
+  const srcPath = useCallback(() => pathOf('source'), [pathOf]);
+  const fotoPath = useCallback(() => pathOf('foto'), [pathOf]);
+  const simpanPath = useCallback(() => pathOf('simpan'), [pathOf]);
+  const targetPath = useCallback(() => pathOf('target'), [pathOf]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('sintelis.timemark.dirs', JSON.stringify({ sharedDir, overrides: dirOverrides }));
-    } catch (_) {}
-  }, [sharedDir, dirOverrides]);
+    try { localStorage.setItem('sintelis.timemark.groups', JSON.stringify({ groups, follow })); } catch (_) {}
+  }, [groups, follow]);
 
-  const applySharedDir = (p) => {
-    if (!p) return;
-    setSharedDir(p);
-    setDirOverrides({});
-    setSingleDir(p);
-  };
-  const applyOverride = (tab, p) => {
-    if (!p) return;
-    setDirOverrides((prev) => ({ ...prev, [tab]: p }));
-    if (tab === 'gallery' || tab === 'batch-date') setExportDir(p);
-    if (tab === 'schedule' || tab === 'correction') setTargetDir(p);
-  };
-  const clearOverride = (tab) => {
-    setDirOverrides((prev) => {
-      const next = { ...prev };
-      delete next[tab];
-      return next;
-    });
-  };
+  // Ganti root: hanya grup ini yang berubah; foto/simpan lepas dari "ikut SUMBER"
+  const setDir = useCallback((key, p) => {
+    setGroups((g) => ({ ...g, [key]: p }));
+    setSelectedPaths((s) => ({ ...s, [key]: '' }));
+    if (key === 'foto' || key === 'simpan') setFollow((f) => ({ ...f, [key]: false }));
+  }, []);
+  const clearGroup = useCallback((key) => {
+    setGroups((g) => ({ ...g, [key]: '' }));
+    setSelectedPaths((s) => ({ ...s, [key]: '' }));
+    if (key === 'foto' || key === 'simpan') setFollow((f) => ({ ...f, [key]: true }));
+  }, []);
+  const toggleFollow = useCallback((key) => {
+    setFollow((f) => ({ ...f, [key]: !f[key] }));
+    setGroups((g) => ({ ...g, [key]: '' }));
+    setSelectedPaths((s) => ({ ...s, [key]: '' }));
+  }, []);
 
   const [selectedSteps, setSelectedSteps] = useState(['1', '1.5', '2', '3', '4', '5']);
   const [detector, setDetector] = useState('timpa_tanggal'); // 'timpa_tanggal' | 'google_vision'
@@ -72,7 +110,7 @@ export default function TimemarkModule() {
   const wasRunningRef = useRef(false);
   const isPickingFolderRef = useRef(false);
 
-  const fetchScheduleInfo = async (path) => {
+  const fetchScheduleInfo = useCallback(async (path) => {
     if (!path || !path.trim()) {
       setScheduleInfo(null);
       return;
@@ -84,12 +122,12 @@ export default function TimemarkModule() {
     } catch (e) {
       setScheduleInfo({ ok: false, error: e.message });
     }
-  };
+  }, []);
 
-  const handleCustomScheduleChange = (val) => {
+  const handleCustomScheduleChange = useCallback((val) => {
     setCustomSchedulePath(val);
     fetchScheduleInfo(val);
-  };
+  }, [fetchScheduleInfo]);
 
   const handlePickCustomSchedule = async () => {
     try {
@@ -121,7 +159,6 @@ export default function TimemarkModule() {
     error: null
   });
 
-  const [pdfCounts, setPdfCounts] = useState({ single: null, source: null, target: null });
   const [copiedLog, setCopiedLog] = useState(false);
   const logEndRef = useRef(null);
 
@@ -171,7 +208,7 @@ export default function TimemarkModule() {
       setCustomSchedulePath('');
       setScheduleInfo(null);
     }
-  }, [singleDir, targetDir, folderMode, useCustomSchedule]);
+  }, [groups.source, groups.target, folderMode, useCustomSchedule]);
 
   // Auto-scroll log
   useEffect(() => {
@@ -179,7 +216,7 @@ export default function TimemarkModule() {
   }, [pipelineState.logs]);
 
   // Folder picking helper
-  const handlePickFolder = async (setter, type) => {
+  const handlePickFolder = useCallback(async (setter, type) => {
     if (isPickingFolderRef.current) return;
     isPickingFolderRef.current = true;
     try {
@@ -188,16 +225,6 @@ export default function TimemarkModule() {
         const data = await res.json();
         if (data && data.path) {
           setter(data.path);
-          if (type === 'single' || type === 'source' || type === 'target') {
-            const listRes = await fetch(`/api/list-folder-pdfs?folder=${encodeURIComponent(data.path)}`);
-            if (listRes.ok) {
-              const listData = await listRes.json();
-              setPdfCounts(prev => ({
-                ...prev,
-                [type]: listData.files ? listData.files.length : 0
-              }));
-            }
-          }
         }
       }
     } catch (err) {
@@ -207,15 +234,15 @@ export default function TimemarkModule() {
         isPickingFolderRef.current = false;
       }, 350);
     }
-  };
+  }, []);
 
-  const handleToggleStep = (stepId) => {
+  const handleToggleStep = useCallback((stepId) => {
     setSelectedSteps(prev =>
       prev.includes(stepId)
         ? prev.filter(s => s !== stepId)
         : [...prev, stepId].sort((a, b) => parseFloat(a) - parseFloat(b))
     );
-  };
+  }, []);
 
   const handleStartPipeline = async () => {
     if (useCustomSchedule && !customSchedulePath) {
@@ -223,8 +250,10 @@ export default function TimemarkModule() {
       return;
     }
     const isSingle = folderMode === 'single';
-    const effectiveSource = isSingle ? singleDir : sourceDir;
-    const effectiveTarget = isSingle ? singleDir : targetDir;
+    const effectiveSource = srcPath();
+    const effectiveTarget = isSingle ? srcPath() : targetPath();
+    const efoto = fotoPath();
+    const esimpan = simpanPath();
 
     if (selectedSteps.includes('1') && !effectiveSource) {
       alert(isSingle ? 'Silakan pilih Folder Dokumen PDF terlebih dahulu!' : 'Silakan pilih Folder PDF Sumber 2026 terlebih dahulu!');
@@ -234,7 +263,7 @@ export default function TimemarkModule() {
       alert('Silakan pilih Folder PDF Target 2025 terlebih dahulu!');
       return;
     }
-    if (!effectiveSource && !effectiveTarget && !exportDir) {
+    if (!effectiveSource && !effectiveTarget && !efoto) {
       alert('Silakan pilih minimal Folder PDF Target atau Folder Ekstraksi Foto terlebih dahulu!');
       return;
     }
@@ -249,10 +278,10 @@ export default function TimemarkModule() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: folderMode,
-          sourceDir: effectiveSource || effectiveTarget || exportDir,
-          targetDir: effectiveTarget || effectiveSource || exportDir,
-          exportDir: exportDir || undefined,
-          mergedDir: mergedDir || undefined,
+          sourceDir: effectiveSource || effectiveTarget || efoto,
+          targetDir: effectiveTarget || effectiveSource || efoto,
+          exportDir: efoto || undefined,
+          mergedDir: esimpan || undefined,
           overwriteOriginal: isSingle && overwriteOriginal,
           steps: selectedSteps,
           detector: detector,
@@ -281,21 +310,48 @@ export default function TimemarkModule() {
     }
   };
 
-  const stepLabels = [
-    { id: '1', key: 'step1', name: 'Step 1: Ekstraksi Foto PDF' },
-    { id: '1.5', key: 'step1_5', name: 'Step 1.5: Auto-Crop Kolase (White-Seam)' },
-    { id: '2', key: 'step2', name: 'Step 2: Ekstraksi Tanggal Checklist' },
-    { id: '3', key: 'step3', name: 'Step 3: Penjadwalan Tim & Alokasi Waktu' },
-    { id: '4', key: 'step4', name: 'Step 4: Edit Watermark Timemark Foto' },
-    { id: '5', key: 'step5', name: 'Step 5: Penggabungan PDF Final A4' }
-  ];
+  // X17: daftar relevan di-useMemo agar array tidak dibuat ulang tiap render
+  const RELEVANT = useMemo(() => RELEVANT_MAP[activeSubTab] || [], [activeSubTab]);
 
-  // Active target folder for other tabs — override per sub-tab lebih utama (X5)
-  const activeDir = dirFor(activeSubTab);
-  const currentActiveTarget = folderMode === 'single' ? (dirFor(activeSubTab) || singleDir) : (targetDir || activeDir);
-  const currentActiveExport = folderMode === 'single'
-    ? (dirFor(activeSubTab) || exportDir || singleDir || '')
-    : (exportDir || activeDir || '');
+  const currentActiveTarget = activeSubTab === 'export'
+    ? srcPath()
+    : (folderMode === 'single' ? (dirOf(TAB_GROUP[activeSubTab] || 'source') || srcPath()) : (targetPath() || srcPath()));
+  const currentActiveExport = activeSubTab === 'export'
+    ? simpanPath()
+    : (folderMode === 'single' ? (fotoPath() || srcPath() || '') : (fotoPath() || ''));
+
+  const chipOf = useCallback((key) => {
+    if ((key === 'foto' && follow.foto) || (key === 'simpan' && follow.simpan)) {
+      if (!groups[anchorKey]) return anchorKey === 'target' ? 'menunggu target' : 'menunggu sumber';
+      return anchorKey === 'target' ? 'ikut TARGET' : 'ikut SUMBER';
+    }
+    if (key === 'schedule' && !groups.schedule) return 'menunggu sumber';
+    if (key === 'target' && !groups.target) return 'menunggu target';
+    return groups[key] ? 'terisi' : 'belum';
+  }, [groups, follow, anchorKey]);
+  const groupList = useMemo(() => [
+    { key: 'source', label: 'FOLDER SUMBER PDF', icon: '📄', rootPath: groups.source, selectedPath: pathOf('source'), chip: chipOf('source'), dim: !RELEVANT.includes('source') },
+    ...(folderMode === 'dual' ? [{
+      key: 'target', label: 'FOLDER TARGET PDF', icon: '🎯', rootPath: pathOf('target'), selectedPath: pathOf('target'), chip: chipOf('target'), dim: !RELEVANT.includes('target'),
+    }] : []),
+    { key: 'foto', label: 'FOLDER FOTO', icon: '🖼️', rootPath: dirOf('foto'), selectedPath: pathOf('foto'), chip: chipOf('foto'), followOf: follow.foto ? anchorKey : null, dim: !RELEVANT.includes('foto') },
+    { key: 'simpan', label: 'FOLDER SIMPAN PDF', icon: '📦', rootPath: dirOf('simpan'), selectedPath: pathOf('simpan'), chip: chipOf('simpan'), followOf: follow.simpan ? anchorKey : null, dim: !RELEVANT.includes('simpan') },
+    { key: 'schedule', label: 'FOLDER SCHEDULE', icon: '📅', rootPath: groups.schedule, selectedPath: groups.schedule, chip: chipOf('schedule'), dim: !RELEVANT.includes('schedule') },
+  ], [groups, follow, folderMode, anchorKey, RELEVANT, chipOf, dirOf, pathOf]);
+
+  // X17: handler panel stabil — memo TreeBody tidak terpicu oleh arrow baru
+  const onSelectNode = useCallback((key, path, node) => {
+    if (key === 'schedule' && node.type !== 'dir' && /\.(json|xlsx)$/i.test(node.name || '')) {
+      handleCustomScheduleChange(path);
+      setUseCustomSchedule(true);
+      return;
+    }
+    if (node.type === 'dir') setSelectedPaths((s) => ({ ...s, [key]: path }));
+  }, [handleCustomScheduleChange]);
+  const onChangeRoot = useCallback((key) => {
+    const countType = { source: 'single', target: 'target', foto: 'export', simpan: 'merged', schedule: 'source' }[key];
+    handlePickFolder((p) => setDir(key, p), countType);
+  }, [handlePickFolder, setDir]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', gap: '1rem', overflow: 'hidden' }}>
@@ -322,292 +378,38 @@ export default function TimemarkModule() {
         ))}
       </div>
 
-      {/* X5: panel folder tree + penanda override — tampil di semua sub-tab */}
+      {/* X8: 4 grup folder — tampil di semua sub-tab */}
       <div style={{ display: 'flex', flex: 1, minHeight: 0, gap: '1rem', width: '100%', overflow: 'hidden' }}>
-        <FolderTreePanel
-          rootPath={sharedDir || singleDir || sourceDir || ''}
-          selectedPath={dirFor(activeSubTab)}
+        <FolderGroupsPanel
+          groups={groupList}
+          activeKey={TAB_GROUP[activeSubTab] || 'source'}
+          running={pipelineState.running}
           storageKey="timemark"
-          onSelect={(path) => {
-            if (activeSubTab === 'pipeline') applySharedDir(path);
-            else applyOverride(activeSubTab, path);
-          }}
+          mode={folderMode}
+          onModeChange={setFolderMode}
+          steps={STEP_LABELS}
+          selectedSteps={selectedSteps}
+          onToggleStep={handleToggleStep}
+          stepStatus={pipelineState.step_statuses || EMPTY_STATUS}
+          progress={pipelineState.running && pipelineState.sub_total > 0 ? `${pipelineState.sub_current}/${pipelineState.sub_total}` : ''}
+          onSelectNode={onSelectNode}
+          onChangeRoot={onChangeRoot}
+          onClearGroup={clearGroup}
+          onToggleFollow={toggleFollow}
         />
         <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
-          {dirOverrides[activeSubTab] && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.35rem 0.6rem', background: 'rgba(59,130,246,.12)', border: '1px solid rgba(59,130,246,.35)', borderRadius: 6, fontSize: '0.75rem', flexWrap: 'wrap' }}>
-              <span style={{ color: '#93C5FD', fontWeight: 700 }}>📌 khusus menu ini</span>
-              <span style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} dir="auto">{dirOverrides[activeSubTab]}</span>
-              <button
-                type="button"
-                onClick={() => clearOverride(activeSubTab)}
-                style={{ marginLeft: 'auto', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', borderRadius: 5, padding: '0.15rem 0.5rem', cursor: 'pointer', fontSize: '0.72rem' }}
-              >Pakai folder bersama</button>
-            </div>
-          )}
 
       {/* SUB-TAB 1: PIPELINE PROSES */}
       <div style={{ display: activeSubTab === 'pipeline' ? 'flex' : 'none', gap: '1.25rem', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         
         {/* Kolom Kiri: Form Konfigurasi Folder & Step */}
-        <div style={{ flex: '0 0 400px', display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto', paddingRight: '0.5rem' }}>
+        <div style={{ flex: '0 0 360px', display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto', paddingRight: '0.5rem' }}>
           
-          {/* Card Pemilihan Mode Sumber Folder */}
-          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem' }}>
-            <h3 style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-              <span>📁</span> Mode Pemilihan Folder Sumber
-            </h3>
-
-            {/* Toggle Mode: 1 Folder vs 2 Folder */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem', marginBottom: '1.25rem' }}>
-              <button
-                type="button"
-                onClick={() => setFolderMode('single')}
-                style={{
-                  padding: '0.6rem 0.5rem',
-                  background: folderMode === 'single' ? 'var(--accent)' : 'var(--bg-secondary)',
-                  color: folderMode === 'single' ? '#ffffff' : 'var(--text-secondary)',
-                  border: folderMode === 'single' ? '1px solid var(--accent)' : '1px solid var(--border-color)',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  fontSize: '0.8rem',
-                  fontWeight: 600,
-                  textAlign: 'center'
-                }}
-              >
-                1 Folder Sumber (Tunggal)
-              </button>
-              <button
-                type="button"
-                onClick={() => setFolderMode('dual')}
-                style={{
-                  padding: '0.6rem 0.5rem',
-                  background: folderMode === 'dual' ? 'var(--accent)' : 'var(--bg-secondary)',
-                  color: folderMode === 'dual' ? '#ffffff' : 'var(--text-secondary)',
-                  border: folderMode === 'dual' ? '1px solid var(--accent)' : '1px solid var(--border-color)',
-                  borderRadius: '6px',
-                  cursor: 'pointer',
-                  fontSize: '0.8rem',
-                  fontWeight: 600,
-                  textAlign: 'center'
-                }}
-              >
-                2 Folder (2026 + 2025 Klasik)
-              </button>
-            </div>
-
-            {/* MODE 1 FOLDER (TUNGGAL) */}
-            {folderMode === 'single' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                <div>
-                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-                    <span>Folder Dokumen PDF (Ceklis & Foto)*</span>
-                    {pdfCounts.single !== null && (
-                      <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{pdfCounts.single} PDF terdeteksi</span>
-                    )}
-                  </label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <input
-                      type="text"
-                      placeholder="Pilih folder berkas PDF tunggal..."
-                      value={singleDir}
-                      onChange={e => applySharedDir(e.target.value)}
-                      style={{ flex: 1, padding: '0.5rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handlePickFolder(applySharedDir, 'single')}
-                      style={{ padding: '0.5rem 0.85rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, whiteSpace: 'nowrap' }}
-                    >
-                      Pilih...
-                    </button>
-                  </div>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.25rem', display: 'block' }}>
-                    Ekstraksi foto, pembacaan tanggal, penjadwalan, dan merge akan mengacu pada folder yang sama.
-                  </span>
-                </div>
-
-                {/* Saklar Penanganan Hasil Merge */}
-                <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.75rem' }}>
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={overwriteOriginal}
-                      onChange={e => setOverwriteOriginal(e.target.checked)}
-                      style={{ marginTop: '0.2rem' }}
-                    />
-                    <div>
-                      <strong style={{ fontSize: '0.825rem', color: 'var(--text-primary)', display: 'block' }}>
-                        Timpa Langsung Berkas PDF di Folder Sumber
-                      </strong>
-                      <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block', marginTop: '0.15rem' }}>
-                        {overwriteOriginal
-                          ? '⚠️ Aktif: Berkas PDF di folder sumber ditimpa langsung tanpa cadangan.'
-                          : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.'}
-                      </span>
-                    </div>
-                  </label>
-                </div>
-              </div>
-            )}
-
-            {/* MODE 2 FOLDER (DUAL KLASIK) */}
-            {folderMode === 'dual' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                {/* 1. Sumber PDF 2026 */}
-                <div>
-                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-                    <span>Folder PDF Sumber 2026 (Foto Asli)*</span>
-                    {pdfCounts.source !== null && (
-                      <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{pdfCounts.source} PDF terdeteksi</span>
-                    )}
-                  </label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <input
-                      type="text"
-                      placeholder="Pilih folder sumber PDF 2026..."
-                      value={sourceDir}
-                      onChange={e => setSourceDir(e.target.value)}
-                      style={{ flex: 1, padding: '0.5rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handlePickFolder(setSourceDir, 'source')}
-                      style={{ padding: '0.5rem 0.85rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, whiteSpace: 'nowrap' }}
-                    >
-                      Pilih...
-                    </button>
-                  </div>
-                </div>
-
-                {/* 2. Target PDF 2025 */}
-                <div>
-                  <label style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-                    <span>Folder PDF Target 2025 (Template Ceklis)*</span>
-                    {pdfCounts.target !== null && (
-                      <span style={{ color: 'var(--accent)', fontWeight: 600 }}>{pdfCounts.target} PDF terdeteksi</span>
-                    )}
-                  </label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <input
-                      type="text"
-                      placeholder="Pilih folder target PDF 2025..."
-                      value={targetDir}
-                      onChange={e => setTargetDir(e.target.value)}
-                      style={{ flex: 1, padding: '0.5rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handlePickFolder(setTargetDir, 'target')}
-                      style={{ padding: '0.5rem 0.85rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, whiteSpace: 'nowrap' }}
-                    >
-                      Pilih...
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Folder Output Opsional */}
-            <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
-                  Folder Ekstraksi Foto (Opsional / Bawaan: otomatis membuat 03_export_foto & 04_photos_edited)
-                </label>
-                <div style={{ display: 'flex', gap: '0.5rem' }}>
-                  <input
-                    type="text"
-                    placeholder="Bawaan: [Folder]/03_export_foto & 04_photos_edited"
-                    value={exportDir}
-                    onChange={e => setExportDir(e.target.value)}
-                    style={{ flex: 1, padding: '0.45rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handlePickFolder(setExportDir, 'export')}
-                    style={{ padding: '0.45rem 0.75rem', background: 'var(--bg-card-hover)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.8rem' }}
-                  >
-                    Pilih...
-                  </button>
-                </div>
-              </div>
-
-              {(!overwriteOriginal || folderMode === 'dual') && (
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
-                    Folder PDF Gabungan Akhir (Opsional / Bawaan: Dokumen/Sintelis/05_pdf_merged)
-                  </label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <input
-                      type="text"
-                      placeholder="Bawaan: Dokumen/Sintelis/05_pdf_merged"
-                      value={mergedDir}
-                      onChange={e => setMergedDir(e.target.value)}
-                      style={{ flex: 1, padding: '0.45rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handlePickFolder(setMergedDir, 'merged')}
-                      style={{ padding: '0.45rem 0.75rem', background: 'var(--bg-card-hover)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.8rem' }}
-                    >
-                      Pilih...
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-          </div>
-
-          {/* Card Pilihan Tahap Pipeline */}
-          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem' }}>
+          {/* X13/X14: card mode & tahapan pindah ke panel folder; form tinggal Opsi Proses */}
+          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem' }}>
             <h3 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
-              ⚙️ Tahapan Pipeline yang Dijalankan
+              ⚙️ Opsi Proses
             </h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              {stepLabels.map(st => {
-                const checked = selectedSteps.includes(st.id);
-                const status = pipelineState.step_statuses?.[st.key] || 'pending';
-                return (
-                  <label
-                    key={st.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '0.5rem 0.75rem',
-                      background: checked ? 'var(--bg-secondary)' : 'transparent',
-                      border: '1px solid var(--border-color)',
-                      borderRadius: '6px',
-                      cursor: pipelineState.running ? 'not-allowed' : 'pointer'
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        disabled={pipelineState.running}
-                        onChange={() => handleToggleStep(st.id)}
-                      />
-                      <span style={{ fontSize: '0.825rem', color: checked ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
-                        {st.name}
-                      </span>
-                    </div>
-                    <span style={{
-                      fontSize: '0.75rem',
-                      fontWeight: 600,
-                      padding: '0.15rem 0.5rem',
-                      borderRadius: '4px',
-                      background: status === 'done' ? '#14532d' : status === 'running' ? '#1e3a5f' : status === 'error' ? '#7f1d1d' : 'transparent',
-                      color: status === 'done' ? '#86efac' : status === 'running' ? '#93c5fd' : status === 'error' ? '#fca5a5' : 'var(--text-secondary)'
-                    }}>
-                      {status === 'done' ? '✓ Selesai' : status === 'running' ? '⏳ Berjalan' : status === 'error' ? '✗ Galat' : 'Menunggu'}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
-
             {/* Pilihan Metode Deteksi Timemark (Jika Step 4 Aktif) */}
             {selectedSteps.includes('4') && (
               <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
@@ -837,6 +639,27 @@ export default function TimemarkModule() {
                 )}
               </div>
             </div>
+            {/* X13: Timpa PDF sumber dipindah dari card mode yang dihapus */}
+            <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={overwriteOriginal}
+                  onChange={e => setOverwriteOriginal(e.target.checked)}
+                  style={{ marginTop: '0.2rem' }}
+                />
+                <div>
+                  <strong style={{ fontSize: '0.825rem', color: 'var(--text-primary)', display: 'block' }}>
+                    Timpa Langsung Berkas PDF di Folder Sumber
+                  </strong>
+                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block', marginTop: '0.15rem' }}>
+                    {overwriteOriginal
+                      ? '⚠️ Aktif: Berkas PDF di folder sumber ditimpa langsung tanpa cadangan.'
+                      : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.'}
+                  </span>
+                </div>
+              </label>
+            </div>
           </div>
 
           {/* Action Buttons */}
@@ -992,14 +815,8 @@ export default function TimemarkModule() {
           schedulePath={useCustomSchedule ? customSchedulePath : ''}
           syncVersion={syncVersion}
           onScheduleGenerated={() => setSyncVersion(v => v + 1)}
-          onTargetDirChange={(newTarget) => {
-            if (folderMode === 'single') applySharedDir(newTarget);
-            else applyOverride('schedule', newTarget);
-          }}
-          onPickFolder={() => handlePickFolder(
-            folderMode === 'single' ? applySharedDir : ((p) => applyOverride('schedule', p)),
-            folderMode === 'single' ? 'single' : 'target'
-          )}
+          onTargetDirChange={(newTarget) => setDir('source', newTarget)}
+          onPickFolder={() => handlePickFolder((p) => setDir('source', p), 'single')}
         />
       </div>
 
@@ -1008,7 +825,7 @@ export default function TimemarkModule() {
         <GalleryPanel
           exportDir={currentActiveExport}
           targetDir={currentActiveTarget}
-          onPickFolder={() => handlePickFolder((p) => applyOverride('gallery', p), 'export')}
+          onPickFolder={() => handlePickFolder((p) => setDir('foto', p), 'export')}
           schedulePath={useCustomSchedule ? customSchedulePath : ''}
           syncVersion={syncVersion}
         />
@@ -1028,10 +845,7 @@ export default function TimemarkModule() {
       <div style={{ display: activeSubTab === 'correction' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         <CorrectionPanel
           targetDir={currentActiveTarget}
-          onPickFolder={() => handlePickFolder(
-            folderMode === 'single' ? applySharedDir : ((p) => applyOverride('correction', p)),
-            folderMode === 'single' ? 'single' : 'target'
-          )}
+          onPickFolder={() => handlePickFolder((p) => setDir('source', p), 'single')}
         />
       </div>
 

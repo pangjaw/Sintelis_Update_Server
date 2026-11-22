@@ -2,6 +2,38 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-23 - Bagian X revisi 2 (rencana): Card mode folder dihapus, Tahapan pindah ke panel
+
+X7–X12 sudah diterapkan (panel bergrup + footer ganti folder). Dua hal masih salah menurut User:
+
+1. Card **"Mode Pemilihan Folder Sumber"** masih ada di kolom form (`TimemarkModule.jsx:399-604`) padahal folder sudah dipilih lewat panel → konsep dobel, dan mode 2 folder masih memakai `sourceDir`/`targetDir` legacy yang tidak terhubung ke grup.
+2. **"Tahapan Pipeline yang Dijalankan"** (`:606-654`) memakan kolom form 400 px, lebih pas menempel di panel folder.
+
+Keputusan:
+
+- Card `:399-604` dihapus total (input `sourceDir`/`targetDir`/`exportDir`/`mergedDir` ikut). `overwriteOriginal` dipindah ke card Opsi.
+- Toggle `1 Folder | 2 Folder` jadi segmented di bawah header panel.
+- Mode dual = grup kelima `FOLDER TARGET PDF`; `FOLDER FOTO` + `FOLDER SIMPAN PDF` mengikuti TARGET saat dual, SUMBER saat single.
+- Tahapan jadi footer panel (`TAHAPAN` + counter `n/6`, baris 22 px, dot status, bisa dilipat, state di `localStorage sintelis.timemark.stepsCollapsed`).
+- Panel `280 → 300 px`; kolom form `400 → 360 px` dan tinggal card `Opsi Proses`.
+- Tanpa endpoint baru.
+
+Tambahan (User, sesi lanjutan): pohon harus menampilkan **node akar** (nama folder terpilih, bold) dengan subfolder + file di bawahnya seperti Explorer VS Code. Saat ini `TreeBody` hanya merender anak akar (`FolderTreePanel.jsx:244`), nama folder tidak muncul → **X16**. Sekalian **X17** (`React.memo` pada `TreeBody`) diambil dari analisa `Temuan_grok.md`.
+
+Analisa `Temuan_grok.md`: 12 klaim dicek ke kode, mayoritas ditolak. Salah total: "tidak ada graceful shutdown" (ada `atexit` + `terminate`, `run_desktop_webview.py:171,183-184`), "bundle size sangat besar" (`dist` = **2,74 MB**). Usang: `sharedDir`/`dirOverrides` sudah diganti `groups`+`follow`. Ditolak karena tidak cocok arsitektur: Redis/memcached untuk cache OCR (app desktop satu mesin, consensus sudah baca label `.txt` lebih dulu), `asyncio` + 8–12 worker (rebutan VRAM), `tqdm` (merusak regex `[PROGRESS]` di `pipeline_runner.py:92`), pindah ke `pikepdf`/streaming (risiko regresi parsing, PDF harian kecil), TypeScript/TanStack/Zustand/react-window (biaya besar, tanpa bug yang dicegah). Yang diambil: `React.memo` (X17) dan checksum updater sebagai backlog rilis — `grep sha256|hashlib` di `updater_engine.py` memang kosong.
+
+Rencana: `PLAN.md` X13–X17. Status: **SELESAI (2026-11-23, Tahap B + C)**.
+
+**Eksekusi X13–X15 — file diubah:** `src/components/TimemarkModule.jsx`, `src/components/FolderTreePanel.jsx`, `Feature_Specs_and_Rules.md` bagian 23, entri ini, `Dashboard.md` (X15). Backend tidak tersentuh.
+
+- **X13** — card `Mode Pemilihan Folder Sumber` + input path manual + mode dual legacy dihapus total (baris 399–604 lama). State `targetDir`/`pdfCounts` dan pemakaiannya hilang. Group key baru `target`; `anchorKey = folderMode==='dual' ? 'target' : 'source'`; `FOTO`/`SIMPAN` mengikuti anchor. `FOLDER TARGET PDF` disisipkan hanya saat dual. `FolderGroupsPanel` menerima `mode`/`onModeChange` dan merender segmented `1 Folder | 2 Folder` di bawah header (disabled saat `running`). `overwriteOriginal` dipindah ke card `Opsi Proses`; skeleton card form jadi 360 px. Grep `Mode Pemilihan Folder Sumber`, `setSourceDir|setTargetDir|setExportDir|setMergedDir`, `pdfCounts` = **0**.
+- **X14** — blok `Tahapan Pipeline yang Dijalankan` pindah ke footer `TAHAPAN` panel: counter `n/6`, chevron lipat tersimpan di `sintelis.timemark.stepsCollapsed`, baris 22 px dengan dot status (abu/oranye berdenyut/hijau/merah) + teks `57/153` saat step jalan. Rail saat ciut menampilkan badge `n/6`. `stepLabels` diberi field `short` agar muat 300 px. Panel `280 → 300 px`; kolom form `400 → 360 px`; judul card jadi `Opsi Proses`.
+- **X15** — spek bagian 23 ditulis ulang: 14 aturan baku, model 5 grup + mode dual, 5 aturan ganti folder, susunan panel final, card form `Opsi Proses`, dan penjelasan `overwriteOriginal` (4 kemunculan: state, payload, `checked`, `onChange` — semuanya di card Opsi).
+- **X16** — `TreeBody` kini merender **baris akar** sebelum anak: chevron `▼` (klik = `reloadRoot()` force-fetch root itu saja), ikon 📁, nama folder bold `fontWeight 600` + `title` path absolut, badge `rootNodes.length`, tombol `⟳` kecil. Klik baris akar = `onSelect(rootPath)` lewat node sintetis. Anak mulai `depth 1` (indent 14 px/level), folder `▶`, file tanpa chevron + ikon + ukuran dari field `size` backend (`fmtSize`: B/KB/MB). Folder kosong → teks di bawah baris akar. Grup tanpa root tetap menampilkan CTA `📂 Buka Folder …`.
+- **X17** — `export const TreeBody = memo(function TreeBody(...))`; `renderRow` dibungkus `useCallback` (deps `toggleNode`, `choose`, `expanded`, `loading`, `errors`, `selectedPath`, `statusMap`, `focusIndex`). `TimemarkModule`: `TAB_GROUP`/`RELEVANT_MAP`/`STEP_LABELS` diangkat ke module scope, `useCallback` untuk `dirOf`/`pathOf`/`srcPath`/`fotoPath`/`simpanPath`/`targetPath`/`setDir`/`clearGroup`/`toggleFollow`/`fetchScheduleInfo`/`handleCustomScheduleChange`/`handlePickFolder`/`handleToggleStep`/`onSelectNode`/`onChangeRoot`, `useMemo` untuk `RELEVANT` dan `groupList`. `FolderGroupsPanel`: `GroupTree = memo(...)` dengan handle bound pergrup + `handleRootCount`/`handleMissing` stabil + guard equality — jadi arrow inline tidak lagi membatalkan `memo`. Tidak ada `react-window`/virtualisasi (baris < 200).
+
+Verifikasi: `npm run build` hijau 2× (batch X13–X15 dan X16–X17). Grep `Mode Pemilihan Folder Sumber`/`setTargetDir`/`pdfCounts`/`dirOverrides`/`khusus menu ini` = **0**. Tidak ada commit, tidak ada build biner, tidak ada endpoint baru, tidak menulis ke `tes\`. Menunggu konfirmasi visual User setelah restart `run_dev`: segmented mode, footer TAHAPAN + lipat, grup TARGET saat dual, baris akar + subfolder/file, klik centang mengubah `selectedSteps`.
+
 ## 2026-11-23 - Bagian X revisi (rencana): Panel folder **bergrup** di Timemark & Berkas
 
 Hasil X1–X6 sudah jalan (menu di atas, `Sidebar.jsx` dihapus, `FolderTreePanel.jsx`, endpoint `fs/tree` + `asset-status`) tetapi fungsinya salah: pohon hanya punya **satu root** dari `sharedDir`, sedangkan klik di sub-tab lain cuma menulis `dirOverrides[tab]` (`TimemarkModule.jsx:327-335`). Akibatnya pohon tidak pernah menampilkan folder sub-tab itu, dan Galeri/Ganti Tanggal memakai folder sumber padahal butuh folder foto hasil.
@@ -18,7 +50,18 @@ Keputusan (dari jawaban User):
 6. Grup yang tidak relevan dengan sub-tab aktif diredupkan (`opacity .55`), tidak disembunyikan.
 7. `FOLDER SCHEDULE` berupa folder; klik berkas `.json`/`.xlsx` di pohon = set `customSchedulePath`.
 
-Tidak ada endpoint backend baru — X7–X12 murni frontend. Rencana: `PLAN.md` (X7–X12). Status: **belum eksekusi**, menunggu konfirmasi User.
+Tidak ada endpoint backend baru — X7–X12 murni frontend. Rencana: `PLAN.md` (X7–X12).
+
+**Status: SELESAI (2026-11-23, Tahap B + C).** File diubah: `src/components/FolderTreePanel.jsx`, `src/components/TimemarkModule.jsx`, 3 dokumen vault + `PLAN.md`/`PROGRESS.md`. Backend tidak tersentuh.
+
+- **X7** — `FolderTreePanel.jsx` dipecah: `TreeBody` (satu root, lazy/status/keyboard dipertahankan, `reloadToken` untuk `⟳`, `onRootCount`/`onMissing`), `FolderGroupsPanel` (accordion eksklusif, rail 44 px 4 tombol, footer aksi, chip, redup), `FolderTreePanel` default tetap diekspor sebagai wrapper.
+- **X8** — `TimemarkModule.jsx`: hapus `sharedDir`/`dirOverrides`/`dirFor`/`applySharedDir`/`applyOverride`/`clearOverride`; ganti dengan `groups` + `follow` + `selectedPaths` + `dirOf`/`pathOf`. Persist `sintelis.timemark.groups`, migrasi sekali dari `sintelis.timemark.dirs`. Grep `dirOverrides` dan `khusus menu ini` = 0. Form sumber/foto/simpan dan handler pipeline, schedule, galeri, koreksi, ekspor sudah dialihkan.
+- **X9** — footer `Ganti folder…` + `✕ Kosongkan` per grup; `Pilih folder sendiri…` / `↺ Ikut SUMBER` untuk foto & simpan; `Ganti folder…` disabled saat `pipelineState.running` (`title="Hentikan proses dulu"`); probe `status=0` → chip `tidak ditemukan` tanpa render pohon. `setDir(key,p)` hanya menulis satu key → grup lain tidak berubah.
+- **X10** — 4 label grup, redup `opacity .55` sesuai tabel relevansi (tetap klikabel), kondisi awal sumber terbuka + CTA & 3 tertutup `menunggu sumber`, header panel tanpa `＋` (sisa `⟳` + `«`).
+- **X11** — klik berkas `.json`/`.xlsx` di `FOLDER SCHEDULE` → `handleCustomScheduleChange(path)` (memanggil `/api/timemark/schedule-info`) + `useCustomSchedule=true`; field manual tetap ada.
+- **X12** — spek bergrup di `Feature_Specs_and_Rules.md` bagian 23 (tabel 4 grup, 12 aturan, 5 aturan ganti folder, chip); entri ini + status `Dashboard.md`.
+
+Verifikasi: `npm run build` hijau 4× (X7, X8, X11, akhir). Tidak ada build biner, tidak ada commit, tidak ada tulis ke `tes\\`, tidak ada endpoint baru. Perlu konfirmasi visual User setelah restart `run_dev`: 4 grup tampil, ganti root satu grup tidak mengubah grup lain, klik aset tidak reload pohon, klik `schedule.json` mengisi field jadwal.
 
 ## 2026-11-22 - Bagian X (rencana): Menu pindah ke atas + panel folder tree kiri
 
