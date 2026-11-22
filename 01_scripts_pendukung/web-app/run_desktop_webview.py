@@ -333,6 +333,111 @@ def _invalidate_timemark_photos_cache():
     _TIMEMARK_PHOTOS_CACHE = {"key": None, "time": 0, "data": None}
 
 
+# ── Bagian X: folder tree (satu level, read-only) ───────────────────────────
+_FS_TREE_CACHE = {"key": None, "time": 0, "data": None}
+_FS_SKIP_NAMES = {"thumbs.db", "desktop.ini", ".git", "node_modules", "backups", "__pycache__"}
+
+
+def _fs_skip(name: str) -> bool:
+    return name.startswith(".") or name.lower() in _FS_SKIP_NAMES
+
+
+def _fs_natural_key(name: str):
+    """ZP 10B < ZP 12A < ZP 12B ( folders sebelum files diatur pemanggil). """
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", name)]
+
+
+def _fs_child_info(path: str) -> dict:
+    """Satu pass dangkal: hasChildren (early break) + childCount + flags. Tanpa recursive."""
+    flags = {"jpg": 0, "meta": 0, "txt": 0, "clean": 0}
+    count, has_children = 0, False
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                if _fs_skip(e.name):
+                    continue
+                if not has_children:
+                    has_children = True
+                count += 1
+                low = e.name.lower()
+                if low.endswith((".jpg", ".jpeg")):
+                    flags["jpg"] += 1
+                    if low.endswith(".clean.jpg"):
+                        flags["clean"] += 1
+                elif low == "meta.json":
+                    flags["meta"] += 1
+                elif low.endswith(".txt"):
+                    flags["txt"] += 1
+                if count >= 256:  # batas aman, jangan scan folder besar penuh
+                    break
+    except OSError:
+        pass
+    return {"hasChildren": has_children, "childCount": count, "flags": flags}
+
+
+def _asset_status_empty() -> dict:
+    return {"edited": 0, "total": 0, "needCorrection": 0, "ocrFailed": 0, "files": []}
+
+
+def _asset_status_summary(path: str) -> dict:
+    """Status aset murah: mapping 03 -> 04 (level tim di-glob), baca meta.json saja.
+
+    Tidak menjalankan OCR / LaMa / scan rekursif.
+    """
+    result = _asset_status_empty()
+    try:
+        import glob as _glob
+        real = os.path.realpath(path)
+        parts = [p for p in real.split(os.sep) if p]
+        idx = next((i for i, p in enumerate(parts) if p.lower() == "03_export_foto"), None)
+        if idx is None:
+            return result
+        base03 = os.sep.join(parts[:idx + 1])
+        rel = os.sep.join(parts[idx + 1:])
+        root04 = os.path.join(os.path.dirname(base03), "04_photos_edited")
+        candidates = _glob.glob(os.path.join(root04, "*", rel)) if rel else []
+        candidate = next((c for c in candidates if os.path.isdir(c)), None)
+
+        try:
+            result["total"] = sum(1 for n in os.listdir(real)
+                                  if n.lower().endswith((".jpg", ".jpeg")) and not _fs_skip(n))
+        except OSError:
+            pass
+        if not candidate:
+            return result
+        meta_path = os.path.join(candidate, "meta.json")
+        if not os.path.isfile(meta_path):
+            return result
+        with open(meta_path, "r", encoding="utf-8") as mf:
+            meta = json.load(mf)
+        if not isinstance(meta, dict):
+            return result
+        files = []
+        for name, rec in meta.items():
+            if not isinstance(rec, dict):
+                continue
+            nc, of = bool(rec.get("needCorrection", False)), bool(rec.get("ocrFailed", False))
+            files.append({
+                "name": name,
+                "stage": rec.get("stage", ""),
+                "needCorrection": nc,
+                "ocrFailed": of,
+                "dateText": rec.get("dateText", ""),
+            })
+            if nc:
+                result["needCorrection"] += 1
+            if of:
+                result["ocrFailed"] += 1
+        files.sort(key=lambda f: _fs_natural_key(f["name"]))
+        result["files"] = files
+        result["edited"] = len(files)
+        if not result["total"]:
+            result["total"] = len(files)
+    except Exception as e:
+        _log(f"[asset-status] {e}")
+    return result
+
+
 def _resolve_target_schedule_file(target_dir="", export_root="", schedule_param="", folder=""):
     """Pilih schedule.json secara ketat dari pilihan eksplisit atau DIR PDF Target saja."""
     sp = (schedule_param or "").strip().strip('"\'')
@@ -2997,6 +3102,10 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._json(pipeline_runner.get_state())
         elif parsed.path == "/api/timemark/photos":
             self._handle_timemark_photos(parsed)
+        elif parsed.path == "/api/fs/tree":
+            self._handle_fs_tree(parsed)
+        elif parsed.path == "/api/timemark/asset-status":
+            self._handle_asset_status(parsed)
         elif parsed.path == "/api/timemark/photo-file":
             self._handle_timemark_photo_file(parsed)
         elif parsed.path == "/api/timemark/schedule-list":
@@ -3880,6 +3989,89 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._json(resp_data)
         except Exception as e:
             _log(f"Error scanning photos: {e}")
+            self._json({"ok": False, "error": str(e)}, 500)
+
+    def _handle_fs_tree(self, parsed):
+        """GET /api/fs/tree?path=<abs>&status=0|1 — satu level, read-only, cache 8 s."""
+        try:
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw = qs.get("path", [""])[0]
+            with_status = qs.get("status", ["0"])[0] in ("1", "true")
+            if not raw:
+                self._json({"ok": True, "path": "", "nodes": [], "status": with_status})
+                return
+            resolved = resolve_fuzzy_path(raw)
+            if not resolved or not os.path.isdir(resolved):
+                self._json({"ok": False, "error": "Folder tidak ditemukan"})
+                return
+            real = os.path.realpath(resolved)
+            cache_key = f"{real}::{with_status}"
+            now = time.time()
+            if _FS_TREE_CACHE.get("key") == cache_key and (now - _FS_TREE_CACHE.get("time", 0)) < 8:
+                self._json(_FS_TREE_CACHE["data"])
+                return
+
+            nodes = []
+            with os.scandir(real) as it:
+                for e in it:
+                    if _fs_skip(e.name):
+                        continue
+                    try:
+                        is_dir = e.is_dir()
+                        st = e.stat()
+                    except OSError:
+                        continue
+                    ext = "" if is_dir else os.path.splitext(e.name)[1].lstrip(".").lower()
+                    node = {
+                        "path": e.path,
+                        "name": e.name,
+                        "type": "dir" if is_dir else "file",
+                        "ext": ext,
+                        "size": 0 if is_dir else int(st.st_size),
+                        "mtime": int(st.st_mtime * 1000),
+                        "hasChildren": False,
+                        "childCount": 0,
+                        "flags": {"jpg": 0, "meta": 0, "txt": 0, "clean": 0},
+                    }
+                    if is_dir:
+                        node.update(_fs_child_info(e.path))
+                        if with_status and node["flags"]["jpg"] > 0:
+                            node["status"] = _asset_status_summary(e.path)
+                    elif ext in ("jpg", "jpeg"):
+                        node["flags"]["jpg"] = 1
+                        if e.name.lower().endswith(".clean.jpg"):
+                            node["flags"]["clean"] = 1
+                    elif e.name.lower() == "meta.json":
+                        node["flags"]["meta"] = 1
+                    elif ext == "txt":
+                        node["flags"]["txt"] = 1
+                    nodes.append(node)
+            nodes.sort(key=lambda n: (n["type"] != "dir", _fs_natural_key(n["name"])))
+            data = {"ok": True, "path": real, "nodes": nodes, "status": with_status}
+            _FS_TREE_CACHE.update({"key": cache_key, "time": now, "data": data})
+            self._json(data)
+        except Exception as e:
+            _log(f"Error fs tree: {e}")
+            self._json({"ok": False, "error": str(e)}, 500)
+
+    def _handle_asset_status(self, parsed):
+        """GET /api/timemark/asset-status?path=<.../03_export_foto/.../ZP xx>."""
+        try:
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw = qs.get("path", [""])[0]
+            if not raw:
+                self._json({"ok": True, **_asset_status_empty()})
+                return
+            resolved = resolve_fuzzy_path(raw)
+            if not resolved or not os.path.isdir(resolved):
+                self._json({"ok": False, "error": "Folder tidak ditemukan"})
+                return
+            data = _asset_status_summary(resolved)
+            data["ok"] = True
+            data["path"] = os.path.realpath(resolved)
+            self._json(data)
+        except Exception as e:
+            _log(f"Error asset status: {e}")
             self._json({"ok": False, "error": str(e)}, 500)
 
     def _handle_timemark_photo_file(self, parsed):

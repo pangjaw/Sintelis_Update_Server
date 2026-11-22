@@ -5,6 +5,18 @@ import CorrectionPanel from './timemark/CorrectionPanel';
 import ExcelExportPanel from './timemark/ExcelExportPanel';
 import ScheduleSheetPanel from './timemark/ScheduleSheetPanel';
 import BatchDateEditorPanel from './timemark/BatchDateEditorPanel';
+import FolderTreePanel from './FolderTreePanel';
+
+// X5: folder bersama + override per sub-tab, dipersisten dalam satu objek JSON
+function loadSavedDirs() {
+  try {
+    const j = JSON.parse(localStorage.getItem('sintelis.timemark.dirs') || '{}');
+    return { sharedDir: j.sharedDir || '', overrides: j.overrides || {} };
+  } catch (_) {
+    return { sharedDir: '', overrides: {} };
+  }
+}
+const SAVED_DIRS = loadSavedDirs();
 
 export default function TimemarkModule() {
   const [activeSubTab, setActiveSubTab] = useState('pipeline'); // 'pipeline' | 'gallery' | 'employee' | 'correction' | 'export'
@@ -18,6 +30,36 @@ export default function TimemarkModule() {
   const [targetDir, setTargetDir] = useState('');
   const [exportDir, setExportDir] = useState('');
   const [mergedDir, setMergedDir] = useState('');
+
+  const [sharedDir, setSharedDir] = useState(SAVED_DIRS.sharedDir);
+  const [dirOverrides, setDirOverrides] = useState(SAVED_DIRS.overrides);
+  const dirFor = (tab) => dirOverrides[tab] ?? sharedDir;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('sintelis.timemark.dirs', JSON.stringify({ sharedDir, overrides: dirOverrides }));
+    } catch (_) {}
+  }, [sharedDir, dirOverrides]);
+
+  const applySharedDir = (p) => {
+    if (!p) return;
+    setSharedDir(p);
+    setDirOverrides({});
+    setSingleDir(p);
+  };
+  const applyOverride = (tab, p) => {
+    if (!p) return;
+    setDirOverrides((prev) => ({ ...prev, [tab]: p }));
+    if (tab === 'gallery' || tab === 'batch-date') setExportDir(p);
+    if (tab === 'schedule' || tab === 'correction') setTargetDir(p);
+  };
+  const clearOverride = (tab) => {
+    setDirOverrides((prev) => {
+      const next = { ...prev };
+      delete next[tab];
+      return next;
+    });
+  };
 
   const [selectedSteps, setSelectedSteps] = useState(['1', '1.5', '2', '3', '4', '5']);
   const [detector, setDetector] = useState('timpa_tanggal'); // 'timpa_tanggal' | 'google_vision'
@@ -248,9 +290,12 @@ export default function TimemarkModule() {
     { id: '5', key: 'step5', name: 'Step 5: Penggabungan PDF Final A4' }
   ];
 
-  // Active target folder for other tabs
-  const currentActiveTarget = folderMode === 'single' ? singleDir : targetDir;
-  const currentActiveExport = folderMode === 'single' ? (exportDir || singleDir || '') : (exportDir || '');
+  // Active target folder for other tabs — override per sub-tab lebih utama (X5)
+  const activeDir = dirFor(activeSubTab);
+  const currentActiveTarget = folderMode === 'single' ? (dirFor(activeSubTab) || singleDir) : (targetDir || activeDir);
+  const currentActiveExport = folderMode === 'single'
+    ? (dirFor(activeSubTab) || exportDir || singleDir || '')
+    : (exportDir || activeDir || '');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', gap: '1rem', overflow: 'hidden' }}>
@@ -277,11 +322,35 @@ export default function TimemarkModule() {
         ))}
       </div>
 
+      {/* X5: panel folder tree + penanda override — tampil di semua sub-tab */}
+      <div style={{ display: 'flex', flex: 1, minHeight: 0, gap: '1rem', width: '100%', overflow: 'hidden' }}>
+        <FolderTreePanel
+          rootPath={sharedDir || singleDir || sourceDir || ''}
+          selectedPath={dirFor(activeSubTab)}
+          storageKey="timemark"
+          onSelect={(path) => {
+            if (activeSubTab === 'pipeline') applySharedDir(path);
+            else applyOverride(activeSubTab, path);
+          }}
+        />
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
+          {dirOverrides[activeSubTab] && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.35rem 0.6rem', background: 'rgba(59,130,246,.12)', border: '1px solid rgba(59,130,246,.35)', borderRadius: 6, fontSize: '0.75rem', flexWrap: 'wrap' }}>
+              <span style={{ color: '#93C5FD', fontWeight: 700 }}>📌 khusus menu ini</span>
+              <span style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} dir="auto">{dirOverrides[activeSubTab]}</span>
+              <button
+                type="button"
+                onClick={() => clearOverride(activeSubTab)}
+                style={{ marginLeft: 'auto', background: 'transparent', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', borderRadius: 5, padding: '0.15rem 0.5rem', cursor: 'pointer', fontSize: '0.72rem' }}
+              >Pakai folder bersama</button>
+            </div>
+          )}
+
       {/* SUB-TAB 1: PIPELINE PROSES */}
       <div style={{ display: activeSubTab === 'pipeline' ? 'flex' : 'none', gap: '1.25rem', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         
         {/* Kolom Kiri: Form Konfigurasi Folder & Step */}
-        <div style={{ flex: '0 0 490px', display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto', paddingRight: '0.5rem' }}>
+        <div style={{ flex: '0 0 400px', display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto', paddingRight: '0.5rem' }}>
           
           {/* Card Pemilihan Mode Sumber Folder */}
           <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem' }}>
@@ -342,12 +411,12 @@ export default function TimemarkModule() {
                       type="text"
                       placeholder="Pilih folder berkas PDF tunggal..."
                       value={singleDir}
-                      onChange={e => setSingleDir(e.target.value)}
+                      onChange={e => applySharedDir(e.target.value)}
                       style={{ flex: 1, padding: '0.5rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem' }}
                     />
                     <button
                       type="button"
-                      onClick={() => handlePickFolder(setSingleDir, 'single')}
+                      onClick={() => handlePickFolder(applySharedDir, 'single')}
                       style={{ padding: '0.5rem 0.85rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, whiteSpace: 'nowrap' }}
                     >
                       Pilih...
@@ -924,10 +993,13 @@ export default function TimemarkModule() {
           syncVersion={syncVersion}
           onScheduleGenerated={() => setSyncVersion(v => v + 1)}
           onTargetDirChange={(newTarget) => {
-            if (folderMode === 'single') setSingleDir(newTarget);
-            else setTargetDir(newTarget);
+            if (folderMode === 'single') applySharedDir(newTarget);
+            else applyOverride('schedule', newTarget);
           }}
-          onPickFolder={() => handlePickFolder(folderMode === 'single' ? setSingleDir : setTargetDir, folderMode === 'single' ? 'single' : 'target')}
+          onPickFolder={() => handlePickFolder(
+            folderMode === 'single' ? applySharedDir : ((p) => applyOverride('schedule', p)),
+            folderMode === 'single' ? 'single' : 'target'
+          )}
         />
       </div>
 
@@ -936,7 +1008,7 @@ export default function TimemarkModule() {
         <GalleryPanel
           exportDir={currentActiveExport}
           targetDir={currentActiveTarget}
-          onPickFolder={() => handlePickFolder(setExportDir, 'export')}
+          onPickFolder={() => handlePickFolder((p) => applyOverride('gallery', p), 'export')}
           schedulePath={useCustomSchedule ? customSchedulePath : ''}
           syncVersion={syncVersion}
         />
@@ -956,7 +1028,10 @@ export default function TimemarkModule() {
       <div style={{ display: activeSubTab === 'correction' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         <CorrectionPanel
           targetDir={currentActiveTarget}
-          onPickFolder={() => handlePickFolder(folderMode === 'single' ? setSingleDir : setTargetDir, folderMode === 'single' ? 'single' : 'target')}
+          onPickFolder={() => handlePickFolder(
+            folderMode === 'single' ? applySharedDir : ((p) => applyOverride('correction', p)),
+            folderMode === 'single' ? 'single' : 'target'
+          )}
         />
       </div>
 
@@ -965,6 +1040,8 @@ export default function TimemarkModule() {
         <ExcelExportPanel targetDir={currentActiveTarget} exportDir={currentActiveExport} />
       </div>
 
+        </div>
+      </div>
     </div>
   );
 }

@@ -7,6 +7,7 @@ export default function BentoHeader({
   updateAvailable = false,
   onOpenUpdateModal = null,
   mainTab = 'ocr',
+  setMainTab = null,
   title = '',
   subtitle = ''
 }) {
@@ -67,13 +68,78 @@ export default function BentoHeader({
   const displayTitle = title || meta.title;
   const displaySubtitle = subtitle || meta.sub;
 
+  // X4: navigasi 5 modul dipindah dari sidebar ke baris atas
+  const NAV_ITEMS = [
+    { id: 'ocr', label: 'Rename PDF', icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+        <polyline points="14 2 14 8 20 8"></polyline>
+        <line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line>
+        <polyline points="10 9 9 9 8 9"></polyline>
+      </svg>) },
+    { id: 'audit_aset', label: 'Audit Aset', icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M9 11l3 3L22 4"></path>
+        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+      </svg>) },
+    { id: 'downloader', label: 'Downloader', icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+        <polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>
+      </svg>) },
+    { id: 'timemark', label: 'Timemark & Berkas', icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline>
+      </svg>) },
+    { id: 'ubah_tanggal', label: 'Ubah Tanggal', icon: (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+        <line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line>
+        <line x1="3" y1="10" x2="21" y2="10"></line><path d="M12 14l2 2 4-4"></path>
+      </svg>) }
+  ];
+
+  const navBar = (
+    <nav aria-label="Navigasi modul" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', padding: '0.35rem 0.45rem', background: 'rgba(15,23,42,.6)', border: '1px solid var(--border-color)', borderRadius: 8 }}>
+      {NAV_ITEMS.map((item) => {
+        const active = mainTab === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            title={item.label}
+            aria-current={active ? 'page' : undefined}
+            onClick={() => { if (typeof setMainTab === 'function') setMainTab(item.id); }}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer',
+              padding: '0.35rem 0.7rem', borderRadius: 6, fontSize: '0.78rem',
+              fontWeight: active ? 700 : 600,
+              color: active ? '#FFFFFF' : 'var(--text-secondary)',
+              background: active ? 'rgba(255,115,0,.12)' : 'transparent',
+              border: `1px solid ${active ? 'rgba(255,115,0,.45)' : 'transparent'}`,
+              boxShadow: active ? 'inset 0 -2px 0 var(--accent)' : 'none',
+            }}
+          >
+            <span style={{ display: 'inline-flex', width: 16, height: 16 }}>{item.icon}</span>
+            <span>{item.label}</span>
+          </button>
+        );
+      })}
+      <span title={`Sistem Online · ${currentVersion || ''}`} style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.7rem', color: '#10B981', fontWeight: 600, whiteSpace: 'nowrap' }}>
+        ● Server {currentVersion || 'v2.1.4'}
+      </span>
+    </nav>
+  );
+
   // 🌟 MODE ULTRA-COMPACT: Header ramping 1 baris (menghemat ~85px vertikal)
   if (isCollapsed) {
     return (
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+        {navBar}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
           alignItems: 'center',
           padding: '0.4rem 0.85rem',
           background: 'rgba(15, 23, 42, 0.75)',
@@ -168,6 +234,7 @@ export default function BentoHeader({
             <span>▼</span> Detail
           </button>
         </div>
+        </div>
       </div>
     );
   }
@@ -175,6 +242,7 @@ export default function BentoHeader({
   // MODE NORMAL: Kartu Bento Lengkap
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '0.75rem' }}>
+      {navBar}
       {/* Title Banner & Tombol Ciutkan */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div>

@@ -668,4 +668,47 @@ Pada fungsi sinkronisasi backend (`_handle_timemark_process_single` dan `_handle
 ### 22.4 Personil Beda Tanggal di "Ubah Personil & No. SC"
 Tab `PersonnelChangerSubTab.jsx` mendukung konfigurasi personil berbeda per tanggal. User dapat memilih pill `🌐 Semua Tanggal (Default)` atau memilih tanggal spesifik `📅 DD-MM-YYYY` untuk mengeset personil khusus tanggal tersebut. Backend `/api/personnel-changer/apply` menerima payload array `items` yang berisi daftar `employees` per berkas PDF.
 
+---
+
+## 23. PANEL FOLDER TREE & NAVIGASI ATAS (BAGIAN X, 2026-11-22)
+
+Komponen lepas: `src/components/FolderTreePanel.jsx`. Backend: `GET /api/fs/tree`, `GET /api/timemark/asset-status` di `run_desktop_webview.py`. Navigasi 5 modul berpindah dari `Sidebar.jsx` (dihapus) ke `BentoHeader.jsx`.
+
+### 23.1 Props komponen
+```jsx
+<FolderTreePanel
+  rootPath="/abs/path"           // node akar yang ditampilkan
+  selectedPath="/abs/path"       // highlight + auto-expand leluhur
+  onSelect={(path, node) => {}}  // klik node folder
+  onToggleCollapse={(bool) => {}}// opsional
+  storageKey="timemark"          // -> localStorage sintelis.tree.<key>.collapsed
+/>
+```
+Wajib 280 px, rail 44 px saat ciut (bukan 0 px — target klik), `transition: flex-basis .22s`, toggle `Ctrl+B`.
+
+### 23.2 Sepuluh aturan baku panel
+1. **Read-only** — tanpa rename/delete/drag; hanya pilih + buka-tutup.
+2. **Lazy** — satu level per fetch. `▶` belum dimuat, `▼` sudah; folder kosong chevron hilang.
+3. **Tanpa scan rekursif** — backend `depth=1`, `os.scandir` early-break untuk `hasChildren`.
+4. **Ciut = rail 44 px** berisi tombol `»`, badge jumlah anak, label vertikal.
+5. **State ciut tersimpan** di `sintelis.tree.<storageKey>.collapsed` + `Ctrl+B`.
+6. **Dot status** per node aset: hijau = sudah diedit, kuning = belum, merah = `needCorrection`, biru berdenyut = sedang diproses. Warna bukan satu-satunya penanda — selalu ada `title` teks.
+7. **Skip nama**: `Thumbs.db`, `desktop.ini`, `.git`, `node_modules`, `backups`, `__pycache__`, semua awalan `.`.
+8. **Urutan**: folder dulu, lalu file; natural sort (`ZP 10B` < `ZP 12A` < `ZP 12B`).
+9. **Gagal fetch** → baris error di dalam node, bukan `alert`.
+10. **Tidak menyentuh `tes\\`** — tidak ada operasi tulis sama sekali dari panel.
+
+### 23.3 Semantik folder bersama vs override
+State di `TimemarkModule.jsx`, dipersisten dalam `localStorage` `sintelis.timemark.dirs` (`{sharedDir, overrides}`):
+```js
+const dirFor = (tab) => dirOverrides[tab] ?? sharedDir;
+```
+- Pilih folder di **Pipeline** → `setSharedDir(p)` + `setDirOverrides({})` (semua sub-tab ikut).
+- Pilih folder di sub-tab lain → `setDirOverrides({...prev, [tab]: p})` (hanya sub-tab itu).
+- Badge wajib **`khusus menu ini`** + tombol **"Pakai folder bersama"** di sub-tab yang sedang override.
+- Belum pernah pilih → semua kosong, tombol proses disabled (perilaku lama).
+- Tombol `…` (`/api/select-folder`) tetap dipertahankan sebagai jalan mundur bila endpoint gagal.
+
+### 23.4 Mapping status 03 → 04
+`/api/timemark/asset-status?path=<.../03_export_foto/BTP BD/AXC/ZP 12B BTT>` mencari leluhur `03_export_foto`, mengambil `rel`, lalu `glob(<induk03>/04_photos_edited/*/<rel>)` karena ada level tim (`Tim_1`) yang tidak ada di 03. Hanya membaca `meta.json` — tanpa OCR/LaMa/scan rekursif. Output: `{ok, edited, total, needCorrection, ocrFailed, files[]}`. Cache tree TTL 8 detik.
 

@@ -2,6 +2,52 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-23 - Bagian X revisi (rencana): Panel folder **bergrup** di Timemark & Berkas
+
+Hasil X1–X6 sudah jalan (menu di atas, `Sidebar.jsx` dihapus, `FolderTreePanel.jsx`, endpoint `fs/tree` + `asset-status`) tetapi fungsinya salah: pohon hanya punya **satu root** dari `sharedDir`, sedangkan klik di sub-tab lain cuma menulis `dirOverrides[tab]` (`TimemarkModule.jsx:327-335`). Akibatnya pohon tidak pernah menampilkan folder sub-tab itu, dan Galeri/Ganti Tanggal memakai folder sumber padahal butuh folder foto hasil.
+
+Cacat kedua dari User: tombol besar "Buka Folder" di panel kosong menjanjikan satu folder untuk semua, padahal tiap kebutuhan punya folder sendiri.
+
+Keputusan (dari jawaban User):
+
+1. Panel jadi **4 grup** dengan slot sendiri: `FOLDER SUMBER PDF`, `FOLDER FOTO`, `FOLDER SIMPAN PDF`, `FOLDER SCHEDULE`.
+2. `FOLDER FOTO` dan `FOLDER SIMPAN PDF` **ikut** `FOLDER SUMBER PDF` secara default (chip `ikut SUMBER`), bisa dilepas.
+3. Tidak ada keadaan "panel kosong": grup sumber otomatis terbuka dengan CTA `📂 Buka Folder Sumber PDF`; tiga grup lain tertutup dengan chip `menunggu sumber`.
+4. Ganti folder per grup: `Ganti folder…` + `✕ Kosongkan` di footer body; grup `ikut` punya `Pilih folder sendiri…`, grup mandiri punya `↺ Ikut SUMBER`. `Ganti folder…` disabled saat proses berjalan.
+5. Klik node di pohon = **pilih**, bukan ganti root — hanya `Ganti folder…` yang reload pohon.
+6. Grup yang tidak relevan dengan sub-tab aktif diredupkan (`opacity .55`), tidak disembunyikan.
+7. `FOLDER SCHEDULE` berupa folder; klik berkas `.json`/`.xlsx` di pohon = set `customSchedulePath`.
+
+Tidak ada endpoint backend baru — X7–X12 murni frontend. Rencana: `PLAN.md` (X7–X12). Status: **belum eksekusi**, menunggu konfirmasi User.
+
+## 2026-11-22 - Bagian X (rencana): Menu pindah ke atas + panel folder tree kiri
+
+Permintaan User (fitur baru, bukan bug): navigasi 5 modul dipindah dari sidebar 250 px ke baris atas, lalu kolom kiri workspace dipakai **pohon folder** gaya VS Code yang bisa diciutkan; folder terpilih dipakai bersama antar sub-tab Timemark dengan opsi override per sub-tab.
+
+Kondisi kode yang jadi dasar:
+
+1. `BentoHeader` **sudah** jadi baris atas di semua modul (`App.jsx:736-743`) dan isinya cuma mengulang nama menu aktif → menu bisa menumpang baris itu tanpa tambah tinggi.
+2. Sidebar 250 px (`Sidebar.jsx:74-256`, 72 px collapsed) memakan lebar yang dibutuhkan pohon. Setelah pindah: 1366 px → pohon 280 + form 400 + log **610** (log tidak menyusut, dulu 606).
+3. Pipeline sekarang 2 kolom `form 490 px` + `log flex:1` (`TimemarkModule.jsx:281-282`) → jadi 3 kolom.
+4. Belum ada endpoint daftar folder ringan: `GET /api/timemark/photos?deep=1` (`:3292`) melakukan scan penuh dan terlalu mahal untuk dibuka per chevron.
+5. Status per file **sudah murah**: `meta.json` per aset punya key nama file → `needCorrection`, `ocrFailed`, `stage`, `dateText`. Tidak perlu OCR untuk menampilkan dot merah.
+6. Mapping `03_export_foto` → `04_photos_edited` tidak 1:1 karena 04 punya level tim (`Tim_1`) → harus glob satu level, bukan gabung path langsung.
+
+Keputusan desain yang diambil (default paling aman): panel read-only, lazy `depth=1`, cache 8 s, rail ciut 44 px (bukan 0 px) dengan state `localStorage`, `Ctrl+B`; folder bersama `sharedDir` + override per sub-tab `dirOverrides` (set di Pipeline = reset semua override); tombol `…` dialog Windows tetap ada sebagai jalan mundur.
+
+Rencana: `PLAN.md` Bagian X — X1 endpoint `fs/tree`, X2 endpoint `asset-status`, X3 komponen `FolderTreePanel.jsx`, X4 nav ke `BentoHeader` + hapus `Sidebar.jsx`, X5 3 kolom + state folder bersama/override, X6 dokumentasi.
+
+**Status: SELESAI (Tahap B X1–X5 + Tahap C X6).** File diubah: `run_desktop_webview.py`, `src/components/FolderTreePanel.jsx` (baru), `src/components/BentoHeader.jsx`, `src/components/TimemarkModule.jsx`, `src/App.jsx`, `src/index.css`, `Sidebar.jsx` (dihapus via `git rm`), 3 dokumen vault + `PLAN.md`/`PROGRESS.md`.
+
+- **X1** — `_FS_TREE_CACHE` TTL 8 s + helper `_fs_skip` / `_fs_natural_key` / `_fs_child_info`; route `GET /api/fs/tree?path=&status=` mengembalikan node `{path,name,type,ext,size,mtime,hasChildren,childCount,flags:{jpg,meta,txt,clean}}`, satu level, early-break, sort folder dulu + natural sort, tanpa tulis ke disk. Uji `%TEMP%`: `03_export_foto` → `BTP BD`, **1 ms**.
+- **X2** — `GET /api/timemark/asset-status`: leluhur `03_export_foto` → `rel`, `glob(<induk03>/04_photos_edited/*/<rel>)`, baca `meta.json` saja. Uji `ZP 12B BTT`: `total=3`, `edited=3`, `needCorrection=3`, `ocrFailed=0`, files `0/50/100.jpg`, **1 ms**. (Rencana menulis `needCorrection:1`; angka aktual di `meta.json` adalah 3.)
+- **X3** — `FolderTreePanel.jsx`: 280/rail 44, lazy per expand, auto-expand leluhur `selectedPath`, dot status + `title` teks, keyboard ↑↓←→ Enter, `Ctrl+B`, error inline, read-only.
+- **X4** — 5 pill teks+ikon (SVG lama) di `BentoHeader`, aktif `rgba(255,115,0,.45)` + `inset 0 -2px 0 var(--accent)`; indikator `● Server <versi>` di ujung kanan. `Sidebar.jsx` dihapus setelah build hijau; `.app-layout-wrapper` jadi `column`, `.app-main-workspace` `height:auto`.
+- **X5** — panel tampil di semua sub-tab; 3 kolom tree 280 / form 400 / log flex. `sharedDir` + `dirOverrides` + `dirFor(tab)` dipersisten di `sintelis.timemark.dirs`; Pipeline = shared + reset override; sub-tab lain = override + badge `khusus menu ini` + tombol "Pakai folder bersama". Tombol `…` tetap ada.
+- **X6** — spek panel & semantik folder masuk `Feature_Specs_and_Rules.md` bagian 23; status nav di `Dashboard.md`.
+
+Verifikasi: `py -3.11 -m py_compile` rc 0; `npm run build` hijau 3× (X3, X4 sebelum `git rm`, X5). Tidak ada build biner, tidak ada commit, tidak ada tulis ke `tes\`. Perlu konfirmasi visual User: buka app → 5 modul bisa dipindah, klik aset di pohon → field pipeline terisi, pindah Galeri path sama, ganti di Galeri → Pipeline tidak berubah + badge muncul.
+
 ## 2026-11-20 - Bagian V (selesai): Log & progres Timemark & Berkas selalu terlihat
 
 Eksekusi Tahap B (V1–V5) + Tahap C (V6) selesai. File diubah: `edit_timemark_ide1.py`, `pipeline_runner.py`, `export_pdf_foto.py`, `scheduler.py`, `merge_pdf_foto.py`, `run_desktop_webview.py`, `PROGRESS.md`, `PLAN.md`, `Changelog_dan_Bugfix.md`, `Dashboard.md`.

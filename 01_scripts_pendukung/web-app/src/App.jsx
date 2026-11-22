@@ -13,13 +13,11 @@ import TimemarkModule from './components/TimemarkModule';
 import DateChangerPanel from './components/DateChangerPanel';
 import UpdateBanner from './components/UpdateBanner';
 import UpdateModal from './components/UpdateModal';
-import Sidebar from './components/Sidebar';
 import BentoHeader from './components/BentoHeader';
 import * as XLSX from 'xlsx';
 
 export default function App() {
-  const [mainTab, setMainTab] = useState('ocr'); // 'ocr' | 'downloader' | 'timemark'
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [mainTab, setMainTab] = useState('ocr'); // 'ocr' | 'audit_aset' | 'downloader' | 'timemark' | 'ubah_tanggal'
   const [showUpdateModal, setShowUpdateModal] = useState(false);
   const [files, setFiles] = useState([]);
   const [processing, setProcessing] = useState(false);
@@ -722,15 +720,7 @@ export default function App() {
 
   return (
     <div className="app-layout-wrapper">
-      {/* ── Collapsible Left Sidebar (NeuroNest Style) ── */}
-      <Sidebar
-        mainTab={mainTab}
-        setMainTab={setMainTab}
-        isCollapsed={isSidebarCollapsed}
-        setIsCollapsed={setIsSidebarCollapsed}
-      />
-
-      {/* ── Main Workspace ── */}
+      {/* ── Main Workspace (navigasi pindah ke BentoHeader — Bagian X) ── */}
       <main className="app-main-workspace">
         {/* Bento Stats & Workspace Title Header */}
         <BentoHeader
@@ -740,6 +730,7 @@ export default function App() {
           onOpenUpdateModal={() => setShowUpdateModal(true)}
           activePreset={activePresetName || "Standar (Resor 1.21 Bogor)"}
           mainTab={mainTab}
+          setMainTab={setMainTab}
         />
 
         {/* Hidden UpdateBanner for automated background check */}

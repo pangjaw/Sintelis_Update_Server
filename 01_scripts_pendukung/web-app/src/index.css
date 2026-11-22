@@ -47,6 +47,7 @@ body {
 /* ---- NeuroNest Layout Wrapper ---- */
 .app-layout-wrapper {
   display: flex;
+  flex-direction: column; /* X4: sidebar dihapus, workspace mengisi layar */
   height: 100vh;
   width: 100vw;
   overflow: hidden;
@@ -57,7 +58,7 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: auto;
   overflow: hidden;
   padding: 0.85rem 1.25rem;
   min-width: 0;

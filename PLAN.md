@@ -1,110 +1,164 @@
-# PLAN — Bagian W: Tanggal lama tidak terhapus bersih (ZP 12B/13 MSG/14C/20A) + output turun ke 300px
+# PLAN — Bagian X (revisi): Panel folder bergrup di Timemark & Berkas
 
-**Tanggal:** 2026-11-21 | **Status:** SELESAI — W1–W6 terverifikasi (Tahap B + C)
+**Tanggal:** 2026-11-23 | **Status:** RENCANA — menunggu konfirmasi User untuk eksekusi (Tahap B)
 
-## Kasus
+## Riwayat singkat
 
-Aset di `tes\2026-10-20\04_photos_edited\Tim_1\BTP BD\AXC\`:
-`ZP 12B BTT` (50), `ZP 13 MSG` (0, 50), `ZP 14C CCR-MSG` (0, 50), `ZP 20A BTT-MSG` (0, 50).
+X1–X6 (Bagian X awal) **sudah diterapkan**: menu pindah ke `BentoHeader`, `Sidebar.jsx` dihapus, endpoint `GET /api/fs/tree` + `GET /api/timemark/asset-status`, komponen `FolderTreePanel.jsx`, panel di kolom kiri.
 
-## Gejala
+Hasilnya **belum benar** secara fungsi karena modelnya satu pohon + satu root. Revisi X7–X12 menggantikan model itu dengan **grup folder**. Endpoint backend tidak berubah — tidak ada task backend baru.
 
-Tanggal lama masih terbaca di hasil LaMa ("tidak terhapus bersih"), dan pada beberapa aset ada dua tanggal sekaligus.
+## Masalah pada implementasi sekarang (bukti kode)
 
-## Akar Masalah & Bukti (3 subagent: pixel, kode, data)
+| Gejala | Penyebab | Bukti |
+|:--|:--|:--|
+| Klik folder di sub-tab Galeri tidak mengubah isi pohon | pohon hanya punya satu `rootPath` dari `sharedDir`; klik hanya menulis `dirOverrides[tab]` | `TimemarkModule.jsx:327-335` |
+| Sub-tab Galeri/Ganti Tanggal memakai folder sumber, padahal butuh folder foto hasil | satu path dipakai untuk semua sub-tab | `dirFor()` `:36`, `:294-297` |
+| User harus memilih folder berulang | tidak ada rantai "ikut folder sumber" | `applySharedDir` `:44-49` |
+| Tombol besar "Buka Folder" di panel kosong menyesatkan | satu CTA untuk 4 slot berbeda | panel kosong di `FolderTreePanel.jsx` |
 
-### W-A. Box yang dipakai sebagai mask bukan baris tanggal
+## Model grup final
 
-`ZP 12B BTT\50.jpg` (300×300, label `50.txt` = `0 0.28667 0.71333 0.48 0.05333`):
+Empat grup, satu slot state masing-masing:
 
-| Item | Nilai |
+| Grup (label UI) | Key state | Default | Dipakai sub-tab |
+|:--|:--|:--|:--|
+| `FOLDER SUMBER PDF` | `source` | kosong (wajib) | Pipeline, Galeri, Ganti Tanggal, Koreksi |
+| `FOLDER FOTO` | `foto` | `ikut SUMBER` → `<sumber>\03_export_foto` + `04_photos_edited` | Pipeline (Step 1.5), Galeri, Ganti Tanggal |
+| `FOLDER SIMPAN PDF` | `simpan` | `ikut SUMBER` → `<sumber>\05_pdf_merged` | Pipeline (Step 5), Ekspor Dokumen |
+| `FOLDER SCHEDULE` | `schedule` | `menunggu sumber` | Schedule Sheet |
+
+Bentuk state (menggantikan `sharedDir` + `dirOverrides`):
+
+```js
+const [groups, setGroups] = useState({
+  source: '', foto: '', simpan: '', schedule: '',
+});
+const [follow, setFollow] = useState({ foto: true, simpan: true });
+const dirOf = (key) => {
+  if (key === 'foto' && follow.foto && groups.source)
+    return `${groups.source}\\03_export_foto`;   // + 04_photos_edited di backend
+  if (key === 'simpan' && follow.simpan && groups.source)
+    return `${groups.source}\\05_pdf_merged`;
+  return groups[key];
+};
+```
+
+Persist ke `localStorage` key `sintelis.timemark.groups` = `{groups, follow}`. Parse gagal → objek kosong, jangan crash. Key lama `sintelis.timemark.dirs` dibaca sekali untuk migrasi `sharedDir → groups.source`, lalu diabaikan.
+
+**Relevansi per sub-tab** (untuk aturan redup):
+
+| Sub-tab aktif | Grup terang (opacity 1) |
 |:--|:--|
-| Mask (box) | x 14–158, **y 206–222** |
-| Baris tanggal asli `Sabtu, Apr 25, 2026` | **y 193–207** → 60% tinggi huruf di ATAS mask |
-| Isi mask sebenarnya | baris **alamat** `Jl. Raya Cimandala…` (y 208–225) |
-| Glif tanggal masih >205 di hasil | **89,5%** |
-| Residu tinta di dalam box | sumber 480 px → hasil 145 px (30% sisa) |
+| `pipeline` | keempat grup |
+| `schedule` | `FOLDER SUMBER PDF`, `FOLDER SCHEDULE` |
+| `gallery` | `FOLDER SUMBER PDF`, `FOLDER FOTO` |
+| `batch-date` | `FOLDER FOTO` |
+| `correction` | `FOLDER SUMBER PDF` |
+| `export` | `FOLDER SIMPAN PDF` |
+| `employee` | tidak ada (semua redup) |
 
-Jadi LaMa menghapus/mengikis baris alamat dan **melewatkan baris tanggal**. Tidak ada seam kotak (gradien tepi normal) — keluhan murni mask salah posisi.
+Grup yang tidak relevan: `opacity: .55`, **tetap bisa diklik** (redup saja, bukan disembunyikan).
 
-Defisit mask terukur: **−9 px di atas**, −3 px di bawah (baseline L2 223–225), −7 px di kanan (tinta sampai x≈165, box berhenti 158).
+## Aturan ganti folder (wajib, ini yang ditanyakan User)
 
-### W-B. Padding mask dihitung dari ROI, bukan dari tinggi glif
+Setiap grup yang terisi punya footer berisi 2 tombol:
 
-`edit_timemark_ide1.py:1012-1016`: `pad = max(4, int(rw*0.015))` / `int(rh*0.015)`.
+```
+▾ 📁 FOLDER SUMBER PDF            153
+   [ pohon 38vh ]
+   ┌───────────────────────────────────┐
+   │ Ganti folder…          ✕ Kosongkan│
+   └───────────────────────────────────┘
+```
 
-| | 300×300 | 4160×4160 |
-|:--|--:|--:|
-| pad_x | 4 px | 37 px |
-| pad_y | **4 px** | 9 px |
+| Aksi | Tombol | Efek |
+|:--|:--|:--|
+| Ganti root | `Ganti folder…` | dialog native → `groups[key]` diganti; `follow[key]` dimatikan untuk grup itu; pohon reload; grup turunan hitung ulang |
+| Kosongkan | `✕ Kosongkan` | slot `''`; grup turunan kembali `menunggu sumber` |
+| Lepas ikut | `Pilih folder sendiri…` (grup `ikut`) | `follow[key] = false`, grup jadi mandiri |
+| Ikut lagi | `↺ Ikut SUMBER` (grup mandiri) | `follow[key] = true`, `groups[key]` dikosongkan |
 
-Di 300 px hanya 4 px → halo/glow + bayangan di luar box tidak tertutup. Ditambah U2 `GaussianBlur(crop_mask, 2.0)` yang membuat alpha < 1 di 2–3 px terluar, area efektif makin sempit.
+Aturan tambahan:
 
-### W-C. Box hanya 53% lebar foto → jam/ujung tanggal lolos
+1. **Klik node di pohon ≠ ganti root.** Klik node = pilih folder kerja di dalam root (tidak reload). Hanya `Ganti folder…` yang mengganti root.
+2. `Ganti folder…` **disabled** saat `pipelineState.running`, dengan `title="Hentikan proses dulu"`.
+3. Path di `localStorage` tidak ada saat start → grup tampil chip merah `tidak ditemukan` + tombol `Ganti folder…` / `✕ Kosongkan`. Jangan reset otomatis.
+4. Ganti root `FOLDER SUMBER PDF` → reset aset terpilih (`selectedAsset`) dan grup `ikut` hitung ulang.
+5. `FOLDER SCHEDULE` klik **berkas** di pohon (`.json` / `.xlsx`) → set `customSchedulePath` + `useCustomSchedule=true`. Klik **folder** → hanya navigasi.
 
-`x2 = 158` dari `w = 300` (0,53) untuk `12B BTT`, `13 MSG`, `20A BTT-MSG`. Tinta sumber sampai x≈165 → strip `x159..173` tidak tersentuh (39 px tinta tetap ada di clean). `full_box` (blok lengkap, `:1824/:1836`) **disimpan tapi tidak pernah dipakai** untuk masking.
+## Spek tampilan (angka pasti)
 
-### W-D. Tidak ada cek kualitas / retry setelah inpaint
-
-Satu-satunya syarat sukses: `ai_inp is not None` (`:2054`). Tidak ada deteksi sisa glif. Efek terukur:
-- `12B 50`: 30% residu diterima apa adanya.
-- `13 MSG 0`: tinta malah **naik** 655 → 749 px (artefak inpaint).
-- `14C CCR-MSG 50`: 195 px tinta di `x>283` tidak pernah dibersihkan, lalu tanggal baru digambar menimpa → **dua tanggal**.
-
-### W-E. Output 4160 px dipaksa jadi 300×300
-
-`run_desktop_webview.py:188-201` `_normalize_stamp_source`: setiap foto persegi yang bukan 300 di-`resize` LANCZOS ke `_STAMP_TARGET_PX` (300), lalu `_stamp_clean_photo_direct` menyimpan hasil resize itu (`:221`).
-
-Bukti: `ZP 20A BTT-MSG\0.jpg` sumber **4160×4160**, `.clean.jpg` 4160×4160, output **300×300** (out ≈ resize(clean, 300), mean abs diff 3,5). Aturan 300 px itu seharusnya hanya untuk *template cap*, bukan foto klien.
-
-### Yang TERBUKTI BUKAN penyebab
-
-- `.clean.jpg` basi: mtime clean selalu 1–3 ms lebih baru dari `N.jpg` hasil → **hipotesis ditolak**.
-- Output `N.jpg` byte-identik `N.clean.jpg`: **by design** (virtual layer, `:2063-2066`). Jadi cacat ada di clean base, bukan di penstempelan.
-- Semua sumber AXC 300×300; `yPos 206` bukan anomali, hanya label per aset.
+1. Panel 280 px, rail ciut 44 px (sudah ada, pertahankan).
+2. Header panel **tanpa tombol `＋`**; tinggal `⟳` (muat ulang root aktif) dan `«` (ciutkan). Tombol buka folder ada di dalam grup.
+3. Header grup 26 px: chevron 9 px + ikon 13 px + nama `0.72rem` `letter-spacing .04em` + chip kanan `0.6rem` + hitungan anak `0.58rem`.
+4. Grup **aktif** = garis kiri 2 px `var(--accent)` + `background rgba(255,115,0,.05)`.
+5. Chip: `ikut SUMBER` (biru `#93C5FD`), `menunggu sumber` / `belum` (kuning `#eab308`), `tidak ditemukan` (merah `#ef4444`), mandiri/terisi (oranye `#FFB27A`).
+6. Accordion **eksklusif**: maksimal satu grup terbuka.
+7. Tree dalam grup `max-height: 38vh`, indent 14 px/level, dot status + `title` teks (sudah ada di `FolderTreePanel.jsx:43-50`).
+8. Kondisi awal (belum ada folder): `FOLDER SUMBER PDF` otomatis terbuka, isinya tombol besar `📂 Buka Folder Sumber PDF` + 2 baris penjelasan; tiga grup lain tertutup dengan chip `menunggu sumber`. **Tidak ada** keadaan "panel kosong" terpisah.
+9. Rail 44 px: 4 tombol ikon grup bertumpuk + dot kecil bila terisi, tiap tombol `title` nama grup + path.
 
 ## Daftar Task Berurutan
 
-### W1 — Guard kualitas + retry mask lebih lebar
-File: `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py`, setelah `arr_clean = ai_inp` **baris 2054–2059**.
-- Ukur residu di dalam box (dilate 6 px): hitung piksel terang (`gray > 205`) yang ada di sumber dan masih ada di hasil.
-- Kalau residu > **3%** dari glif sumber: ulangi `lama_inpaint` once dengan `box` di-dilate (`pad_up = box_h`, `pad_down = max(4, box_h//3)`, `pad_right = max(8, int(box_w*0.08))`).
-- Masih gagal → `diffuse_fill` yang sudah ada (`:2065-2072`) + tandai `needCorrection: true` + `print` peringatan.
-- Verifikasi: py_compile rc 0; uji pada 5 aset kasus di `%TEMP%`; residu `12B 50` turun dari 30% ke < 5%.
+### X7 — `FolderTreePanel` mendukung banyak grup
+File: `01_scripts_pendukung/web-app/src/components/FolderTreePanel.jsx` (komponen dipecah jadi 2 di file yang sama).
+- Pisahkan badan pohon jadi `TreeBody({ rootPath, selectedPath, onSelect, storageKey })` — isi lama `fetchChildren`/`loaded`/`expanded`/`statusMap` dipindah ke sini, tidak berubah perilaku.
+- Komponen export baru `FolderGroupsPanel({ groups, activeKey, onSelectNode, onChangeRoot, onClearGroup, onToggleFollow, running, storageKey })`.
+- `groups` = array `[{key,label,icon,rootPath,followOf,chip,total,missing}]`.
+- Accordion eksklusif: state `openKey`.
+- `FolderTreePanel` lama tetap diekspor (dipakai modul lain nanti), implementasinya menjadi pembungkus `TreeBody` satu grup.
+- Verifikasi: `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` exit 0; `git diff` hanya menyentuh file ini.
 
-### W2 — Padding mask ikut tinggi glif, bukan tinggi ROI
-File: sama, `lama_inpaint` **baris 1012–1016**.
-- Ganti `max(4, int(rw*0.015))` → `max(6, int((x2-x1)*0.06))` dan `max(4, int(rh*0.015))` → `max(6, int((y2-y1)*0.45))`.
-- Efek di 300 px: pad_x 4 → 8–10, pad_y 4 → **7**; di 4160: pad_x 37 → 132, pad_y 9 → 99.
-- Verifikasi: residu di pinggir glif turun; tidak ada penghapusan melebar sampai alamat (guard `_box_exceeds_guard` tetap jalan sebelum mask dibuat).
+### X8 — Ganti model state folder di `TimemarkModule`
+File: `01_scripts_pendukung/web-app/src/components/TimemarkModule.jsx`.
+- Hapus `sharedDir`, `dirOverrides`, `dirFor`, `applySharedDir`, `applyOverride`, `clearOverride` (`:34-62`).
+- Tambah `groups` + `follow` + `dirOf(key)` + persist `sintelis.timemark.groups` + migrasi sekali dari `sintelis.timemark.dirs`.
+- Ganti pemakaian: `dirFor(activeSubTab)` (`:294-297`), `rootPath` panel (`:327-335`), handler simpan/target (`:996`, `:1000`, `:1032`), form `sourceDir`/`targetDir`/`exportDir`/`mergedDir` (`:468-550`) → baca/tulis `dirOf('source'|'foto'|'simpan')`.
+- Hapus badge `khusus menu ini` + tombol `Pakai folder bersama` (`:337-346`) — digantikan chip per grup.
+- Verifikasi: build exit 0; grep `dirOverrides` dan `khusus menu ini` di file ini = 0.
 
-### W3 — Cakupan lebar: pakai ujung kanan `full_box` bila ada
-File: sama, **baris 2033–2044** (pemilihan `old_box`).
-- Kalau `full_watermark_box` tersedia dan `full_box[2] > box[2]` dan tingginya masih ≤ 1 baris (guard lolos), pakai `x2 = full_box[2]` untuk area hapus.
-- Kalau guard menolak, tetap `box` + `pad_x` (W2).
-- Verifikasi: `13 MSG` dan `20A BTT-MSG` — tinta `x159..173` / ekor kanan hilang.
+### X9 — Footer aksi per grup + status aneh
+File: `TimemarkModule.jsx` + `FolderTreePanel.jsx`.
+- Footer `Ganti folder…` + `✕ Kosongkan`; grup `ikut` → `Pilih folder sendiri…`; grup mandiri → `↺ Ikut SUMBER`.
+- `running` diteruskan dari `pipelineState.running` → nonaktifkan `Ganti folder…`.
+- Grup dengan path hilang → chip `tidak ditemukan` + body berisi tombol (tanpa fetch pohon).
+- `onChangeRoot` memanggil `handlePickFolder` yang sudah ada (`:186`) lalu `setGroups`.
+- Verifikasi: build exit 0; cek manual: ganti root pada satu grup tidak mengubah grup lain.
 
-### W4 — Label salah tidak boleh diwariskan
-File: sama, jalur `_write_yolo_label` (`:1817`) + pembacaan saudara (`:1839-1848`).
-- Kalau W1 menandai residu (retry gagal), tulis ulang label `N.txt` dengan box final (sudah dilebarkan) **atau** hapus label agar run berikutnya tidak memakai box salah lagi.
-- Verifikasi: run ulang pada salinan `%TEMP%` → label berubah dan residu tidak kembali.
+### X10 — Tampilan awal, chip, redup, nama grup
+File: `TimemarkModule.jsx` + `FolderTreePanel.jsx`.
+- Label grup: `FOLDER SUMBER PDF`, `FOLDER FOTO`, `FOLDER SIMPAN PDF`, `FOLDER SCHEDULE`.
+- Redup sesuai tabel relevansi sub-tab (opacity `.55`, tetap klikabel).
+- Kondisi awal: grup sumber auto-open + CTA besar; grup lain chip `menunggu sumber`.
+- Header panel: hapus `＋`, sisakan `⟳` + `«`.
+- Verifikasi: build exit 0; buka app, panel awal menampilkan 1 grup terbuka + 3 tertutup.
 
-### W5 — Jangan turunkan resolusi foto saat cap
-File: `01_scripts_pendukung/web-app/run_desktop_webview.py`, `_normalize_stamp_source` **baris 188–201** + `_stamp_clean_photo_direct` **:221**.
-- Hapus resize in-memory untuk foto hasil edit; template cap 300 px tetap diskalakan saat **menggambar** (`draw_textbox` sudah menerima ukuran apa pun), bukan pada foto.
-- Verifikasi: `ZP 20A BTT-MSG\0.jpg` output = **4160×4160** (bukan 300), glyph tetap ~124 px di 4160.
+### X11 — `FOLDER SCHEDULE` memakai pohon
+File: `TimemarkModule.jsx`.
+- Grup `schedule` root = `groups.schedule` (folder). Klik berkas `.json`/`.xlsx` → `setCustomSchedulePath(path)` + `setUseCustomSchedule(true)`.
+- Panel Schedule Sheet membaca `customSchedulePath` (field `:783` tetap ada sebagai fallback input manual).
+- Verifikasi: build exit 0; manual: buka grup schedule, klik `schedule.json` → field terisi, `schedule-info` terpanggil.
 
-### W6 — Dokumentasi & penutup
-- `03_vault_docs/Changelog_dan_Bugfix.md`: entri Bagian W (angka + bukti).
+### X12 — Dokumentasi & penutup
+- `03_vault_docs/Feature_Specs_and_Rules.md`: ganti bagian panel jadi spek **bergrup** (4 grup, tabel relevansi, aturan ganti folder 5 butir, chip).
+- `03_vault_docs/Changelog_dan_Bugfix.md`: entri 2026-11-23 (revisi X7–X12 + alasan).
 - `03_vault_docs/Dashboard.md`: status modul Timemark.
 - `git status --short` + `git diff --stat`.
 
 ## Mitigasi Risiko
-1. W1/W2 hanya melebarkan area hapus di sekitar box; tidak menghapus blok alamat (`_box_exceeds_guard` tetap penjaga).
-2. W5 menghapus downscale; file lama 300 px **tidak** di-retroaktif — hanya hasil baru yang 4160.
-3. DILARANG: build biner, commit, `.bak-*`, menimpa folder `tes\`. Uji hanya di `%TEMP%`.
-4. Semua verifikasi memakai 5 aset kasus + 2 aset kontrol (`ZP 10B BTT`, `ZP 20B BTT`) untuk memastikan tidak regresi.
-5. Setelah patch: User restart daemon `58253` + `run_dev`, lalu proses ulang dari UI.
 
-## Tertunda: Bagian V (log & progres menu Timemark & Berkas)
-Belum dieksekusi, rencana lengkap ada di riwayat changelog 2026-11-20: V1 consensus pakai label (fase 27 menit senyap), V2 progres reset folder, V3 heartbeat 15 s di `pipeline_runner.run_cmd`, V4 penanda `[PROGRESS]` di `export_pdf_foto.py` / `scheduler.py` / `merge_pdf_foto.py`, V5 log daemon ke file.
+1. **Tidak ada endpoint baru** — X7–X12 murni frontend. Kalau ada yang butuh data status per grup, pakai `asset-status` yang sudah ada.
+2. **Komponen lama tidak dihapus**: `FolderTreePanel` tetap diekspor agar modul lain (Audit Aset nanti) tidak ikut rusak.
+3. **Migrasi state sekali jalan**: key lama `sintelis.timemark.dirs` dibaca untuk `groups.source`, setelah itu diabaikan. Kalau parse gagal → semua kosong, panel kondisi awal.
+4. **Regresi layout**: hanya isi kolom kiri (280 px) yang berubah; kolom form 380–400 px dan log `flex:1` tidak disentuh.
+5. **Pohon ganda = banyak fetch**: hanya grup yang terbuka memuat data (accordion eksklusif), `TreeBody` simpan cache `loaded` per root.
+6. **Ganti root saat proses jalan** diblokir (tombol disabled) supaya tidak ada path campur di tengah Step 4.
+7. **DILARANG**: build biner, `git commit`, `.bak-*`, menulis ke `tes\`, dependency baru.
+8. Verifikasi wajib: `npm run build` exit 0 tiap task, `python -m py_compile` hanya kalau ada file Python tersentuh (tidak ada).
+
+## Tertunda / tidak dikerjakan sekarang
+
+- Menu kanan (klik kanan header grup) → `Buka di Explorer`, `Salin path`.
+- Riwayat 5 folder terakhir per grup.
+- Panel yang sama untuk modul `Audit Aset` / `Rename PDF` (speknya sudah siap, tinggal pasang).
