@@ -32,6 +32,7 @@ logging.getLogger("pdfminer").setLevel(logging.ERROR)
 logging.getLogger("pdfplumber").setLevel(logging.ERROR)
 
 CSV_LOCK = threading.Lock()
+BATCH_WRITTEN_LOCK = threading.Lock()
 
 
 # ── Constants ───────────────────────────────────────────────────
@@ -438,18 +439,32 @@ def _resolve_dated_identifier(
     if isinstance(multi_date_lookup, dict) and "counts" in multi_date_lookup:
         counts = multi_date_lookup.get("counts") or {}
         years_map = multi_date_lookup.get("years") or {}
+        dates_map = multi_date_lookup.get("dates") or {}
     else:
         counts = multi_date_lookup
         years_map = {}
+        dates_map = {}
 
-    cnt = counts.get((period_prefix, category, base_ident), 0)
-    yrs = years_map.get((period_prefix, category, base_ident))
-    if not cnt:
-        cnt = counts.get((category, base_ident), 0)
-        yrs = years_map.get((category, base_ident), set())
+    def _lookup(mapping):
+        return (
+            mapping.get((period_prefix, category, base_ident))
+            if (period_prefix, category, base_ident) in mapping
+            else mapping.get((category, base_ident))
+        )
 
-    if cnt <= 1:
-        return base_ident
+    # Suffix = penanda WAKTU KERJA berbeda. Tanggal yang sama (misal 2 PDF duplikat
+    # per aset) tidak boleh memunculkan suffix hanya karena jumlah PDF dua.
+    if dates_map:
+        dates_for_key = _lookup(dates_map)
+        if dates_for_key is not None and len(dates_for_key) <= 1:
+            return base_ident
+    else:
+        # Kompatibilitas dengan pemanggil lama yang hanya mengirim `counts`.
+        cnt = _lookup(counts) or 0
+        if cnt <= 1:
+            return base_ident
+
+    yrs = _lookup(years_map) or set()
 
     ymd = _extract_pdf_date_ymd(pdf_name, page1_text)
     if not ymd:
@@ -1145,7 +1160,6 @@ def record_asset_location_mapping(output_root: Path, log_dir: Path, btp: str, ca
     if not all_funclocs or not location_ident:
         return
     with ASSET_LOCATION_LOCK:
-        loc_key = f"{category}/{location_ident}"
         parsed_assets = []
         for fl in all_funclocs:
             fl_clean = fl.strip()
@@ -1156,21 +1170,71 @@ def record_asset_location_mapping(output_root: Path, log_dir: Path, btp: str, ca
             parsed_assets.append({
                 "funcloc": fcode,
                 "name": fname,
-                "raw": fl_clean
+                "raw": fl_clean,
             })
-            ASSET_LOCATION_MAP_CACHE["asset_to_location"][fname] = location_ident
-            ASSET_LOCATION_MAP_CACHE["asset_to_location"][fl_clean] = location_ident
-            if fcode:
-                ASSET_LOCATION_MAP_CACHE["asset_to_location"][fcode] = location_ident
 
-        ASSET_LOCATION_MAP_CACHE["by_location"][loc_key] = {
-            "location": location_ident,
-            "category": category,
-            "btp": btp,
-            "folder": f"{btp}/{category}/{location_ident}",
-            "pdf_file": pdf_name,
-            "assets": parsed_assets
-        }
+        # Identifier unik per baris aset (bukan satu identifier utama untuk semua baris).
+        asset_idents: list[str] = []
+        for a in parsed_assets:
+            a["ident"] = extract_identifier(a["raw"], category) or location_ident
+            if a["ident"] not in asset_idents:
+                asset_idents.append(a["ident"])
+
+        # Satu dokumen bisa memuat beberapa aset lalu disalin per aset (PDF duplikat).
+        # Lokasi yang direkam harus mengikuti aset yang namanya muncul di nama file PDF,
+        # bukan identifier utama hasil baris pertama.
+        def _alnum(s: str) -> str:
+            return re.sub(r'[^A-Z0-9]', '', (s or "").upper())
+
+        def _jpl_no(s: str) -> str | None:
+            m = re.search(r'JPL\s*(\d+[A-Z]?)', s or "", re.I)
+            return _alnum(m.group(1)) if m else None
+
+        pdf_norm = _alnum(pdf_name)
+        pdf_jpl = _jpl_no(pdf_name)
+        matched = None
+        for iid in asset_idents:
+            if pdf_jpl and _jpl_no(iid) == pdf_jpl:
+                matched = iid
+                break
+            if not pdf_jpl and _alnum(iid) and _alnum(iid) in pdf_norm:
+                matched = iid
+                break
+        if matched:
+            location_ident = matched
+
+        # by_location & asset_to_location per aset, sehingga merge tidak tertukar.
+        for iid in asset_idents:
+            assets_for = [{k: v for k, v in a.items() if k != "ident"}
+                          for a in parsed_assets if a["ident"] == iid]
+            ASSET_LOCATION_MAP_CACHE["by_location"][f"{category}/{iid}"] = {
+                "location": iid,
+                "category": category,
+                "btp": btp,
+                "folder": f"{btp}/{category}/{iid}",
+                "pdf_file": pdf_name,
+                "assets": assets_for,
+            }
+        if f"{category}/{location_ident}" not in ASSET_LOCATION_MAP_CACHE["by_location"]:
+            ASSET_LOCATION_MAP_CACHE["by_location"][f"{category}/{location_ident}"] = {
+                "location": location_ident,
+                "category": category,
+                "btp": btp,
+                "folder": f"{btp}/{category}/{location_ident}",
+                "pdf_file": pdf_name,
+                "assets": [{k: v for k, v in a.items() if k != "ident"} for a in parsed_assets],
+            }
+
+        for a in parsed_assets:
+            iid = a["ident"]
+            fname = a["name"]
+            raw = a["raw"]
+            fcode = a["funcloc"]
+            ASSET_LOCATION_MAP_CACHE["asset_to_location"][fname] = iid
+            ASSET_LOCATION_MAP_CACHE["asset_to_location"][raw] = iid
+            if fcode:
+                ASSET_LOCATION_MAP_CACHE["asset_to_location"][fcode] = iid
+
         ASSET_LOCATION_MAP_CACHE["pdf_to_location"][pdf_name] = location_ident
         ASSET_LOCATION_MAP_CACHE["pdf_to_assets"][pdf_name] = [a["name"] for a in parsed_assets]
 
@@ -1934,6 +1998,8 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
                 else:
                     # Export to each funcloc's folder (deduplicate by identifier)
                     written_targets: set[str] = set()
+                    batch_written = multi_date_lookup.get("written_by_batch") if isinstance(multi_date_lookup, dict) else None
+                    row_ids = [extract_identifier(fc, category) for fc in all_funclocs]
                     for fc_idx, funcloc_line in enumerate(all_funclocs):
                         row_id = extract_identifier(funcloc_line, category)
                         parts = funcloc_line.strip().split(":", 1)
@@ -1946,7 +2012,13 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
                         targets = []
                         if split_multi_asset:
                             # Mode Multi-Asset: Folder mandiri per nama spesifik aset (misal OTB 1 ER BOGOR, OTB 4 ER BOGOR, dst.)
-                            target_id = asset_name or row_id
+                            # Gunakan identifier aset (sama seperti jalur primer) agar nama folder
+                            # konsisten. `asset_name` ("OTB FO …") hanya dipakai bila identifier
+                            # bentrok dengan baris lain di PDF yang sama.
+                            if row_id and row_ids.count(row_id) == 1:
+                                target_id = row_id
+                            else:
+                                target_id = asset_name or row_id
                             if target_id and target_id not in written_targets:
                                 written_targets.add(target_id)
                                 targets.append((target_id, determine_btp(row_id or target_id), fc_photo_data))
@@ -1960,6 +2032,16 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
                             dated_tid = _resolve_dated_identifier(tid, category, pdf_path.name, page1_text, multi_date_lookup, period_prefix=period_prefix)
                             row_out_dir = identifier_output_dir(output_root, t_btp, category, dated_tid)
                             ensure_dir(row_out_dir)
+
+                            # Satu dokumen multi-aset sengaja disalin per aset, sehingga folder
+                            # yang sama ditulis ulang oleh PDF lain dalam batch yang sama.
+                            if batch_written is not None:
+                                batch_key = f"{t_btp}/{category}/{tid}"
+                                with BATCH_WRITTEN_LOCK:
+                                    ditulis_ulang = batch_key in batch_written
+                                    batch_written.add(batch_key)
+                                if ditulis_ulang:
+                                    print(f"  ℹ️ [Aset Ganda] {tid} ditulis ulang oleh {pdf_path.name}", flush=True)
 
                             for stem, suffix, data in target_photos:
                                 out_file = row_out_dir / f"{stem}{suffix}"
@@ -2229,9 +2311,10 @@ def _build_batch_date_info(pdf_paths: list[Path], split_multi_asset: bool = Fals
 
     counts = Counter()
     years = defaultdict(set)
+    dates: dict[tuple, set[str]] = defaultdict(set)
     pdse_per_aset: dict[str, list[int]] = {}
     if len(pdf_paths) <= 1:
-        return {"counts": counts, "years": dict(years), "pdse_per_aset": pdse_per_aset}
+        return {"counts": counts, "years": dict(years), "dates": dict(dates), "pdse_per_aset": pdse_per_aset}
 
     max_w = min(8, max(2, len(pdf_paths)))
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as ex:
@@ -2245,6 +2328,10 @@ def _build_batch_date_info(pdf_paths: list[Path], split_multi_asset: bool = Fals
             if yyyy:
                 years[(cat, k)].add(yyyy)
                 years[(pref, cat, k)].add(yyyy)
+            if _ymd:
+                ymd_key = "-".join(_ymd)
+                dates[(cat, k)].add(ymd_key)
+                dates[(pref, cat, k)].add(ymd_key)
 
     # ── PDSE: 420 menit per HARI ──
     per_day: dict[str, list[tuple[Path, int]]] = defaultdict(list)
@@ -2262,7 +2349,7 @@ def _build_batch_date_info(pdf_paths: list[Path], split_multi_asset: bool = Fals
         for (p, _n), a in zip(items, alloc):
             pdse_per_aset[str(p)] = a
 
-    return {"counts": counts, "years": dict(years), "pdse_per_aset": pdse_per_aset}
+    return {"counts": counts, "years": dict(years), "dates": dict(dates), "pdse_per_aset": pdse_per_aset}
 
 
 def main() -> int:
@@ -2317,6 +2404,8 @@ def main() -> int:
     # Pre-build WESEL target lookup once from 2025 target folder to avoid repetitive disk scans
     wesel_target_lookup = _build_wesel_target_lookup(args.target_dir)
     multi_date_lookup = _build_batch_date_info(pdf_paths, split_multi_asset=bool(args.split_multi_asset), pdf_to_prefix=pdf_to_prefix)
+    # Set bersama lintas worker untuk mendeteksi folder aset yang ditulis lebih dari satu PDF.
+    multi_date_lookup["written_by_batch"] = set()
 
     import concurrent.futures
 

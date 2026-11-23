@@ -6,6 +6,7 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat`. Repo sesi: `D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\Sintelis_Update_Server` (`main...origin/main`).
 
+- **2026-11-23 (Bagian Z3 selesai, Z3-1…Z3-8):** suffix folder kini ditentukan dari **himpunan tanggal berbeda** (`_build_batch_date_info()["dates"]`), bukan jumlah PDF — PDF duplikat per aset dengan tanggal sama tidak lagi memunculkan `_DD-MM`. `force_per_row` memakai identifier aset (`JPL 27 BOO-CLT`), `asset_location_mapping.json` per aset, dan log `ℹ️ [Aset Ganda]` untuk folder yang ditulis ulang. Data 5. MEI/6. JUNI/7. JULI dirapikan (10 folder di-rename, backup `%TEMP%\opencode\z3_before_20261123_131256\`), 3 `schedule.json` dinormalisasi (backup `%TEMP%\opencode\z3_schedule_backup_20261123_131611\`) agar lookup Step 4 tidak jatuh ke `date.txt` basi. Merge uji JPL 27/28 ke `%TEMP%` sukses 2/2, halaman 3 bertanggal `19 Mei 2026`, folder tidak tertukar. `py_compile` rc 0. Belum commit; detail + isu terbuka: Changelog Bagian Z3, spek Step 1 butir 3.
 - Fase 1 Task 1–10: selesai (`py_compile` / `npm run build`).
 - Fase 2: Task 13 selesai (hapus 3 skrip crop + hiddenimports). Task 11 ditunda (seam rekursif over-split). Task 12 belum.
 - Fase 3 badge "Gagal Ocr": Task 14–19 `[x]`. Kode di commit `380a3e8` (2026-11-17, "update sistem OCR"): `paddle_worker.py`, `edit_timemark_ide1.py`, `export_pdf_foto.py`, badge UI.

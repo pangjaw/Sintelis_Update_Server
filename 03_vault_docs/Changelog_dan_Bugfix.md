@@ -2,7 +2,40 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
-## 2026-11-23 - Bagian Z3 (analisa, BELUM dieksekusi): suffix folder palsu pada PDF duplikat
+## 2026-11-23 - Bagian Z3 (SELESAI): eksekusi suffix per tanggal + folder identifier
+
+Status: **Z3-1…Z3-8 `[x]`** di `PROGRESS.md`; kode produksi diubah, data 3 bulan dirapikan, Tahap C selesai. Belum commit (perintah User: commit terpisah).
+
+**Solusi diterapkan — `01_scripts_pendukung/web-app/timemark_engine/export_pdf_foto.py`:**
+
+1. **Z3-1** `_build_batch_date_info` mengumpulkan `dates: dict[key, set[ymd]]` (kunci `(cat,k)` dan `(pref,cat,k)`); `_resolve_dated_identifier` memutus suffix dari `len(dates_for_key) > 1`. `counts`/`years` tetap ada untuk kompatibilitas; jalur WESEL tidak disentuh. Probe: 2 entri tanggal sama → tanpa suffix; tanggal beda → `_19-05`; pemanggil lama (tanpa `dates`) → `_19-05`.
+2. **Z3-2** `force_per_row`: `target_id = row_id` bila identifier itu unik di dalam PDF, baru jatuh ke `asset_name` bila bentrok. Hasil export uji: folder `JPL 27 BOO-CLT` / `JPL 28 BOO-CLT` (tanpa `OTB FO ` dan tanpa `_19-05`), `date.txt` = `19 Mei 2026`.
+3. **Z3-3** `record_asset_location_mapping`: identifier tiap baris dihitung dari `funcloc`, PDF yang namanya memuat `JPL 27` memetakan ke `JPL 27 BOO-CLT`; `by_location`, `asset_to_location`, `pdf_to_location` per aset. Probe + export uji: 2 kunci `by_location`, `pdf_to_location` benar per PDF.
+4. **Z3-4** `multi_date_lookup["written_by_batch"]` (set bersama lintas worker, `BATCH_WRITTEN_LOCK`) menandai folder yang ditulis ulang PDF lain: `ℹ️ [Aset Ganda] JPL 28 BOO-CLT ditulis ulang oleh PERAWATAN … JPL 28 …pdf`. Export uji 2 PDF → 2 log baris, 0 error, folder tetap 4 file.
+
+**Data dirapikan (Z3-5):**
+
+- Backup penuh 13 item / 67 file ke `%TEMP%\opencode\z3_before_20261123_131256\` (folder 03+04 dan `logs\asset_location_mapping.json` dari 5. MEI, 6. JUNI, 7. JULI).
+- 10 folder bersuffix di-rename: `OTB FO JPL 27 BOO-CLT_19-05` → `JPL 27 BOO-CLT`, `OTB FO JPL 28 BOO-CLT_19-05` → `JPL 28 BOO-CLT` (5. MEI 03+04); `OTB FO JPL 01/02 BOO_25-06` → `JPL 01/02 BOO` (6. JUNI 03); `OTB FO JPL 27/28 BOO-CLT_25-07` → `JPL 27/28 BOO-CLT` (7. JULI 03+04). Tidak ada folder bersuffix tersisa; `0/50/100.jpg` + `date.txt` utuh.
+- 3 file `logs\asset_location_mapping.json` diperbaiki: suffix dihapus, `pdf_to_location` sesuai nama PDF (termasuk JPL 02 JUNI dan JPL 28 JULI yang dulu salah mengarah ke JPL 01/JPL 27), `by_location` kini 5 kunci per bulan.
+
+**Schedule & Step 4 (Z3-6):**
+
+- Backup 3 `schedule.json` ke `%TEMP%\opencode\z3_schedule_backup_20261123_131611\`.
+- 18 entri SERAT OPTIK JPL 01/02/27/28 dinormalisasi: identifier = `JPL 27 BOO-CLT` dll (tanpa `OTB FO ` / `_19-05` / `_25-06` / `_25-07`), `folder`/`location_identifier` mengikuti; identifier lama disimpan di `schedule_identifier_asli`. Alasan: `build_schedule_lookup` (`edit_timemark_ide1.py:1378-1402`) memakai `identifier` sebagai kunci lookup — tanpa ini Step 4 jatuh ke `date.txt` basi.
+- Verifikasi lookup: 5. MEI → JPL 27 `Selasa, Mei 19 2026 09:42/10:18/10:54`, JPL 28 `08:30/09:06/09:42`; 6. JUNI & 7. JULI juga cocok. `meta.json` JPL 27/28 (04_photos_edited) sudah `Selasa, Mei 19 2026 …`, `needCorrection=false`.
+
+**Merge uji (Z3-7):** merge JPL 27 & JPL 28 ke `%TEMP%\opencode\z3_merge\` (tanpa menimpa PDF asli). Log: tiap PDF memakai folder **JPL 27** dan **JPL 28** masing-masing (bukan saling tertukar), `Jumlah Core` dikoreksi → `[12, 12]`. Teks halaman 3: `FOTO DOKUMENTASI`, `19 Mei 2026`, kedua funcloc hadir. 2/2 sukses.
+
+**Verifikasi umum:** `py_compile timemark_engine/export_pdf_foto.py` rc 0; 4 probe `%TEMP%\opencode\z3_verify_z3*.py` lulus; `git diff --stat` menyentuh `export_pdf_foto.py`, `PROGRESS.md`, 3 dokumen vault. Tidak ada build biner, tidak menulis `tes\`, tidak ada `.bak-*`, tidak ada file untracked User yang tersentuh. Duplikat PDF sengaja dipertahankan (tanpa dedupe).
+
+**Isu terbuka (Z3-8, tercatat — tidak dieksekusi):**
+
+- `date.txt` 5. MEI JPL 01/02 = `Senin, Okt 27 2025` dan JPL 26N = `Minggu, Okt 19 2025`; watermark asli Mei 2026. Sudah tertutup oleh schedule Mei yang dinormalisasi bila Step 4 dijalankan ulang.
+- Identifier PTPP JPL 27/28 Mei masih bersuffix `_19-05` (`PESAWAT TELEPON …`, `GENTANIK …`) — tidak ada folder foto terkait di `FOTO UNTUK DISIMPAN`, sengaja tidak diubah.
+- Regex penghapus suffix belum seragam: `run_desktop_webview.py` 6 tempat (`:3533, :3543, :3613, :3619, :3807, :5766`) hanya `_\d{2}-\d{2}$`, tidak menangani `-YYYY` / `_partN`; `fast_update_timemark.py:65-66` sama. `fast_update_timemark.py:291-292` menamai folder dari identifier schedule — berisiko melahirkan kembali folder bersuffix bila schedule basi dipakai.
+
+## 2026-11-23 - Bagian Z3 (analisa): suffix folder palsu pada PDF duplikat
 
 Laporan User: hasil export `5. MEI` untuk JPL 27 & JPL 28 memakai nama folder bersuffix (`OTB FO JPL 27 BOO-CLT_19-05`). Suffix hanya sah bila **aset yang sama dikerjakan 2x dalam satu bulan pada waktu berbeda**; kasus ini satu file memuat 2 aset berbeda di tanggal yang sama → tidak perlu suffix.
 
@@ -15,7 +48,7 @@ Akar masalah (terverifikasi, 3 subagent read-only):
 
 Rencana: `PLAN.md` Bagian Z3 (Z3-1 suffix per himpunan tanggal, Z3-2 nama folder = identifier, Z3-3 mapping per nama PDF, Z3-4 tulis-ganda idempoten, Z3-5 rapikan data 3 bulan, Z3-6 regenerasi schedule, Z3-7 merge uji, Z3-8 isu terbuka). Pembagian tugas subagent ada di `PLAN.md` §4. Kode produksi belum disentuh.
 
-## 2026-11-23 - Bagian Z2 (analisa, BELUM dieksekusi): mask glif meluber + foto tanpa `.clean.jpg`
+## 2026-11-23 - Bagian Z2 (SELESAI, commit `afbcb21`): mask glif meluber + foto tanpa `.clean.jpg`
 
 Laporan User: `IMO\2026\FOTO UNTUK DISIMPAN\5. MEI\04_photos_edited\Tim_1\BTP JAK\SERAT OPTIK\JPL 01 BOO` foto `0.jpg` dan `50.jpg` "tidak menghapus teks dengan bersih".
 

@@ -112,7 +112,10 @@ flowchart TD
    - Kategori Single / Non Multi-row: `PDSE`, `PTDS`, `PTLS`, `CATUDAYA`, `CTS`, `JPL`, `PTPP`, `SERAT OPTIK`.
 3. **Early Binding Multi-Inspection Auto Suffix (`_DD-MM`) & Part Suffix (`_part{n}`)**:
    - Sebelum ekstraksi, sistem menghitung kemunculan berkas `(kategori, stasiun)` via `multi_date_lookup` untuk seluruh kategori yang mungkin memiliki multi-inspeksi: `WESEL`, `PDSE`, `PTDS`, `PTLS`, `SINYAL`, `AXC`.
-   - Jika suatu stasiun memiliki lebih dari 1 tanggal checklist untuk kategori yang sama dalam bulan berjalan (misal `BTT 08-01` dan `BTT 22-01`), nama folder tujuan **WAJIB** ditambahkan suffix tanggal (`BTT_08-01` dan `BTT_22-01`).
+   - Jika suatu stasiun memiliki lebih dari 1 **tanggal berbeda** untuk kategori yang sama dalam bulan berjalan (misal `BTT 08-01` dan `BTT 22-01`), nama folder tujuan **WAJIB** ditambahkan suffix tanggal (`BTT_08-01` dan `BTT_22-01`).
+   - **Tanggal sama ⇒ TANPA suffix (Bagian Z3, 2026-11-23):** penentu suffix adalah himpunan `ymd` (`_build_batch_date_info()["dates"]`), bukan jumlah berkas PDF. Dua PDF berisi dokumen yang sama yang sengaja disalin/di-rename per aset (misal `JPL 27` + `JPL 28`, `MD5` identik, keduanya `19-05-2026`) **tidak** memunculkan suffix. `counts` lama tetap dipertahankan untuk kompatibilitas, tetapi bukan lagi penentu.
+   - **Nama folder multi-aset = identifier aset** (bukan `asset_name` "OTB FO …"). `force_per_row` memakai `row_id` bila unik di dalam PDF; `asset_name` hanya fallback bila identifier bentrok. Tiap PDF tetap memproses **semua** baris aset di dalamnya (folder ditulis ulang oleh PDF lain = wajar, dicatat log `ℹ️ [Aset Ganda]`). Jangan dedupe PDF.
+   - **`asset_location_mapping.json` per aset:** `pdf_to_location` mengikuti aset yang namanya muncul di nama file PDF; `by_location` dan `asset_to_location` memuat kunci tiap aset (bukan satu identifier utama) agar merge tidak tertukar folder.
    - **Isolasi Berkas Ganda Tanggal Sama (`(2).pdf`)**: Jika terdapat berkas lampiran atau dokumen lanjutan pada hari yang sama dengan tanda ` (2).pdf`, sistem secara otomatis membubuhkan suffix partisi `_{DD-MM}_part2` (contoh: `CLT_16-02_part2` vs `CLT_16-02`) sehingga **100% bebas dari risiko saling menimpa (*zero overwrite*)**.
 4. **Struktur Folder Standar 03**:
    `{export_root}/03_export_foto/{BTP}/{KATEGORI}/{IDENTIFIER}/[0.jpg, 50.jpg, 100.jpg]`
