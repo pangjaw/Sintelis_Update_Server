@@ -1,148 +1,154 @@
-# PLAN — Bagian X revisi 2: hapus card "Mode Pemilihan Folder" + pindahkan Tahapan ke panel folder
+# PLAN — Bagian Z3: suffix folder palsu pada PDF multi-aset yang diduplikat per aset
 
-**Tanggal:** 2026-11-23 | **Status:** SELESAI — X13–X17 terverifikasi (Tahap B + C)
+**Tanggal:** 2026-11-23 | **Status:** rencana saja, belum ada perubahan kode
+**Laporan User:** hasil export foto `5. MEI` untuk JPL 27 & JPL 28 memakai nama folder bersuffix (`OTB FO JPL 27 BOO-CLT_19-05`). Suffix hanya sah bila **aset yang sama dikerjakan 2x dalam satu bulan pada waktu berbeda**.
 
-## Riwayat
+**Klarifikasi User (penting):** duplikat PDF **disengaja**. Satu dokumen memuat JPL 27 + JPL 28; PDF wajib mencantumkan semua nama aset lengkap, jadi User menyalin file itu dan mengganti nama per aset. **Jangan buang file duplikat, jangan dedupe.**
 
-- X1–X6: menu ke atas, `Sidebar.jsx` dihapus, endpoint `fs/tree` + `asset-status`, panel pohon kiri. **Selesai.**
-- X7–X12: panel bergrup (`FOLDER SUMBER PDF`, `FOLDER FOTO`, `FOLDER SIMPAN PDF`, `FOLDER SCHEDULE`), footer ganti folder, redup per sub-tab, schedule via pohon. **Selesai.**
-- Revisi 2 (X13–X17): card lama di kolom form dibuang, isinya dipindah ke panel folder; pohon menampilkan node akar.
+---
 
-## Masalah yang dilaporkan User
+## 1. Goal
 
-| Gejala | Bukti kode |
-|:--|:--|
-| Card "Mode Pemilihan Folder Sumber" masih ada di kolom form padahal folder sudah dipilih lewat panel | `TimemarkModule.jsx:399-604` |
-| Toggle `1 Folder (Tunggal)` / `2 Folder (Tim)` dobel konsep dengan grup panel | `:405-442`, `folderMode` `:36` |
-| "Tahapan Pipeline yang Dijalankan" memakan kolom form, padahal lebih pas menempel di panel folder | `:606-654` |
-| Mode 2 folder memakai `sourceDir`/`targetDir` legacy, tidak terhubung ke grup | `:498-604`, `:323-326` |
+1. Suffix `_DD-MM` hanya muncul bila aset sama punya **>1 tanggal berbeda** dalam satu periode — bukan karena ada 2 file PDF.
+2. Nama folder hasil `force_per_row` konsisten dengan bulan lain: `JPL 27 BOO-CLT`, bukan `OTB FO JPL 27 BOO-CLT`.
+3. Setiap PDF (meski isinya sama) tetap diproses **utuh**: PDF JPL 27 menghasilkan folder `JPL 27 BOO-CLT` **dan** `JPL 28 BOO-CLT`; PDF JPL 28 juga menghasilkan keduanya. Jadi tiap folder aset ditulis dua kali dengan isi identik — itu benar, bukan bug.
+4. Data `5. MEI` (juga `6. JUNI`, `7. JULI`) dirapikan tanpa menghapus foto.
 
-Kolom form 400 px setelah dua blok itu dibuang hanya menyisakan detektor + opsi (split multi-aset, jam watermark, jadwal) → 360 px cukup.
+## 2. Akar Masalah & Bukti
 
-## Keputusan desain
+### 2.1 Dua PDF berisi sama (disengaja) → hitungan PDF jadi 2 → suffix
 
-1. **Card `:399-604` dihapus seluruhnya** (termasuk input `sourceDir`, `targetDir`, `exportDir`, `mergedDir`, dan saklar `overwriteOriginal` yang ada di dalamnya — saklar itu dipindah ke card opsi).
-2. **Toggle mode pindah ke panel**, tepat di bawah header panel (`FOLDER` → segmented `1 Folder | 2 Folder`).
-3. **Mode 2 folder = grup kelima** `FOLDER TARGET PDF` yang hanya muncul saat mode dual. Rantai `ikut` berpindah: `FOLDER FOTO` dan `FOLDER SIMPAN PDF` mengikuti `TARGET` saat dual, mengikuti `SUMBER` saat single.
-4. **Tahapan pipeline pindah ke footer panel**, di bawah daftar grup: header `TAHAPAN` + 6 baris centang (22 px/baris) + indikator status per baris.
-5. Kolom form tinggal satu card `Opsi Proses` (`Detektor Timemark`, `Bagi Foto Multi-Aset`, `Jam Watermark`, `Jadwal tersimpan`, `Timpa PDF sumber`), lebar `400 → 360 px`.
-6. Panel `280 → 300 px` supaya segmented toggle dan label tahap tidak terpotong; log kehilangan 20 px (masih `590+` @1366).
-
-## Susunan panel setelah revisi
-
+`5. MEI\SIAP DI OCR`:
 ```
-┌──────────────────────────────┐ 300px
-│ FOLDER                 ⟳  «  │ 32px
-├──────────────────────────────┤
-│ [1 Folder] [2 Folder]        │ 30px segmented
-├──────────────────────────────┤
-│ ▾ 📁 FOLDER SUMBER PDF    153│ 26px  ← scroll
-│   ▾ 📁 ZP 12B BTT       7 ⟳ │       ← baris akar (bold) = folder terpilih
-│      ▶ 📁 BTP BD             │       ← anak: subfolder (tertutup)
-│      📄 0.jpg           94 KB│       ← anak: file
-│      📄 meta.json        2 KB│
-│   Ganti folder…  ✕ Kosongkan │
-│ ▸ 🖼 FOLDER FOTO  ikut SUMBER│
-│ ▸ 📦 FOLDER SIMPAN PDF  ikut │
-│ ▸ 📅 FOLDER SCHEDULE         │
-│                              │
-├──────────────────────────────┤
-│ TAHAPAN                 4/6  │ 24px  ← footer tetap
-│ ☑ 1 · Ekstrak & Ceklis PDF   │ 22px  ●selesai
-│ ☑ 1.5 · Crop Kolase          │
-│ ☑ 2 · Rename Foto            │
-│ ☑ 3 · Group & Aset           │
-│ ☑ 4 · Timemark AI    57/153  │
-│ ☐ 5 · Ekspor Excel           │
-└──────────────────────────────┘
+MD5 099AE0FC6C… 403498 B  PERAWATAN SERAT OPTIK JPL 27 CLT-BOO 19-05-2026.pdf
+MD5 099AE0FC6C… 403498 B  PERAWATAN SERAT OPTIK JPL 28 CLT-BOO 19-05-2026.pdf
 ```
+Duplikat **by design**: isi PDF mencantumkan `TRA11347 : OTB FO JPL 28 BOO-CLT` + `TRA11346 : OTB FO JPL 27 BOO-CLT`, `Tanggal : 2026-05-19`, `Nama ODF/OTB : otb jpl 27 28`. Pola sama Juni (JPL 01/02) dan Juli (JPL 27/28).
 
-Aturan detail:
+Konsekuensi di `export_pdf_foto.py`:
+- `_build_batch_date_info` (`:2221-2247`) menambah `counts[(cat,k)] += 1` untuk setiap PDF; `_scan_pdf_batch_keys` (`:2188-2218`) memakai `set`, jadi +1 per PDF.
+- `_resolve_dated_identifier` (`:426-463`): `cnt = 2 > 1` → suffix ditempel (`:451`, `:459`), padahal `ymd` kedua PDF sama (`19-05`).
+- Hasil: dua folder aset berisi gambar identik (karena memang satu halaman foto dipakai dua aset), tetapi namanya diberi tanggal — seolah aset dikerjakan 2x di bulan itu.
 
-1. Footer `TAHAPAN` `flex: 0 0 auto`; grup di atasnya yang scroll (`flex:1; overflow-y:auto`).
-2. Baris tahap 22 px: checkbox 14 px + label `0.7rem` + status di kanan (dot 6 px: abu belum, oranye pulsing jalan, hijau selesai, merah gagal). Teks `57/153` hanya untuk Step 4 yang sedang jalan.
-3. Footer bisa dilipat sendiri (chevron di header `TAHAPAN`) dengan state `localStorage` `sintelis.timemark.stepsCollapsed` — supaya 4 grup tetap muat di layar 768 px.
-4. Panel diciutkan (rail 44 px): footer ikut hilang; rail menampilkan badge `4/6` supaya user tahu ada tahap terpilih.
-5. Mode dual → grup `FOLDER TARGET PDF` disisipkan setelah `SUMBER`; chip grup turunan berubah `ikut TARGET`. Saat pindah single→dual, `TARGET` kosong → chip `menunggu target`.
-6. Tidak ada perubahan backend.
+Aturan yang diinginkan: suffix = penanda **waktu kerja berbeda**. Tanggal sama ⇒ tidak ada suffix, meski file PDF ada dua.
 
-## Daftar Task Berurutan
+### 2.2 Nama folder `force_per_row` memakai `asset_name`, bukan identifier
 
-### X13 — Hapus card mode pemilihan + toggle ke panel
-File: `01_scripts_pendukung/web-app/src/components/TimemarkModule.jsx`, `FolderTreePanel.jsx`.
-- Hapus blok `:399-604` (card Mode + kedua blok mode + saklar `overwriteOriginal`). Pindahkan `overwriteOriginal` ke card Opsi.
-- Hapus state `sourceDir`/`targetDir`/`exportDir`/`mergedDir` (`:29-32`) dan pemakaiannya di `:323-326`.
-- `FolderGroupsPanel` dapat prop `mode`, `onModeChange`; render segmented di bawah header panel.
-- Tambah grup `target` ke `groupList` (`:335-340`) hanya saat `folderMode === 'dual'`.
-- Ubah `dirOf`/`follow`: `foto` & `simpan` mengikuti `groups.target` saat dual, `groups.source` saat single.
-- Verifikasi: `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` exit 0; grep `Mode Pemilihan Folder Sumber` = 0; grep `setSourceDir|setTargetDir|setExportDir|setMergedDir` = 0.
+`export_pdf_foto.py:1946-1962`:
+```python
+target_id = asset_name or row_id      # "OTB FO JPL 28 BOO-CLT"
+dated_tid = _resolve_dated_identifier(tid, ...)
+row_out_dir = identifier_output_dir(output_root, t_btp, category, dated_tid)
+```
+Bulan lain (PDF 1 aset) lewat jalur primer `:1713-1726` memakai `identifier` hasil `extract_identifier` → `JPL 27 BOO-CLT`. Jadi satu aset bisa punya dua nama folder berbeda tergantung bentuk PDF-nya. Ini juga memutus `build_schedule_lookup` (`edit_timemark_ide1.py:1378-1402`, key `(btp,category,identifier,photo)`), karena identifier folder ≠ identifier schedule.
 
-### X14 — Tahapan pipeline ke footer panel
-File: `TimemarkModule.jsx`, `FolderTreePanel.jsx`.
-- Pindahkan blok `:606-654` (daftar langkah + status) jadi footer `TAHAPAN` di `FolderGroupsPanel` (props `steps`, `selectedSteps`, `onToggleStep`, `stepStatus`, `progress`).
-- Header `TAHAPAN` + counter `n/6`, chevron lipat (`localStorage sintelis.timemark.stepsCollapsed`), baris 22 px dengan dot status.
-- Sisakan detektor + opsi di kolom form; ganti judul card jadi `Opsi Proses`; lebar `400 → 360`.
-- Rail panel: badge `n/6` saat ciut.
-- Verifikasi: build exit 0; klik centang di panel mengubah `selectedSteps` (cek lewat `status` request ke `/api/timemark/start` di console/network).
+### 2.3 `asset_location_mapping.json` merekam lokasi yang salah untuk PDF multi-aset
 
-### X15 — Rapikan + dokumentasi
-- Hapus sisa style/var mati dari card yang dibuang (pencarian `overwriteOriginal` hanya 1 tempat).
-- `03_vault_docs/Feature_Specs_and_Rules.md`: perbarui spek panel (5 grup + mode dual, footer TAHAPAN, aturan lipat).
-- `03_vault_docs/Changelog_dan_Bugfix.md`: entri revisi 2.
-- `03_vault_docs/Dashboard.md` bila perlu.
-- `git status --short` + `git diff --stat`.
+Bukti `5. MEI\logs\asset_location_mapping.json`:
+- `pdf_to_location["PERAWATAN SERAT OPTIK JPL 27 CLT-BOO 19-05-2026.pdf"] = "JPL 28 BOO-CLT_19-05"`
+- `pdf_to_assets` kedua PDF = `["OTB FO JPL 28 BOO-CLT","OTB FO JPL 27 BOO-CLT"]`
+- `by_location` hanya punya `JPL 28 …` (tidak ada kunci JPL 27)
 
-## Mitigasi Risiko
+Penyebab: nama lokasi yang direkam memakai satu identifier utama (urutan `loc_id`, `:996-1015`), bukan aset yang tertulis di **nama file PDF**. `merge_pdf_foto.py` memakai mapping ini (`get_identifier_candidates:575-579`) → PDF JPL 27 bisa di-merge dengan folder JPL 28. Pada kasus Mei fotonya identik sehingga tidak terlihat; pada kasus lain foto antar aset berbeda → foto tertukar.
 
-1. Card yang dihapus memuat input path manual. Setelah dihapus, satu-satunya jalan memilih folder = panel (dialog native tetap ada lewat `Ganti folder…`). Ini disengaja; tidak ada field teks path di kolom form.
-2. `overwriteOriginal` wajib tetap ada di card Opsi — kalau hilang, fitur timpa PDF sumber tidak bisa dipakai.
-3. Mode dual menambah grup, bukan mengubah grup lama → `groups.foto`/`simpan` yang sudah diisi user tidak hilang; hanya rantai `ikut` yang berubah.
-4. Footer TAHAPAN dapat dilipat; kalau tidak, di layar 768 px hanya 2 grup terlihat.
-5. Kolom form 360 px: pastikan toggle detektor (2 pilihan) tidak meluber; kalau meluber, turunkan padding card dari `1.25rem` → `1rem`.
-6. DILARANG: build biner, `git commit`, `.bak-*`, menulis ke `tes\`, dependency baru, endpoint baru.
+### 2.4 Semantik suffix: benar vs sekarang
 
-### X16 — Pohon menampilkan node akar + isi folder (gaya VS Code Explorer)
-File: `FolderTreePanel.jsx` (`TreeBody`), `TimemarkModule.jsx` (label grup).
-- Sekarang `TreeBody` hanya merender **anak** akar (`rootNodes.map(... depth: 0)`, `:244`) — nama folder yang dipilih tidak muncul. Ubah: render baris akar dulu, lalu anak-anaknya dengan `depth + 1`.
-- Baris akar: chevron `▼` (selalu terbuka, karena anaknya = `rootNodes`), ikon folder, nama **bold** (`fontWeight 600`), `title` = path absolut, badge jumlah anak, tombol `⟳` kecil di kanan (muat ulang root itu saja).
-- Klik baris akar = `onSelect(rootPath)` (bukan buka-tutup). Chevron akar memicu `reloadToken` +1.
-- Anak-anak: folder dengan chevron `▶`, file tanpa chevron + ikon + ukuran. Indent 14 px/level, mulai `depth 1`.
-- Folder kosong → di bawah baris akar tampil `Folder kosong.` (sudah ada, pindahkan setelah baris akar).
-- Grup tanpa root → tetap tampil tombol `Buka Folder …` (tidak dirender baris akar).
-- Verifikasi: build exit 0; pilih folder berisi subfolder+file → baris akar (nama folder) terlihat dengan anak-anak di bawahnya, chevron subfolder `▶` berfungsi.
+| Kasus | Semestinya | Sekarang |
+|---|---|---|
+| Aset sama, 2 tanggal beda | suffix `_DD-MM` | suffix (benar) |
+| Aset sama, 2 PDF tanggal sama (duplikat per aset) | **tanpa suffix** | suffix + folder kembar |
+| 1 PDF, 2 aset beda, 1 tanggal | **tanpa suffix** | suffix (karena jumlah PDF) |
+| Aset sama, 2 berkas tanggal sama `(2).pdf` | `_DD-MM_part2` | `_part2` (benar) |
 
-### X17 — `React.memo` pada `TreeBody` + callback stabil
-File: `FolderTreePanel.jsx`, `TimemarkModule.jsx`.
-- `export const TreeBody = memo(function TreeBody(...) {...})`.
-- **`memo` saja tidak cukup**: `groupList` dibangun ulang tiap render tanpa memo (`TimemarkModule.jsx:335`) dan tiap grup mengoper arrow baru (`onSelect={(path, node) => ...}` `FolderTreePanel.jsx:388`). Tanpa perbaikan ini semua grup tetap re-render → memo jadi placebo. Jadi: `useMemo` untuk `groupList`, `useCallback` untuk `onSelectNode`/`onChangeRoot`/`onClearGroup`/`onToggleFollow` di `TimemarkModule`, dan `renderRow` dibungkus `useCallback` benar.
-- Jangan menambah `react-window`/`react-virtualized` — pohon lazy, baris terlihat < 200.
-- Verifikasi: build exit 0; buka/tutup grup lain terasa instan.
+## 3. Daftar Task
 
-## Analisa `Temuan_grok.md` (2026-11-23) — yang dipakai vs ditolak
+### Z3-1 — Suffix berdasarkan tanggal berbeda, bukan jumlah PDF
 
-Dokumen itu campuran saran umum dan temuan yang tidak diverifikasi. Hasil cek kode:
+File: `01_scripts_pendukung/web-app/timemark_engine/export_pdf_foto.py`.
 
-| Klaim | Status | Bukti | Keputusan |
-|:--|:--|:--|:--|
-| Cache OCR pakai Redis/memcached | **Ditolak** | aplikasi desktop satu mesin, distribusi `.exe`; sudah ada `_PADDLE_CACHE` in-process di `edit_timemark_ide1.py` dan consensus baca label `.txt` lebih dulu (V1: 153 foto 1,28 s) | jangan tambah server eksternal |
-| `asyncio` + 8–12 worker untuk OCR/LaMa | **Ditolak** | inferensi LaMa/ONNX rebutan VRAM; Paddle sudah daemon resident `58253` | tetap sequential; paralel hanya kalau pindah ke batching GPU |
-| `tqdm` untuk progress | **Ditolak** | UI membaca regex `[PROGRESS] x/y` dari stdout (`pipeline_runner.py:92`) | pakai penanda `[PROGRESS]` yang sudah ada |
-| "Tidak ada graceful shutdown" | **Salah** | `atexit.register(_stop_timemark_resident_daemon)` (`run_desktop_webview.py:183-184`), `terminate()` `:171` | tidak ada tugas |
-| "Updater tanpa checksum" | **Benar** | `grep sha256|hashlib` di `updater_engine.py` = 0 hasil | catat sebagai backlog rilis, bukan sekarang |
-| Ganti PDF ke `pikepdf` + streaming | **Ditolak** | `export_pdf_foto.py` pakai `pypdf`, `merge_pdf_foto.py` pakai `pdfplumber`; parsing tanggal/koordinat bergantung perilaku library itu | risiko regresi besar, untung kecil |
-| "Bundle size sangat besar" | **Salah** | `dist` total **2,74 MB** | tidak ada tugas |
-| `sharedDir` + `dirOverrides` messy | **Usang** | sudah diganti `groups` + `follow` (X7–X12) | sudah dikerjakan |
-| "Tidak ada `useMemo`/`useCallback`" di `FolderTreePanel` | **Sebagian** | sudah ada `useMemo` (`rows` `:164`), `useCallback`; yang kurang `React.memo` pada `TreeBody` | diambil → X17 |
-| Migrasi TypeScript / TanStack Query / Zustand | **Ditolak** | satu app internal, 1 komponen besar dipakai 1 tempat; 40+ endpoint sudah pakai `fetch` manual | biaya besar, bug tidak berkurang |
-| `react-window` untuk pohon | **Ditolak** | accordion eksklusif + lazy 1 level → baris terlihat < 200 | tidak perlu |
-| "Hard-coded path & magic number" | **Sebagian** | `DEFAULT_INPUT` di `edit_timemark_ide1.py`; sebagian besar path sudah dari UI/localStorage | backlog rendah |
+- `_build_batch_date_info` (`:2221-2265`): tambahkan `dates: dict[key, set[str-ymd]]` (kunci `(cat,k)` dan `(pref,cat,k)`); simpan `counts`/`years` yang lama agar pemanggil lain tidak pecah, dan kembalikan `dates` di dict hasil (`"dates"`).
+- `_resolve_dated_identifier` (`:426-463`): keputusan pindah ke `dates` — `if len(dates_for_key) <= 1: return base_ident`. `ymd` tetap diambil dari nama PDF/halaman 1 (`:454`) dan `years` tetap dipakai untuk memilih format `_DD-MM` vs `_DD-MM-YYYY` (`:459`).
+- Jangan ubah jalur WESEL (`_extract_date_suffix:80-104`) — WESEL memang 2x/bulan.
+  Verifikasi: `python -m py_compile timemark_engine/export_pdf_foto.py`; uji fungsi: 2 entry `ymd` sama → `base_ident` tanpa suffix; 2 `ymd` beda → `_19-05`.
 
-Yang tetap diambil dari dokumen itu: **X17 (`React.memo`)** dan **checksum updater** sebagai backlog rilis. Sisanya ditolak dengan alasan di atas.
+### Z3-2 — Nama folder = identifier aset
 
-## Tidak dikerjakan sekarang
+File: sama, `:1946-1962`.
 
-- **Y1 — checksum updater** (satu-satunya temuan `Temuan_grok.md` yang sah). `build_release.py:128-142` menambah `"sha256"` ke JSON versi; `updater_engine.py:_download_task` (`:94-131`) menghitung sha256 sambil menulis chunk, beda → `status="error"` + hapus `SintelisUtility_update.exe`. **Kompatibel mundur wajib**: JSON lama tanpa `sha256` → lewati verifikasi. Terpisah dari panel folder, menyentuh jalur rilis, uji manual oleh User (AI dilarang build biner).
-- Panel yang sama untuk `Audit Aset` / `Rename PDF`.
-- Menu klik kanan grup (`Buka di Explorer`, `Salin path`).
-- Riwayat folder terakhir.
-- Prompt koreksi untuk agent pembuat `Temuan_grok.md` → `PROMPT_KOREKSI_Temuan_Grok.md`.
+- Hitung himpunan identifier baris: `row_ids = {extract_identifier(fc, category) for fc in all_funclocs}`.
+- `target_id = row_id if (row_id and jumlahnya 1 dalam himpunan) else (asset_name or row_id)`.
+  Verifikasi: export `5. MEI` ke `%TEMP%` → folder `JPL 27 BOO-CLT` dan `JPL 28 BOO-CLT`, `date.txt` = `19 Mei 2026`.
+
+### Z3-3 — Mapping per PDF mengikuti nama file
+
+File: sama, `record_asset_location_mapping` dipanggil `:1729` (jalur primer) dan `:1988-1994` (force_per_row).
+
+- Saat PDF memuat >1 aset, kunci `pdf_to_location[<nama pdf>]` dan `folder` harus memakai identifier aset **yang namanya muncul di nama file PDF** (mis. `JPL 27 BOO-CLT` untuk `... JPL 27 CLT-BOO 19-05-2026.pdf`); baru jatuh ke identifier utama bila tak ada yang cocok.
+- `by_location` lalu berisi kedua aset (`JPL 27 BOO-CLT`, `JPL 28 BOO-CLT`), bukan hanya satu.
+  Verifikasi: isi `logs\asset_location_mapping.json` setelah export uji → `pdf_to_location` benar per PDF, `by_location` memuat 2 kunci, tanpa suffix.
+
+### Z3-4 — Pastikan penulisan ganda idempoten
+
+File: sama, `written_targets` (`:1936`, `:1950-1951`, `:1955-1956`).
+
+- Karena 2 PDF menulis folder aset yang sama, pastikan perilaku sekarang aman: setiap PDF tetap mengekstrak **semua** baris aset di dalamnya (PDF JPL 27 → folder `JPL 27 BOO-CLT` + `JPL 28 BOO-CLT`, begitu pula PDF JPL 28), jadi tiap folder ditulis 2x dengan isi identik; file ditimpa isi sama, `date.txt` ditulis ulang, log CSV boleh punya baris ganda (informatif).
+- Tidak perlu dedupe PDF. Cukup tambahkan catatan di log: `ℹ️ [Aset Ganda] <ident> ditulis ulang oleh <nama pdf>` saat folder target sudah ditulis pada PDF lain dalam batch yang sama.
+  Verifikasi: export uji 2x → jumlah file di folder aset tetap 7, `py_compile` rc 0.
+
+### Z3-5 — Rapikan data terdampak (Mei, Juni, Juli)
+
+Backup dulu ke `%TEMP%\opencode\z3_before_<stamp>\` (salin, bukan pindah).
+
+1. `5. MEI\03_export_foto\BTP JAK\SERAT OPTIK`: rename `OTB FO JPL 27 BOO-CLT_19-05` → `JPL 27 BOO-CLT`, `OTB FO JPL 28 BOO-CLT_19-05` → `JPL 28 BOO-CLT`.
+2. `5. MEI\04_photos_edited\Tim_1\...`: rename dua folder dengan nama yang sama persis (pasangan 03↔04 wajib identik — `run_desktop_webview.py:2851-2867`, `_asset_status_summary:396-399`).
+3. `6. JUNI` (`OTB FO JPL 01 BOO_25-06`, `OTB FO JPL 02 BOO_25-06`) dan `7. JULI` (`OTB FO JPL 27 BOO-CLT_25-07`, `OTB FO JPL 28 BOO-CLT_25-07`): pola sama, rename dengan aturan yang sama.
+4. `logs\asset_location_mapping.json` per bulan: perbaiki kunci agar tanpa suffix dan `pdf_to_location` sesuai nama PDF (atau hapus, lalu buat ulang lewat export uji Z3-2/Z3-3).
+5. Foto tidak dihapus. Dua folder aset berisi foto identik karena satu halaman foto dipakai dua baris aset — itu wajar, bukan duplikasi cacat.
+
+Verifikasi: tidak ada folder bersuffix di 3 bulan; setiap folder berisi `0/50/100.jpg` + `date.txt`.
+
+### Z3-6 — Regenerasi schedule & cek Step 4
+
+- `scheduler.py:427-430` / `_apply_sched_date_suffix:318-346` menulis nama bersuffix ke `schedule.json`. Setelah rename, regenerasi schedule Mei (Juni/Juli bila dirapikan) dan pastikan `identifier` = `JPL 27 BOO-CLT` (tanpa `_19-05`).
+- Cek `build_schedule_lookup` (`edit_timemark_ide1.py:1378-1402`) menemukan `(BTP JAK, SERAT OPTIK, JPL 27 BOO-CLT, 0.jpg)`.
+  Verifikasi: `04_photos_edited\...\meta.json` JPL 27/28 `dateText` = `Selasa, Mei 19 2026 …` (bukan Okt 2025).
+
+### Z3-7 — Merge uji (tanpa menimpa)
+
+- Merge `PERAWATAN SERAT OPTIK JPL 27 CLT-BOO 19-05-2026.pdf` dan `... JPL 28 ...` dengan `--photos 04_photos_edited` ke `%TEMP%`; periksa halaman 3: 3 foto bertanggal 19 Mei 2026, `Jumlah Core` sesuai, dan PDF JPL 27 memakai folder JPL 27 (bukan JPL 28) sebagai bukti Z3-3.
+- `merge_pdf_foto.py:650-693` sudah toleran nama bersuffix (strip + fallback kemiripan), jadi rename tidak memutus merge.
+- Menimpa PDF asli di `SIAP DI OCR` hanya setelah User setuju (backup ke `%TEMP%\opencode\pdf_backup_z3_<stamp>\`).
+
+### Z3-8 — Catat isu terbuka (tidak dieksekusi)
+
+- `date.txt` JPL 01/02/26N di `5. MEI` masih `Senin, Okt 27 2025` / `Minggu, Okt 19 2025` → tanggal halaman foto salah; butuh `schedule.json` Mei yang cocok (kelas bug identifier Bagian Z).
+- Regex penghapus suffix tidak seragam: `run_desktop_webview.py` 6 tempat hanya `_\d{2}-\d{2}$` (tidak menangani `-YYYY`/`_partN`), `fast_update_timemark.py:65-66` juga.
+- `fast_update_timemark.py:291-292` menamai folder tujuan dari identifier schedule; bila schedule masih bersuffix, folder bersuffix bisa lahir kembali (tertutup oleh Z3-6).
+
+## 4. Pembagian Tugas Subagent
+
+| Subagent | Tugas | Output |
+|---|---|---|
+| builder A | Z3-1 (`dates` + `_resolve_dated_identifier`) | diff + self-check fungsi |
+| builder B | Z3-2 + Z3-4 (naming identifier, log aset ganda) — setelah A, file sama | diff |
+| builder C | Z3-3 (`record_asset_location_mapping` per nama PDF) — setelah B | diff + isi mapping uji |
+| builder D | Z3-5 rename 03+04 di 3 bulan + backup `%TEMP%` (data, bukan repo) | daftar rename + verifikasi isi folder |
+| builder E | Z3-6 regenerasi schedule + cek `meta.json` Step 4 | tabel `dateText` |
+| reviewer | Z3-7 merge uji + review diff Z3-1..Z3-4 (WESEL tetap bersuffix, 3 bulan lain tak berubah) | laporan |
+
+Aturan: `export_pdf_foto.py` disentuh berurutan (A → B → C), tidak paralel.
+
+## 5. Mitigasi Risiko
+
+| Risiko | Mitigasi |
+|---|---|
+| Aset sama benar-benar dikerjakan 2x sebulan → suffix hilang | Z3-1 memakai himpunan tanggal; 2 tanggal tetap bersuffix; WESEL tidak diubah |
+| Duplikat PDF sengaja → jangan sampai terbuang | Tidak ada dedupe di rencana; hanya Z3-1 yang berubah soal penamaan |
+| Penulisan ganda merusak foto | Z3-4 memverifikasi isi folder tetap 7 file, isi identik |
+| Nama folder berubah → Step 4/merge/gallery gagal temukan | 03 dan 04 di-rename identik; Z3-6 + Z3-7 membuktikan lookup; merge toleran suffix |
+| Mapping salah → foto aset tertukar saat merge | Z3-3 memperbaiki sumber nama lokasi; Z3-7 membuktikannya per PDF |
+| Menimpa PDF asli | hanya setelah persetujuan + backup `%TEMP%` |
+
+## 6. Larangan (tetap)
+
+`build_and_deploy.bat`, `build_release.py`, `pyinstaller`, `git commit/add/push` tanpa perintah, `.bak-*` di repo, menulis ke `Server\tes\`, dependency/endpoint baru, ganti port `58253`, menghapus/men-dedupe PDF sumber.

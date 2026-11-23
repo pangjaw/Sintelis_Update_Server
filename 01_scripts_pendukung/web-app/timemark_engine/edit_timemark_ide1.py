@@ -979,32 +979,59 @@ def get_lama_session():
 
 
 def _glyph_residual_ratio(src: np.ndarray, out: np.ndarray, box: tuple[int, int, int, int], dilate: int = 6) -> float:
-    """W1: bandingkan glif terang di sumber vs hasil, di dalam box yang di-dilate.
+    """W1: ukur sisa STRUKTUR teks lama di dalam box, relatif terhadap latar.
 
-    Hanya piksel terang (>205) yang berdekatan dengan piksel gelap (<150) yang dihitung
-    sebagai glif, supaya latar beton terang tidak memicu retry. 0.0 bila tak ada glif.
+    Versi lama hanya menghitung piksel >205 yang masih terang. Ghost LaMa bernilai
+    140-205 (JPL 26N/28: median 127-175) tidak pernah terdeteksi sehingga
+    `needCorrection` salah menjadi False. Sekarang diukur: glif sumber yang di hasil
+    masih menyimpang dari latar hasil dengan arah sama, minimal 35% dari simpangan aslinya.
     """
     import cv2
 
     h, w = src.shape[:2]
-    x1, y1, x2, y2 = [int(v) for v in box]
-    x1, y1 = max(0, x1 - dilate), max(0, y1 - dilate)
-    x2, y2 = min(w, x2 + dilate), min(h, y2 + dilate)
-    if x2 <= x1 or y2 <= y1:
+    bx1, by1, bx2, by2 = [int(v) for v in box]
+    x1, y1 = max(0, bx1 - dilate), max(0, by1 - dilate)
+    x2, y2 = min(w, bx2 + dilate), min(h, by2 + dilate)
+    if x2 - x1 < 8 or y2 - y1 < 8:
         return 0.0
 
-    gray_src = cv2.cvtColor(src[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY)
-    gray_out = cv2.cvtColor(out[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY)
-    bright = gray_src > 205
-    dark_near = cv2.dilate((gray_src < 150).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
-    glyph = bright & dark_near
+    gray_src = cv2.cvtColor(src[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gray_out = cv2.cvtColor(out[y1:y2, x1:x2], cv2.COLOR_RGB2GRAY).astype(np.float32)
+
+    inner = np.zeros(gray_src.shape, dtype=bool)
+    inner[max(0, by1 - y1):max(0, by2 - y1), max(0, bx1 - x1):max(0, bx2 - x1)] = True
+    ring = ~inner
+    if int(inner.sum()) < 16 or int(ring.sum()) < 16:
+        return 0.0
+
+    bg_src = float(np.median(gray_src[ring]))
+    bg_out = float(np.median(gray_out[ring]))
+
+    # Sinyal pakai high-pass lokal (bukan selisih ke median cincin): selisih ke cincin
+    # ikut menghitung gradasi latar, sehingga fill yang halus pun dianggap residu.
+    hp_src = gray_src - cv2.GaussianBlur(gray_src, (0, 0), 3.0)
+    hp_out = gray_out - cv2.GaussianBlur(gray_out, (0, 0), 3.0)
+
+    glyph = inner & (np.abs(hp_src) > 12)
     total = int(glyph.sum())
     if total == 0:
         return 0.0
-    return float((glyph & (gray_out > 205)).sum()) / total
+
+    d_src = hp_src[glyph]
+    d_out = hp_out[glyph]
+    # Hanya piksel yang MEMANG diubah yang dihitung: struktur latar yang tidak tersentuh
+    # (tepi balok, garis nat) bukan residu. Tanpa syarat ini, JPL 28/50 yang bersih
+    # mendapat rasio 0,28 hanya karena tepi balok melintasi box.
+    changed = (np.abs(gray_out - gray_src) >= 6)[glyph]
+    same_dir = np.sign(d_out) == np.sign(d_src)
+    ratio = np.where(same_dir & changed, np.abs(d_out) / np.maximum(np.abs(d_src), 1e-6), 0.0)
+    # Sinyal lama (gray_out > 205) sengaja tidak dipakai: pada latar terang ia menghitung
+    # latar hasil sebagai residu (JPL 28: latar 200+ -> rasio 0,84 padahal teks sudah hilang).
+    return float((np.clip(ratio, 0.0, 1.0) >= 0.35).mean())
 
 
-def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndarray:
+
+def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int], mask_grow: int = 0) -> np.ndarray:
     """Inpaint box region using local AI LaMa neural network with Local Patch ROI for crystal clean text removal."""
     sess = get_lama_session()
     if not sess:
@@ -1031,20 +1058,61 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndar
         if rw <= 10 or rh <= 10:
             return None
 
-        # W2: padding mask mengikuti ukuran GLIF (box), bukan ukuran ROI.
-        # Sebelumnya 4 px di foto 300 (ROI 183x64) → halo di luar box tidak tertutup;
-        # di 4160 pad_x 37 / pad_y 9 tidak seimbang. Sekarang proporsional terhadap box.
-        box_w, box_h = x2 - x1, y2 - y1
-        pad_x = max(6, int(box_w * 0.06))
-        pad_y = max(6, int(box_h * 0.45))
         crop_img = img_arr[ry1:ry2, rx1:rx2]
-        crop_mask = np.zeros((rh, rw), dtype=np.uint8)
 
-        bx1_local = max(0, (x1 - rx1) - pad_x)
-        by1_local = max(0, (y1 - ry1) - pad_y)
-        bx2_local = min(rw, (x2 - rx1) + pad_x)
-        by2_local = min(rh, (y2 - ry1) + pad_y)
-        crop_mask[by1_local:by2_local, bx1_local:bx2_local] = 255
+        # Z2-1: high-pass lokal menggantikan dev skalar terhadap median cincin.
+        # bg_level tunggal membuat dev besar di seluruh box bertekstur → Otsu mentok 60
+        # → mask 94-103% box (smear). Median blur ~2x tinggi glif menghilangkan goresan
+        # tipis dari latar; respons |gray-med| tinggi hanya di glif, bukan di seluruh box.
+        lx1, ly1 = max(0, x1 - rx1), max(0, y1 - ry1)
+        lx2, ly2 = min(rw, x2 - rx1), min(rh, y2 - ry1)
+        box_w, box_h = lx2 - lx1, ly2 - ly1
+        if box_w < 4 or box_h < 4:
+            return None
+        gray_crop = cv2.cvtColor(crop_img, cv2.COLOR_RGB2GRAY).astype(np.float32)
+        k = max(9, (box_h * 2) | 1)
+        k = min(k, ((min(rh, rw) - 1) // 2) * 2 - 1)
+        if k < 3:
+            k = 3
+        med = cv2.medianBlur(gray_crop.astype(np.uint8), k).astype(np.float32)
+        resp = np.abs(gray_crop - med)
+        glyph_area = np.zeros((rh, rw), dtype=bool)
+        glyph_area[ly1:ly2, lx1:lx2] = True
+        thr, _ = cv2.threshold(resp[glyph_area].reshape(-1, 1).astype(np.uint8), 0, 255,
+                               cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        thr = float(min(45.0, max(12.0, 0.6 * thr)))
+
+        def _mask_with(boost):
+            # Gate dua syarat: resp > 1.2*thr DAN gray >= 140 (teks watermark selalu
+            # terang; tekstur panel gelap 30-150 dibuang) — varian terukur Bagian Z2-4.
+            m = glyph_area & (resp > 1.2 * (thr + boost)) & (gray_crop >= 140)
+            nlab, lab, stats, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), 8)
+            for ci in range(1, nlab):
+                if (stats[ci, cv2.CC_STAT_WIDTH] > 0.5 * box_w
+                        and stats[ci, cv2.CC_STAT_HEIGHT] > 0.55 * box_h):
+                    m[lab == ci] = False  # blob bidang, bukan goresan glif
+            cm = cv2.morphologyEx((m.astype(np.uint8)) * 255, cv2.MORPH_CLOSE,
+                                  np.ones((5, 3), np.uint8))
+            cm = cv2.dilate(cm, np.ones((3, 3), np.uint8), iterations=2 + int(mask_grow))
+            flood = cm.copy()
+            ff = np.zeros((rh + 2, rw + 2), np.uint8)
+            cv2.floodFill(flood, ff, (0, 0), 255)
+            return cm | cv2.bitwise_not(flood)
+
+        # Z2-2: guard cakupan — ulangi dengan thr +10 lalu +20, pakai cakupan terkecil.
+        crop_mask = _mask_with(0)
+        best_frac = float(crop_mask.sum()) / (255.0 * box_w * box_h)
+        for boost in (10, 20):
+            if best_frac <= 0.70:
+                break
+            cand = _mask_with(boost)
+            frac = float(cand.sum()) / (255.0 * box_w * box_h)
+            if frac < best_frac:
+                crop_mask, best_frac = cand, frac
+        if best_frac > 0.70:
+            print(f"⚠️ [LaMa Mask] cakupan {best_frac * 100:.0f}% box (target ≤70%)", flush=True)
+        if not crop_mask.any():
+            return None
 
         # U1: pad ROI ke persegi n×n SEBELUM resize. ROI aslinya mis. 183×64 (rasio 2,86:1);
         # resize langsung ke 512×512 meregangkan vertikal ~8×, horizontal ~2,8×. LaMa dilatih
@@ -1083,6 +1151,13 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int]) -> np.ndar
         # Tempel kembali patch bersih ke foto asli pada koordinat ROI
         result = img_arr.copy()
         result[ry1:ry2, rx1:rx2] = blended_roi
+
+        # W6: sisa ghost LaMa (glif samar, 60-80% lebih lemah dari aslinya) ditutup
+        # deterministik dengan Telea HANYA di area mask glif. Tidak menambah bidang
+        # halus di luar teks, jadi tekstur latar tetap utuh.
+        result_roi = cv2.cvtColor(result[ry1:ry2, rx1:rx2], cv2.COLOR_RGB2BGR)
+        telea = cv2.inpaint(result_roi, crop_mask, 3, cv2.INPAINT_TELEA)
+        result[ry1:ry2, rx1:rx2] = cv2.cvtColor(telea, cv2.COLOR_BGR2RGB)
         return result
     except Exception as e:
         print(f"[LaMa Inpaint Error] {e}", flush=True)
@@ -1420,9 +1495,12 @@ def _read_yolo_label(image_path: Path, w: int, h: int) -> tuple[int, int, int, i
                 # Jika lebar < 8% gambar, berarti label berisi garis vertikal guide (gx1, gy1, gx2, gy2)
                 if bw < 0.08:
                     return place_textbox_fixed_offset((x1, y1, x2, y2), w, h)
-                # Jika lebar >= 8%, berarti label berisi bounding box textbox langsung
+                # Jika lebar >= 8%, berarti label berisi bounding box textbox langsung.
+                # Pakai tinggi label bila lebih besar dari default 16 px: label bh 0,08
+                # (=24 px di foto 300) dulu dipotong ke 16 px sehingga 8-10 px dasar glif
+                # di luar box hapus dan tertinggal sebagai residu.
                 box_h = max(16, int(h * BOX_HEIGHT_RATIO))
-                return (x1, y1, x2, min(h, y1 + box_h))
+                return (x1, y1, x2, min(h, max(y2, y1 + box_h)))
     except Exception:
         return None
     return None
@@ -2100,38 +2178,36 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 ai_inp = lama_inpaint(arr_clean, old_box)
                 fill_box = old_box
 
+                # W1 (revisi): ambang dinilai dari high-pass lokal, bukan kecerahan absolut.
+                # Retry TIDAK melebarkan box (dulu by1 - bh: menelan baris alamat di atas,
+                # dan label N.txt lalu ditulis dari box melebar itu). Retry hanya
+                # memperbesar dilasi mask glif.
+                RETRY_MAX = 0.12
+                FLAG_MAX = 0.20
                 if ai_inp is not None:
-                    # W1: ukur sisa glif. >3% → retry sekali dengan area hapus lebih lebar.
                     residu = _glyph_residual_ratio(arr_clean, ai_inp, old_box)
-                    if residu > 0.03:
-                        bx1, by1, bx2, by2 = [int(v) for v in old_box]
-                        bw, bh = bx2 - bx1, by2 - by1
-                        fill_box = (
-                            max(0, bx1),
-                            max(0, by1 - bh),
-                            min(w, bx2 + max(8, int(bw * 0.08))),
-                            min(h, by2 + max(4, bh // 3)),
-                        )
-                        print(f"  │   ├── ⚠️ [LaMa Residu] {residu * 100:.1f}% glif tersisa, retry {fill_box}", flush=True)
-                        ai_retry = lama_inpaint(arr_clean, fill_box)
+                    if residu > RETRY_MAX:
+                        fill_box = old_box
+                        print(f"  │   ├── ⚠️ [LaMa Residu] {residu * 100:.1f}% glif tersisa, retry mask", flush=True)
+                        ai_retry = lama_inpaint(arr_clean, old_box, mask_grow=2)
                         if ai_retry is not None:
-                            after = _glyph_residual_ratio(arr_clean, ai_retry, fill_box)
-                            if after <= 0.03:
+                            after = _glyph_residual_ratio(arr_clean, ai_retry, old_box)
+                            if after <= FLAG_MAX:
                                 print(f"  │   ├── [LaMa Residu] retry bersih ({after * 100:.1f}%)", flush=True)
                                 ai_inp = ai_retry
                             else:
-                                print(f"  │   ├── ⚠️ [LaMa Residu] retry masih {after * 100:.1f}%, diffuse_fill", flush=True)
+                                print(f"  │   ├── ⚠️ [LaMa Residu] retry masih {after * 100:.1f}%", flush=True)
                                 residue_need_correction = True
                                 ai_inp = ai_retry
                         else:
-                            print("  │   ├── ⚠️ [LaMa Residu] retry gagal, diffuse_fill", flush=True)
+                            print("  │   ├── ⚠️ [LaMa Residu] retry gagal", flush=True)
                             residue_need_correction = True
                             ai_inp = None
 
-                if ai_inp is None or residue_need_correction:
-                    # LaMa gagal / residu masih ada: tutup area dengan diffuse_fill deterministik.
+                if ai_inp is None:
+                    # LaMa gagal total (bukan "beresidu"): tutup area dengan diffuse_fill deterministik.
                     ox1, oy1, ox2, oy2 = [int(v) for v in fill_box]
-                    target = ai_inp if ai_inp is not None else arr_clean
+                    target = arr_clean
                     if ox2 > ox1 and oy2 > oy1:
                         crop = target[oy1:oy2, ox1:ox2]
                         if crop.size > 0:
@@ -2148,12 +2224,21 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                             pass
                 else:
                     arr_clean = ai_inp
-                    # Simpan foto dasar bersih (clean base) hanya jika LaMa benar-benar sukses inpainting
-                    try:
-                        clean_path.parent.mkdir(parents=True, exist_ok=True)
-                        Image.fromarray(arr_clean).save(clean_path, quality=95, subsampling=0)
-                    except Exception:
-                        pass
+                    if residue_need_correction:
+                        # Hasil LaMa masih beresidu: JANGAN simpan sebagai clean base,
+                        # kalau tidak run berikutnya mewarisi ghost selamanya.
+                        if clean_path.exists():
+                            try:
+                                clean_path.unlink()
+                            except Exception:
+                                pass
+                    else:
+                        # Simpan foto dasar bersih (clean base) hanya jika LaMa benar-benar sukses inpainting
+                        try:
+                            clean_path.parent.mkdir(parents=True, exist_ok=True)
+                            Image.fromarray(arr_clean).save(clean_path, quality=95, subsampling=0)
+                        except Exception:
+                            pass
 
                 final_erase_box = fill_box
             arr_work = arr_clean

@@ -2,6 +2,105 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-23 - Bagian Z3 (analisa, BELUM dieksekusi): suffix folder palsu pada PDF duplikat
+
+Laporan User: hasil export `5. MEI` untuk JPL 27 & JPL 28 memakai nama folder bersuffix (`OTB FO JPL 27 BOO-CLT_19-05`). Suffix hanya sah bila **aset yang sama dikerjakan 2x dalam satu bulan pada waktu berbeda**; kasus ini satu file memuat 2 aset berbeda di tanggal yang sama → tidak perlu suffix.
+
+Akar masalah (terverifikasi, 3 subagent read-only):
+
+1. **PDF duplikat sengaja (by design)** - `5. MEI\SIAP DI OCR\PERAWATAN SERAT OPTIK JPL 27 CLT-BOO 19-05-2026.pdf` dan `... JPL 28 ...` isinya sama (MD5 `099AE0FC6C…`, 403498 B). Satu dokumen memuat `TRA11347 : OTB FO JPL 28 BOO-CLT` + `TRA11346 : OTB FO JPL 27 BOO-CLT`, `Tanggal : 2026-05-19`. User sengaja menyalin + rename per aset karena PDF wajib mencantumkan semua nama aset lengkap. Pola sama Juni (JPL 01/02) dan Juli (JPL 27/28). **Jangan di-dedupe.**
+2. **Suffix dari jumlah PDF, bukan jumlah tanggal** - `_build_batch_date_info` (`export_pdf_foto.py:2221-2247`) `counts += 1` per PDF; `_resolve_dated_identifier` (`:451`) menempel suffix saat `cnt > 1`, meski `ymd` sama. Hasil: dua folder aset bertanggal sama (isi gambar identik karena satu halaman foto dipakai dua aset).
+3. **Nama folder tidak konsisten** - jalur `force_per_row` (`:1946-1962`) memakai `target_id = asset_name or row_id` → `OTB FO JPL 27 BOO-CLT`, sedangkan bulan lain (PDF 1 aset, jalur primer `:1713-1726`) memakai identifier `JPL 27 BOO-CLT`. Identifier folder jadi tidak cocok dengan `build_schedule_lookup` (`edit_timemark_ide1.py:1378-1402`).
+4. **Mapping merekam lokasi salah** - `logs\asset_location_mapping.json`: `pdf_to_location` JPL 27 → `JPL 28 BOO-CLT_19-05`, `by_location` tanpa kunci JPL 27; sumbernya nama lokasi diambil dari satu identifier utama (`:996-1015`), bukan aset yang tertulis di nama file PDF. `merge_pdf_foto.py:575-579` memakai mapping ini → PDF JPL 27 berpotensi memakai folder JPL 28.
+
+Rencana: `PLAN.md` Bagian Z3 (Z3-1 suffix per himpunan tanggal, Z3-2 nama folder = identifier, Z3-3 mapping per nama PDF, Z3-4 tulis-ganda idempoten, Z3-5 rapikan data 3 bulan, Z3-6 regenerasi schedule, Z3-7 merge uji, Z3-8 isu terbuka). Pembagian tugas subagent ada di `PLAN.md` §4. Kode produksi belum disentuh.
+
+## 2026-11-23 - Bagian Z2 (analisa, BELUM dieksekusi): mask glif meluber + foto tanpa `.clean.jpg`
+
+Laporan User: `IMO\2026\FOTO UNTUK DISIMPAN\5. MEI\04_photos_edited\Tim_1\BTP JAK\SERAT OPTIK\JPL 01 BOO` foto `0.jpg` dan `50.jpg` "tidak menghapus teks dengan bersih".
+
+Akar masalah (terukur, probe `%TEMP%\opencode\`):
+
+1. **Mask meluber 94-103% box** - mask produksi memakai SATU skalar `bg_level = median(cincin)` + `dev = |gray - bg|` + Otsu clamp `18..60`. Pada box yang menimpa campuran bidang terang dan panel/bus/rel gelap bertekstur, `dev` tinggi di seluruh box -> Otsu mentok 60 -> mask ~persegi penuh (0.jpg 97,0%, 50.jpg 103,4%, 100.jpg 94,0%). Akibatnya LaMa menghaluskan seluruh pita 16 px (smear di 50.jpg, residu 0,207) dan ghost tipis tersisa di segmen kontras rendah (0.jpg, residu 0,083 lolos `RETRY_MAX 0.12`).
+2. **Foto tanpa `.clean.jpg` tidak pernah dicap** - `merge_pdf_foto.py:1644-1668` hanya meng-iterasi `*.clean.jpg`; `50.jpg` (clean dibuang karena beresidu) masuk halaman foto tanpa tanggal sama sekali.
+3. **Metrik residu false positive** - `_glyph_residual_ratio` menghitung semua piksel ber-|high-pass|>12 termasuk tepi kabel/lingkaran merah/conveyor, sehingga hasil yang sudah bebas teks tetap dinilai 0,156-0,20.
+4. **Tanggal salah bulan** - `meta.json` 5. MEI berisi `Senin, Okt 27 2025` (dari `date.txt` basi) padahal watermark asli `Jumat, Mei 29, 2026`; schedule Mei tidak cocok. Sama kelas dengan bug identifier Bagian Z.
+
+Keputusan User: **hanya buat rencana**, eksekusi dijalankan agent lain. Tidak ada perubahan kode produksi (patch percobaan sudah dibatalkan, `edit_timemark_ide1.py` kembali ke kondisi Bagian Z; `py_compile` rc 0).
+
+Rencana: `PLAN.md` Bagian Z2 (Z2-1 mask high-pass lokal + gate `gray >= 140`, Z2-2 guard cakupan 0,70, Z2-3 cap tanggal foto tanpa clean, Z2-4 regresi 15 foto Maret, Z2-5 proses ulang + merge, Z2-6 schedule Mei). Angka eksperimen (residu & cakupan mask per varian) ada di `PLAN.md` §3.
+
+## 2026-11-23 - Ekstraksi foto SERAT OPTIK JPL 01/02/26N/27/28 (Januari-Agustus 2026)
+
+Permintaan User: ekstrak foto 5 aset SERAT OPTIK JPL (01, 02, 26N, 27, 28) dari semua folder `SIAP DI OCR` bulan Januari-Agustus 2026 dengan fitur **Bagi Foto & Jam Sesuai Jumlah Baris Aset** dan struktur **folder per aset**, lalu simpan ke `IMO\2026\FOTO UNTUK DISIMPAN`.
+
+Akar masalah/temuan:
+
+1. Fitur "Bagi Jam & Foto per Aset" pada UI = `splitMultiAssetRows` (`TimemarkModule.jsx:104,288`) dan diterjemahkan menjadi `--split-multi-asset` untuk `export_pdf_foto.py` (`pipeline_runner.py:344-346`). Efeknya `force_per_row` saat PDF punya >1 funcloc (`export_pdf_foto.py:1667-1668`).
+2. PDF gabungan ditemukan: JPL 27 & 28 satu PDF (Mei, Juli), JPL 01 & 02 satu PDF (Juni). Tanpa split, foto kedua aset tidak terpisah.
+3. Jumlah target tepat 5 PDF/bulan (40 PDF). Januari memakai struktur sumber per aset `SIAP DI OCR\BTP JAK\SERAT OPTIK\...`; `03_export_foto` Januari masih kosong.
+4. Struktur output mengikuti `Feature_Specs_and_Rules.md` bagian 3.2 butir 4: `{output}\{BTP}\{KATEGORI}\{IDENTIFIER}\[0.jpg,50.jpg,100.jpg]`.
+
+Status: **SELESAI (2026-11-23)**. Eksekusi memakai engine tanpa mengubah kode produksi.
+
+Hasil eksekusi:
+
+- 40 PDF diproses (5 PDF x 8 bulan), **0 error**, **120 jpg** (5 aset x 3 foto x 8 bulan).
+- Perintah: `python timemark_engine/export_pdf_foto.py <5 pdf> --input <Bulan>\SIAP DI OCR --output <out>\03_export_foto --log-dir <out>\logs --sap-mapping timemark_engine\sap_station_mapping.json --split-multi-asset` (cwd `01_scripts_pendukung\web-app`).
+- Output: `IMO\2026\FOTO UNTUK DISIMPAN\<Bulan>\03_export_foto\BTP JAK\SERAT OPTIK\<IDENTIFIER>\{0,50,100}.jpg` + `logs\pdf_photo_export_log.csv`.
+- Nama folder: bulan tanpa PDF gabungan -> `JPL 01 BOO`, `JPL 02 BOO`, `JPL 26N CLT-BJD`, `JPL 27 BOO-CLT`, `JPL 28 BOO-CLT`. Bulan dengan PDF gabungan (Mei: JPL 27+28, Juni: JPL 01+02, Juli: JPL 27+28) -> engine memakai nama aset penuh `OTB FO JPL ..._{DD-MM}` sesuai cabang `split_multi_asset` (`export_pdf_foto.py:1947-1952`). Tidak di-rename.
+- 3 folder kosong sisa `ensure_dir` engine dihapus: `5. MEI\...\JPL 28 BOO-CLT_19-05`, `6. JUNI\...\JPL 01 BOO_25-06`, `7. JULI\...\JPL 27 BOO-CLT_25-07`.
+- File diubah/dibuat: `PLAN.md`, `PROGRESS.md`, entri vault ini. Kode produksi tidak tersentuh; tanpa build biner.
+
+## 2026-11-23 - Bagian Z (eksekusi): Step 4 blur besar + residu teks
+
+Laporan User setelah run batch `IMO\2026\FOTO UNTUK DISIMPAN\3. MARET` (15 foto, 5 aset SERAT OPTIK): **blur besar** di JPL 01, JPL 02, JPL 26N; **residu teks lama** di JPL 26N dan JPL 28.
+
+Akar masalah (tiga subagent, read-only):
+
+1. **Verifikasi residu buta terhadap ghost** - `_glyph_residual_ratio` (`edit_timemark_ide1.py:981-1004`) hanya menghitung piksel `>205` yang bertetangga gelap. Ghost LaMa bernilai 140-205: JPL 26N `0.jpg` median 175 / p90 191 / hanya 1,7% >205; JPL 28 `0.jpg` median 127 / maks 170 / 0% >205. Keduanya lolos `needCorrection=False` (`:2234-2240`).
+2. **`.clean.jpg` beracun** - basis clean berisi ghost disimpan sebagai sukses (`:2152-2154`) lalu dipakai ulang sebagai sumber inpaint (`:2056-2060`), jadi residu permanen.
+3. **Area hapus kelewat lebar** - `x2` diperluas ke `full_box[2]` (ujung baris alamat/koordinat, `:2084-2092`), minimum `0.48w` (`:1867`), ROI `max(24, 0.08w)` (`:1022`) - pada foto 300 px ini pita blur yang sangat lebar.
+4. **Label `N.txt` bergeser** - retry memperluas `fill_box` ke atas satu tinggi box (`:2107-2116`) lalu label ditulis dari box itu (`:2246-2251`), sehingga run berikutnya menghapus baris yang salah.
+5. **`diffuse_fill`** mengisi seluruh `fill_box` dengan gradien rata (`:883-893`, `:2131-2143`) - bidang tanpa tekstur.
+6. **`locate_date_box` dead code** - rantai guide + consensus + fallback (`:1213-1275`) tidak pernah dipanggil; `consensus_gy1` diterima tapi tidak dipakai. Semua foto `stage=stage_paddle_ocr`. Catatan: box OCR sendiri tepat (selisih -1..-3 px dari glif), jadi bukan penyebab residu; masuk backlog.
+
+Rencana: `PLAN.md` Z1-Z8. Status: **SELESAI (2026-11-23)**.
+
+**Perubahan sumber (arahan User saat eksekusi):** PDF sumber dan schedule wajib dari `IMO\2025\DONE NEW\3. MARET\Siap di OCR` (bukan `IMO\2026\3. MARET\SIAP DI OCR`). Schedule dipakai `temp_custom_schedule.json` di folder itu (`Jumat, Mar 14 2025` dst, 411 entri). Schedule September 2025 ditolak karena cap tanggalnya jadi Sep 2025.
+
+**Akar masalah akhir (terukur, bukan box meleset):** bbox OCR sudah tepat (selisih -1..-3 px dari glif). Yang salah = proses hapus + verifikasinya.
+
+**Solusi diterapkan — `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py`:**
+
+1. `lama_inpaint(..., mask_grow=0)` — mask tidak lagi persegi box + `pad_y 0.45*box_h`. Mask diturunkan dari piksel glif: deviasi terhadap median cincin, Otsu clamp 18-60, `MORPH_CLOSE 7x5`, dilate `3x3` x2, lubang diisi `floodFill`. Pita blur turun dari 44-75 px (melimpah 10-32 px ke atas, menelan baris alamat) menjadi ~30 px hanya di baris tanggal.
+2. Pass kedua `cv2.inpaint(..., TELEA, radius 3)` pada mask yang sama — penghapus ghost LaMa (median 127-175 yang dulu lolos).
+3. `_glyph_residual_ratio` diukur dari **high-pass lokal** (`GaussianBlur sigma=3`), bukan kecerahan absolut (`gray_out > 205` dibuang: pada latar terang ia menghitung latar hasil sebagai residu — JPL 28 rasio 0,84 padahal teks sudah hilang). Hanya piksel yang benar-benar berubah (`|out-src| >= 6`) yang dihitung. Ambang: retry `0.12`, flag `needCorrection` `0.20`.
+4. Retry tidak lagi melebarkan box ke atas (`by1 - bh` dihapus) — label `N.txt` tidak bergeser 16 px/run. Retry hanya `mask_grow=2`.
+5. `diffuse_fill` hanya dipakai bila LaMa `None`.
+6. `.clean.jpg` hanya disimpan bila bebas residu; bila beresidu file lama dihapus (mencegah racun run berikutnya).
+7. `_read_yolo_label`: tinggi label tidak lagi dipaksa 16 px (label `bh 0,08` = 24 px dulu kehilangan 8-10 px dasar glif).
+
+**Verifikasi:**
+
+- `py_compile` rc 0; smoke test 9 foto (3 aset) → teks hilang bersih, jaket/tekstur utuh, baris alamat tidak terhapus.
+- Run penuh 15 foto: `15 berhasil, 0 dilewati, 0 gagal`; `needCorrection=false` semua; residu 0,000-0,137 (sebelumnya metrik buta / 0,39-0,92 salah positif).
+- Step 5 merge 5 PDF: `5/5`, tiap PDF 3 halaman, halaman 1 checklist + halaman 2 QR utuh, halaman 3 diganti halaman foto baru (perilaku normal `_delete_photo_pages`, `merge_pdf_foto.py:449`).
+- 5 PDF asli `IMO\2025\DONE NEW\3. MARET\Siap di OCR\BTP JAK\SERAT OPTIK\...` ditimpa setelah backup ke `%TEMP%\opencode\pdf_backup_<stamp>\`. Output lama `04_photos_edited` diarsipkan ke `%TEMP%\opencode\z6b_before_<stamp>\`.
+
+**Catatan:** `correct_serat_optik_cores.apply_core_correction()` (`merge_pdf_foto.py:1794-1803`) mengubah `Jumlah Core` JPL 01/02 dari 12 → 48 saat merge. Fitur bawaan, bukan dari patch ini.
+
+**Bug susulan yang ditemukan & diperbaiki (2026-11-23, run ke-2):** merge ulang dengan sumber `IMO\2025\DONE NEW\3. MARET\Siap di OCR` menghasilkan cap tanggal **September 2025** pada JPL 26N/27/28 (PDF Maret 2025).
+
+Akar masalah: `build_schedule_lookup()` (`edit_timemark_ide1.py:1355-1379`) memakai kunci `(btp, category, identifier, photo)`. Schedule Maret membawa identifier `JPL 26N CLT`, `JPL 27 CLT-BOO`, `JPL 28 CLT-BOO`, sedangkan folder foto bernama `JPL 26N CLT-BJD`, `JPL 27 BOO-CLT`, `JPL 28 BOO-CLT` → tidak cocok → engine jatuh ke `date.txt` (`:139-144`) yang masih berisi tanggal **September 2025** dari batch sebelumnya. JPL 01/02 cocok (identifier = nama folder) sehingga benar sejak awal.
+
+Perbaikan (tanpa ubah kode produksi): salinan schedule `%TEMP%\opencode\sched_maret_fix.json` dengan `identifier` 3 entri disamakan ke nama folder foto (identifier asli disimpan di field `schedule_identifier_asli`). Step 4 diulang → meta `dateText` JPL 26N/27/28 = `Mar 17/23 2025` dengan jam dari schedule (08:30/09:06/09:42; 10:00/11:12/12:24; 12:24/13:36/14:48), `needCorrection=false` semua.
+
+Merge akhir dari PDF **pristine** (`%TEMP%\opencode\pdf_backup_20261123_092003\`) → `5/5` sukses, halaman 3 di tiap PDF bertanggal `14/17/23 Maret 2025`, lalu 5 PDF ditimpa. Backup run ini: `%TEMP%\opencode\pdf_backup2_20261123_093018\`.
+
+**Sisa keterbatasan:** Step 4 hanya menghapus baris tanggal lama; dekorasi watermark asli (ikon jam, label `TIMESTAMP`, `KU code foto`, `Foto X% selesai`) tetap ada. Itu perilaku lama, bukan regresi Bagian Z.
+
+
 ## 2026-11-23 - Bagian X revisi 2 (rencana): Card mode folder dihapus, Tahapan pindah ke panel
 
 X7–X12 sudah diterapkan (panel bergrup + footer ganti folder). Dua hal masih salah menurut User:

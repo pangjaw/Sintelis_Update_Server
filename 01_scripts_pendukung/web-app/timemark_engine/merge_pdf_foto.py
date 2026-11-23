@@ -1668,6 +1668,49 @@ def main(override_args=None):
                             _out.save(target_p, quality=95, subsampling=0)
                 except Exception:
                     pass
+
+        # Z2-3: foto tanpa .clean.jpg tidak pernah ikut loop di atas → tidak bertanggal.
+        # Cap langsung ke N.jpg memakai koordinat meta yang sama (juga saat needCorrection,
+        # karena teks lama sudah dihapus LaMa dan tanggal wajib ada di PDF akhir).
+        for meta_p in photos_dir.rglob("meta.json"):
+            try:
+                m_data = json.loads(meta_p.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(m_data, dict):
+                continue
+            for fname, p_info in m_data.items():
+                if not isinstance(p_info, dict) or not fname.lower().endswith(".jpg"):
+                    continue
+                if fname.lower().endswith(".clean.jpg"):
+                    continue
+                orig_p = meta_p.parent / fname
+                clean_sibling = meta_p.parent / f"{Path(fname).stem}.clean.jpg"
+                if not orig_p.is_file() or clean_sibling.is_file():
+                    continue
+                if p_info.get("detector") == "timpa_tanggal":
+                    continue
+                d_text = p_info.get("dateText", "")
+                if not d_text:
+                    continue
+                forced = bool(p_info.get("needCorrection"))
+                try:
+                    yp = p_info.get("yPos", 220)
+                    xp = p_info.get("xPos", 14)
+                    with Image.open(orig_p) as _oim:
+                        _oim = _normalize_stamp_source(_oim.convert("RGB"), orig_p.name)
+                        _w, _h = _oim.size
+                        _y1 = int((yp / 300.0) * _h) if yp <= 300 else yp
+                        _x1 = int((xp / 300.0) * _w) if xp <= 300 else xp
+                        _bh = max(10, int(_h * BOX_HEIGHT_RATIO))
+                        _bw = max(20, int(_w * BOX_WIDTH_RATIO))
+                        _box = (_x1, _y1, min(_w, _x1 + _bw), min(_h, _y1 + _bh))
+                        _out = draw_textbox(_oim, _box, d_text, no_bg=True)
+                        _out.save(orig_p, quality=95, subsampling=0)
+                    if forced:
+                        log(f"⚠️ [Deferred] {fname} needCorrection=true, dicap paksa")
+                except Exception:
+                    pass
     except Exception:
         pass
 

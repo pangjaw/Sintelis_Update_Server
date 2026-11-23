@@ -198,14 +198,33 @@ flowchart TD
    - **Aturan 300×300 berlaku di semua jalur (Bagian K, 2026-11-20):** `merge_pdf_foto.py` punya `_normalize_stamp_source()` sendiri (module-level, dipakai sebelum `draw_textbox` saat deferred stamping) dan `fast_update_timemark.py` punya `_load_stamp_ready_clean()` (dipakai mode LaMa saat menyalin clean ke `dest_file`). Keduanya me-resize LANCZOS in-memory; **`.clean.jpg` di disk tidak pernah ditimpa**; clean non-persegi dibiarkan + log `PERLU CROP`. Default `yPos` Fast Update kini `220` (bukan `int(h*0.733)` = 219). 🛠️ Output lama yang masih 3048 px tidak diubah retroaktif — hanya berubah saat reprocess/merge.
    - **Posisi tanggal baku: `x = 14/300`, `y = 220/300`** (Bagian J, 2026-11-20). Sumber acuan = kartu galeri (`GalleryPanel.jsx:3729-3730`): `top: (yPos ?? 220)/300`, `left: (xPos ?? 14)/300`. `_standard_date_box()` di `edit_timemark_ide1.py:62` memakai `y1 = (220*h)//300` dan `x1 = int(w*0.047)` (=14 px pada 300) dan dipakai sebagai fallback `locate_date_box()` **serta** kotak mask LaMa. `get_text_box()` lama (`y2 = 0.82h`) sudah deprecated karena menaruh teks ~9 px lebih bawah dari kartu.
    - Deteksi guide/OCR tetap diprioritaskan; posisi `x/y` hasil deteksi itulah yang dipakai kartu (`meta.json`) dan engine, sehingga keduanya tetap sinkron. Sejak Bagian M2, teks **top-align** (`ty = sy1 + pad_y - bbox[1]`) dan pill ikut membesar bila band OCR lebih pendek dari glyph. Glyph atas hasil cap = `yPos + pad_y` (2 px pada 300×300); jangan kembali ke centering lama yang membuat glyph keluar pill.
+4. **Penghapusan teks lama = mask glif, BUKAN persegi box** (Bagian Z, 2026-11-23):
+   - `lama_inpaint()` menurunkan mask dari piksel glif: deviasi terhadap median cincin, clamp Otsu 18–60, `MORPH_CLOSE 7×5`, dilate `3×3` dua kali, lubang diisi `floodFill`. **Dilarang** mengembalikan mask persegi `box + pad_y 0,45·box_h` — dulu menghasilkan pita blur 44–75 px yang menelan baris alamat/koordinat.
+   - Setelah LaMa, jalankan `cv2.inpaint(..., TELEA, radius 3)` pada mask yang sama (penutup ghost LaMa bernilai 127–205).
+   - Retry residu **tidak** melebarkan box (box melebar ke atas akan menggeser label `N.txt` tiap run). Retry hanya `mask_grow=2`.
+   - `diffuse_fill` hanya dipakai bila LaMa mengembalikan `None`.
+5. **Verifikasi residu `_glyph_residual_ratio` wajib relatif, bukan absolut:**
+   - Ukur dari **high-pass lokal** (`GaussianBlur σ=3`), hanya piksel yang benar-benar berubah (`|out − src| ≥ 6`) dan searah simpangan asli, ambang 35% simpangan.
+   - **Dilarang** memakai sinyal `gray_out > 205`: pada latar terang ia menghitung latar hasil sebagai residu (JPL 28 rasio 0,84 padahal teks sudah hilang).
+   - Ambang: retry `0,12`, `needCorrection` `0,20`.
+6. **`.clean.jpg` adalah hasil bersih, bukan arsip sumber:** hanya disimpan bila `needCorrection = false`; bila beresidu, file lama **dihapus** (kalau tidak, run berikutnya memakai gambar ber-ghost sebagai dasar).
+7. **Label `N.txt`** ditulis dari box deteksi (tinggi `max(16, h·0,053)`), tidak dipotong paksa 16 px — label `bh 0,08` (=24 px pada 300) dulu kehilangan 8–10 px dasar glif sehingga residu.
+8. **Kecocokan `identifier` schedule vs nama folder foto wajib sama** (ditemukan 2026-11-23). `build_schedule_lookup()` memakai kunci `(btp, category, identifier, photo)`. Bila schedule menulis `JPL 27 CLT-BOO` tetapi folder foto `JPL 27 BOO-CLT`, lookup gagal dan engine diam-diam memakai `date.txt` lama — hasilnya cap tanggal bulan yang salah (kasus nyata: PDF Maret 2025 bercap September 2025). Saat memakai schedule dari bulan lain, **samakan `identifier` dengan nama folder foto** atau periksa `dateText` di `meta.json` sebelum merge.
+
 
 ---
 
 #### 📄 STEP 5: Penggabungan Kembali ke PDF (`merge_pdf_foto.py`)
-1. **In-Memory Replacer**:
-   - Menggantikan objek citra pada halaman dokumentasi foto PDF asli dengan citra baru bertimemark dari folder `04_photos_edited`.
+1. **Halaman foto lama DIHAPUS, bukan ditambal** (`_delete_photo_pages`, `merge_pdf_foto.py:449`):
+   - Layer 1: batas QR code — halaman setelah halaman checklist terakhir yang punya QR dihapus.
+   - Layer 2–4: header `FOTO`/`DOKUMENTASI`/`PENUNJANG`, heuristik `≥2 gambar`/`teks < 80 char + gambar`, fallback OCR untuk PDF hasil scan.
+   - Halaman foto baru dibangun ulang: **3 foto per aset** (`Foto 0%`/`50%`/`100%`, slot `31,5–180,3`, `210,4–359,2`, `389,8–538,6` pt), **4 aset per halaman**, ukuran A4 `595×842`.
+   - Konsekuensi yang benar: grid foto lama (mis. grid 9 foto dari produk lain) akan **hilang** dan diganti layout 3 foto standar. Ini perilaku yang diminta User, bukan regresi.
+   - Halaman 1 & 2 (checklist + lembar QR tanda tangan) dipertahankan apa adanya.
 2. **Output**:
    - Disimpan di folder `{export_root}/05_pdf_merged/` dengan nama yang sama dengan PDF sumber target.
+   - `doc.save(garbage=4, deflate=True, clean=True)` wajib.
+3. **Auto-koreksi `Jumlah Core`** untuk berkas `SERAT OPTIK`/`OTB` (`correct_serat_optik_cores.apply_core_correction`, dipanggil `merge_pdf_foto.py:1794-1803`): redaksi sel lalu tulis `target_core` dari database aset. Ini yang mengubah JPL 01/02 `12 → 48` saat merge.
 
 ---
 
