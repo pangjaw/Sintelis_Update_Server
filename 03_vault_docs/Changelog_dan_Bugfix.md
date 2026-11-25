@@ -2,6 +2,28 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-25 - Perbaikan Batas Sel Redaction & Alignment Center Ganti Resor (SELESAI, Task 1-2)
+
+Status: Task 1-2 `[x]` di `PROGRESS.md`. Verifikasi `py_compile` dan uji dry-run PDF lulus 100%.
+
+**Akar Masalah:**
+1. Kotak redaction pada Header sebelumnya di-hardcode ke `page.rect.width - 40` sehingga menyapu garis kolom `Diketahui oleh` / `PPKA` di kanannya. Posisi teks tercetak rata kiri dan terlalu naik ke atas garis.
+2. Kotak redaction pada Footer P3STE melebihi batas kotak catatan elektronik sehingga memotong garis vertikal `x=470.82` / `x=453.42` dan menimpa area QR Code. Selain itu, batas kanan tanda tangan yang terdeteksi salah meninggalkan residu kata ujung nama lama.
+
+**Solusi Diterapkan (`personnel_changer_engine.py`):**
+1. **Header (Titik 1):**
+   - Mendeteksi garis batas sel horizontal (`hdr_h_lines`) dan vertikal (`hdr_v_lines`) dari `p0.get_drawings()`.
+   - Menetapkan kotak redaction `Rect(x_cell_left + 1.5, y_cell_top + 1.5, x_cell_right - 1.5, y_cell_bot - 1.5)` dengan margin aman `1.5 pt` sehingga garis sel tabel utuh 100%.
+   - Mengatur posisi horizontal nama dan nomor SC menjadi **rata tengah (*center-aligned*)** di dalam sel dengan proteksi auto-shrink fontsize jika nama sangat panjang.
+   - Mengatur posisi vertikal teks tepat sejajar baseline tanda titik dua (`colon_span["origin"][1]`).
+2. **Footer (Titik 2 & 3):**
+   - Batas kanan redaction P3STE dipastikan berhenti sebelum garis kolom tanda tangan (`min(v_box_cands) - 1.5`) sehingga garis dan QR Code terlindungi penuh.
+   - Kotak redaction tanda tangan kanan bawah menyapu bersih seluruh sel `v_sign_left + 1.5 .. v_sign_right - 1.5` sehingga tidak ada residu nama lama, dan nama baru dicetak rata tengah sempurna terhadap kotak tanda tangan.
+
+**Hasil Verifikasi:**
+- `py -3.11 -m py_compile` sukses tanpa error.
+- Pengujian dry-run pada salinan `Batutulis` membuktikan Header dan Footer terganti bersih, rata tengah, tanpa residu, serta garis pembatas sel dan QR Code utuh.
+
 ## 2026-11-25 - Implementasi Fitur Opsi Ganti Resor ("Disetujui Oleh") di Menu Ubah Personil (SELESAI, Task 1-3)
 
 Status: Task 1-3 `[x]` di `PROGRESS.md`. Verifikasi `py_compile` dan `npm run build` sukses 100%.

@@ -225,6 +225,18 @@ def _replace_document_resor(doc: fitz.Document, resor_info: dict, font_name: str
     # ==================== TITIK 1: HEADER HALAMAN 0 ====================
     p0 = doc[0]
     blocks0 = p0.get_text("dict").get("blocks", [])
+
+    # Kumpulkan garis vektor pembatas sel header (y < 220)
+    hdr_v_lines = set()
+    hdr_h_lines = set()
+    for d in p0.get_drawings():
+        r = d.get("rect")
+        if r and r.y0 < 220:
+            if r.width < 2.0 and r.height > 15.0:
+                hdr_v_lines.add(round(r.x0, 2))
+            elif r.height < 2.0 and r.width > 20.0:
+                hdr_h_lines.add(round(r.y0, 2))
+
     dis_span = None
     for b in blocks0:
         for l in b.get("lines", []):
@@ -252,18 +264,26 @@ def _replace_document_resor(doc: fitz.Document, resor_info: dict, font_name: str
                 break
 
         if colon_span:
-            x_left = colon_span["bbox"][2] + 4.0
-            x_right = p0.rect.width - 40.0
-            for b in blocks0:
-                for l in b.get("lines", []):
-                    for s in l.get("spans", []):
-                        if abs((s["bbox"][1] + s["bbox"][3]) / 2.0 - y_c) < 12.0 and s["bbox"][0] > colon_span["bbox"][2] + 20.0:
-                            if any(k in s.get("text", "").upper() for k in ["PPKA", "DIKETAHUI", "PELAKSANA"]):
-                                x_right = min(x_right, s["bbox"][0] - 5.0)
+            # Batas sel nama pejabat (Titik 1):
+            # Garis vertikal di kanan tanda titik dua:
+            c_cand_right = [vx for vx in hdr_v_lines if vx > colon_span["bbox"][2] + 20.0]
+            x_cell_right = min(c_cand_right) if c_cand_right else colon_span["bbox"][2] + 120.0
+            
+            # Batas kiri sel (garis vertikal sebelum nilai nama, atau tepat di kanan colon):
+            c_cand_left = [vx for vx in hdr_v_lines if colon_span["bbox"][0] - 10.0 <= vx <= colon_span["bbox"][2] + 8.0]
+            x_cell_left = max(c_cand_left) if c_cand_left else colon_span["bbox"][2] + 2.0
 
-            rect_name = fitz.Rect(x_left, y_c - 6.5, x_right, y_c + 6.5)
+            # Batas horizontal sel nama:
+            h_top_cand = [hy for hy in hdr_h_lines if hy <= y_c]
+            h_bot_cand = [hy for hy in hdr_h_lines if hy >= y_c]
+            y_cell_top = max(h_top_cand) if h_top_cand else y_c - 12.0
+            y_cell_bot = min(h_bot_cand) if h_bot_cand else y_c + 12.0
+
+            # Margin aman 1.5 pt agar tidak menghapus garis pembatas sel
+            rect_name = fitz.Rect(x_cell_left + 1.5, y_cell_top + 1.5, x_cell_right - 1.5, y_cell_bot - 1.5)
             p0.add_redact_annot(rect_name, fill=(1, 1, 1))
 
+            # Deteksi baris NO. SC. di bawah Disetujui
             sc_lbl = None
             for b in blocks0:
                 for l in b.get("lines", []):
@@ -292,21 +312,58 @@ def _replace_document_resor(doc: fitz.Document, resor_info: dict, font_name: str
                         break
 
                 if colon_sc:
-                    x_sc_left = colon_sc["bbox"][2] + 4.0
-                    rect_sc = fitz.Rect(x_sc_left, y_sc - 6.5, x_right, y_sc + 6.5)
+                    sc_cand_right = [vx for vx in hdr_v_lines if vx > colon_sc["bbox"][2] + 20.0]
+                    x_sc_cell_right = min(sc_cand_right) if sc_cand_right else colon_sc["bbox"][2] + 120.0
+
+                    sc_cand_left = [vx for vx in hdr_v_lines if colon_sc["bbox"][0] - 10.0 <= vx <= colon_sc["bbox"][2] + 8.0]
+                    x_sc_cell_left = max(sc_cand_left) if sc_cand_left else colon_sc["bbox"][2] + 2.0
+
+                    h_sc_top = [hy for hy in hdr_h_lines if hy <= y_sc]
+                    h_sc_bot = [hy for hy in hdr_h_lines if hy >= y_sc]
+                    y_sc_top = max(h_sc_top) if h_sc_top else y_sc - 12.0
+                    y_sc_bot = min(h_sc_bot) if h_sc_bot else y_sc + 12.0
+
+                    rect_sc = fitz.Rect(x_sc_cell_left + 1.5, y_sc_top + 1.5, x_sc_cell_right - 1.5, y_sc_bot - 1.5)
                     p0.add_redact_annot(rect_sc, fill=(1, 1, 1))
 
             p0.apply_redactions()
-            y_base_header_name = dis_span["origin"][1] if "origin" in dis_span else y_c + 2.8
-            p0.insert_text((x_left + 2.0, y_base_header_name), nama_baru, **bold_kwargs)
 
+            # Tulis Nama Pejabat baru (Rata Tengah / Center-Aligned & Sejajar tanda titik dua)
+            y_base_header_name = colon_span["origin"][1] if "origin" in colon_span else y_c + 2.8
+            w_nama = _calc_w(nama_baru, 7.2)
+            avail_w_name = (x_cell_right - 1.5) - (x_cell_left + 1.5)
+            font_size_name = 7.2
+            if w_nama > avail_w_name - 4.0:
+                font_size_name = max(6.0, 7.2 * ((avail_w_name - 4.0) / w_nama))
+                w_nama = _calc_w(nama_baru, font_size_name)
+
+            x_center_name = (x_cell_left + 1.5) + (avail_w_name - w_nama) / 2.0
+            name_kwargs = dict(bold_kwargs)
+            name_kwargs["fontsize"] = font_size_name
+            p0.insert_text((max(x_cell_left + 2.0, x_center_name), y_base_header_name), nama_baru, **name_kwargs)
+
+            # Tulis Nomor SC baru (Rata Tengah / Center-Aligned & Sejajar tanda titik dua)
             if sc_lbl and colon_sc and no_sc_baru and no_sc_baru != "-":
-                y_base_sc = sc_lbl["origin"][1] if "origin" in sc_lbl else y_sc + 2.8
-                p0.insert_text((colon_sc["bbox"][2] + 6.0, y_base_sc), no_sc_baru, **bold_kwargs)
+                y_base_sc = colon_sc["origin"][1] if "origin" in colon_sc else y_sc + 2.8
+                avail_w_sc = (x_sc_cell_right - 1.5) - (x_sc_cell_left + 1.5)
+                w_sc = _calc_w(no_sc_baru, 7.2)
+                x_center_sc = (x_sc_cell_left + 1.5) + (avail_w_sc - w_sc) / 2.0
+                p0.insert_text((max(x_sc_cell_left + 2.0, x_center_sc), y_base_sc), no_sc_baru, **bold_kwargs)
 
     # ==================== TITIK 2 & 3: TANDA TANGAN & P3STE MOBILE ====================
     for page in doc:
         p_blocks = page.get_text("dict").get("blocks", [])
+
+        # Kumpulkan garis vertikal dan horizontal di halaman ini
+        p_v_lines = set()
+        p_h_lines = set()
+        for d in page.get_drawings():
+            r = d.get("rect")
+            if r:
+                if r.width < 2.0 and r.height > 15.0:
+                    p_v_lines.add(round(r.x0, 2))
+                elif r.height < 2.0 and r.width > 20.0:
+                    p_h_lines.add(round(r.y0, 2))
 
         # --- Titik 3: Catatan Elektronik P3STE Mobile ---
         for b in p_blocks:
@@ -332,7 +389,18 @@ def _replace_document_resor(doc: fitz.Document, resor_info: dict, font_name: str
                             final_nipp = f" {nipp_baru}" if nipp_baru else (f" {old_nipp}" if old_nipp else "")
                             t_new = f"{nama_baru}{final_nipp}{sisa}"
 
-                            rect_p3ste = fitz.Rect(target_span["bbox"][0] - 1.0, target_span["bbox"][1] - 0.5, page.rect.width - 30.0, target_span["bbox"][3] + 0.5)
+                            # Batas kanan aman catatan elektronik:
+                            # Harus berhenti sebelum garis pembatas kotak tanda tangan (x ≈ 453.42 atau 470.82)
+                            v_box_cands = [vx for vx in p_v_lines if vx > target_span["bbox"][0] + 50.0]
+                            max_safe_x = (min(v_box_cands) - 1.5) if v_box_cands else min(452.0, page.rect.width - 140.0)
+
+                            # Redact seluruh teks lama di kanan kata 'oleh' sampai batas sel kiri kotak tanda tangan
+                            rect_p3ste = fitz.Rect(
+                                target_span["bbox"][0] - 1.0,
+                                target_span["bbox"][1] - 1.0,
+                                max(target_span["bbox"][2] + 4.0, max_safe_x),
+                                target_span["bbox"][3] + 1.0
+                            )
                             page.add_redact_annot(rect_p3ste, fill=(1, 1, 1))
                             page.apply_redactions()
 
@@ -359,16 +427,25 @@ def _replace_document_resor(doc: fitz.Document, resor_info: dict, font_name: str
                                                 name_spans.append(s2)
 
                         if name_spans:
-                            min_x = min(s2["bbox"][0] for s2 in name_spans) - 2.0
-                            max_x = max(s2["bbox"][2] for s2 in name_spans) + 2.0
+                            # Cari batas kolom tanda tangan dari garis vektor
+                            # Batas kiri kolom tanda tangan: garis terdekat di sebelah kiri label (x ≈ 453.42 atau 470.82)
+                            sign_left_cand = [vx for vx in p_v_lines if vx <= lbl_bbox[0] + 5.0 and vx >= lbl_bbox[0] - 40.0]
+                            # Batas kanan kolom tanda tangan: garis terdekat di kanan tepi kanan nama/label (x ≈ 565.65)
+                            max_name_x = max(s2["bbox"][2] for s2 in name_spans)
+                            sign_right_cand = [vx for vx in p_v_lines if vx >= max_name_x - 5.0]
+
+                            v_sign_left = max(sign_left_cand) if sign_left_cand else (lbl_bbox[0] - 25.0)
+                            v_sign_right = min(sign_right_cand) if sign_right_cand else page.rect.width - 25.0
+
+                            # Redact dari batas kiri kotak tanda tangan sampai batas kanan kotak tanda tangan
                             min_y = min(s2["bbox"][1] for s2 in name_spans) - 1.0
                             max_y = max(s2["bbox"][3] for s2 in name_spans) + 1.0
 
-                            rect_sign = fitz.Rect(min_x, min_y, max_x, max_y)
+                            rect_sign = fitz.Rect(v_sign_left + 1.5, min_y, v_sign_right - 1.5, max_y)
                             page.add_redact_annot(rect_sign, fill=(1, 1, 1))
                             page.apply_redactions()
 
-                            center_x = (lbl_bbox[0] + lbl_bbox[2]) / 2.0
+                            center_x = (v_sign_left + v_sign_right) / 2.0
                             split_lines = _split_name_for_signature(nama_baru, max_w=85.0, calc_w_fn=lambda txt: _calc_w(txt, 7.2))
                             line_h = 9.0
 
