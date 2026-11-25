@@ -28,6 +28,22 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
   const [targetEmployeesByDate, setTargetEmployeesByDate] = useState({});
   const [activeDateKey, setActiveDateKey] = useState('__ALL__');
 
+  // Opsi Ganti Resor / Disetujui Oleh (Opsional, dari Preset Profil)
+  const [selectedResorPresetId, setSelectedResorPresetId] = useState('');
+
+  const selectedResorObj = useMemo(() => {
+    if (!selectedResorPresetId) return null;
+    const p = presets.find(pr => pr.id === selectedResorPresetId);
+    if (p && p.data && p.data.resor && p.data.resor.nama) {
+      return {
+        nama: p.data.resor.nama.trim().toUpperCase(),
+        no_sc: (p.data.resor.no_sc || '').trim().toUpperCase(),
+        nipp: (p.data.resor.nipp || '').trim()
+      };
+    }
+    return null;
+  }, [selectedResorPresetId, presets]);
+
   const uniqueDates = useMemo(() => {
     const counts = new Map();
     items.forEach(it => {
@@ -340,18 +356,21 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
   const selectedCount = useMemo(() => items.filter(i => i.selected).length, [items]);
   const allSelectedHaveTargets = useMemo(() => {
     const sel = items.filter(i => i.selected);
-    return sel.length > 0 && sel.every(i => getEffectiveEmployees(i).length > 0);
-  }, [items, getEffectiveEmployees]);
+    if (sel.length === 0) return false;
+    // Boleh eksekusi bila setiap item memiliki personil pelaksana ATAU pengguna memilih Resor pengganti
+    if (selectedResorObj) return true;
+    return sel.every(i => getEffectiveEmployees(i).length > 0);
+  }, [items, getEffectiveEmployees, selectedResorObj]);
 
   // 11. Eksekusi Pengubahan Personil PDF
   const handleExecute = async () => {
     const selectedItems = items.filter(i => i.selected);
     if (selectedItems.length === 0) {
-      alert('Silakan pilih minimal 1 berkas PDF yang akan diubah personilnya!');
+      alert('Silakan pilih minimal 1 berkas PDF yang akan diubah!');
       return;
     }
     const missingTargets = selectedItems.filter(i => getEffectiveEmployees(i).length === 0);
-    if (missingTargets.length > 0) {
+    if (!selectedResorObj && missingTargets.length > 0) {
       alert(`Masih ada ${missingTargets.length} berkas terpilih yang belum memiliki personil target (atur pada "Semua Tanggal (Default)" atau per tanggalnya)!`);
       return;
     }
@@ -368,7 +387,8 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
           path: i.path,
           employees: getEffectiveEmployees(i).map(e => ({ nama: e.nama, no_sc: e.no_sc, nipp: e.nipp }))
         })),
-        employees: targetEmployees.map(e => ({ nama: e.nama, no_sc: e.no_sc, nipp: e.nipp }))
+        employees: targetEmployees.map(e => ({ nama: e.nama, no_sc: e.no_sc, nipp: e.nipp })),
+        resor: selectedResorObj
       };
 
       const res = await fetch('/api/personnel-changer/apply', {
@@ -387,10 +407,12 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
         setItems(prev => prev.map(i => {
           const r = resultMap[i.path];
           if (r) {
-            const appliedStr = getEffectiveEmployees(i).map(e => e.nama).join(', ');
+            const appliedEmps = getEffectiveEmployees(i).map(e => e.nama);
+            const appliedStr = appliedEmps.length > 0 ? appliedEmps.join(', ') : i.personnel_str;
             return {
               ...i,
               personnel_str: r.ok ? appliedStr : i.personnel_str,
+              detected_resor: (r.ok && selectedResorObj) ? selectedResorObj.nama : i.detected_resor,
               execution_status: r.ok ? 'success' : 'error',
               error_msg: r.error
             };
@@ -400,7 +422,8 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
 
         setFeedback({
           type: 'success',
-          text: `🎉 Selesai! Berhasil memperbarui personil & nomor SC pada ${data.success_count || 0} berkas PDF.` +
+          text: `🎉 Selesai! Berhasil memperbarui dokumen pada ${data.success_count || 0} berkas PDF.` +
+                (selectedResorObj ? ` Pejabat Resor diset ke "${selectedResorObj.nama}".` : '') +
                 (data.error_count > 0 ? ` (${data.error_count} berkas gagal)` : '')
         });
       } else {
@@ -823,6 +846,84 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
             maxHeight: '360px'
           }}
         >
+          {/* OPSI GANTI RESOR (DISETUJUI OLEH) */}
+          <div
+            style={{
+              padding: '0.65rem 0.85rem',
+              borderRadius: '8px',
+              background: 'rgba(56, 189, 248, 0.08)',
+              border: '1px solid rgba(56, 189, 248, 0.25)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.4rem'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0284c7' }}>
+                🏢 Ganti Resor / Pejabat Penyetuju (Opsional)
+              </span>
+              {selectedResorObj && (
+                <span style={{ fontSize: '0.7rem', fontWeight: 600, color: '#0284c7', background: 'rgba(56, 189, 248, 0.15)', padding: '0.1rem 0.4rem', borderRadius: '4px' }}>
+                  Akan Diubah
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              <select
+                value={selectedResorPresetId}
+                onChange={e => setSelectedResorPresetId(e.target.value)}
+                style={{
+                  flex: 1,
+                  minWidth: '220px',
+                  padding: '0.35rem 0.6rem',
+                  fontSize: '0.775rem',
+                  borderRadius: '6px',
+                  border: '1px solid var(--border-color)',
+                  background: 'var(--bg-secondary)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <option value="">— Tetap (Jangan Ubah Pejabat Resor) —</option>
+                {presets
+                  .filter(p => p.data && p.data.resor && p.data.resor.nama)
+                  .map(p => (
+                    <option key={`resor_opt_${p.id}`} value={p.id}>
+                      {p.name} — {p.data.resor.nama}
+                    </option>
+                  ))}
+              </select>
+              {selectedResorPresetId && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedResorPresetId('')}
+                  style={{
+                    padding: '0.3rem 0.6rem',
+                    fontSize: '0.725rem',
+                    borderRadius: '5px',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-secondary)',
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer'
+                  }}
+                  title="Batalkan perubahan pejabat resor"
+                >
+                  ✕ Batal
+                </button>
+              )}
+            </div>
+            {selectedResorObj ? (
+              <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
+                Mengganti <em>Disetujui oleh</em> menjadi: <strong style={{ color: 'var(--text-primary)' }}>{selectedResorObj.nama}</strong>
+                {selectedResorObj.no_sc && selectedResorObj.no_sc !== '-' ? ` • SC: ${selectedResorObj.no_sc}` : ''}
+                {selectedResorObj.nipp && selectedResorObj.nipp !== '-' ? ` • NIPP: ${selectedResorObj.nipp}` : ''}
+              </div>
+            ) : (
+              <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
+                Pejabat penyetuju pada Header, Tanda Tangan, dan P3STE akan tetap mempertahankan nama lama dari berkas PDF.
+              </div>
+            )}
+          </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-primary)' }}>
               🎯 Target Personil Formulir (Halaman 1)

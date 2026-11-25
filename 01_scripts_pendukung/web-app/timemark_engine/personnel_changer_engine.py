@@ -110,6 +110,281 @@ def _get_page1_font(doc: fitz.Document = None):
     return "DejaVuSans-Bold", None
 
 
+def extract_resor_from_pdf(doc: fitz.Document) -> dict:
+    """
+    Mengekstrak informasi pejabat penyetuju (Kepala UPT Resor) dari dokumen PDF.
+    Mengembalikan dict {"nama": "...", "no_sc": "..."}.
+    """
+    res = {"nama": "-", "no_sc": "-"}
+    if len(doc) == 0:
+        return res
+
+    p0 = doc[0]
+    blocks = p0.get_text("dict").get("blocks", [])
+    disetujui_span = None
+    for b in blocks:
+        for l in b.get("lines", []):
+            for s in l.get("spans", []):
+                if "disetujui" in s.get("text", "").lower() and s["bbox"][1] < 220:
+                    disetujui_span = s
+                    break
+            if disetujui_span:
+                break
+        if disetujui_span:
+            break
+
+    if disetujui_span:
+        y_c = (disetujui_span["bbox"][1] + disetujui_span["bbox"][3]) / 2.0
+        for b in blocks:
+            for l in b.get("lines", []):
+                for s in l.get("spans", []):
+                    if abs((s["bbox"][1] + s["bbox"][3]) / 2.0 - y_c) < 10.0 and s["bbox"][0] > disetujui_span["bbox"][2]:
+                        t = s.get("text", "").strip()
+                        if t and t != ":" and res["nama"] == "-":
+                            res["nama"] = t
+
+        for b in blocks:
+            for l in b.get("lines", []):
+                for s in l.get("spans", []):
+                    if "no. sc" in s.get("text", "").lower() and abs(s["bbox"][0] - disetujui_span["bbox"][0]) < 30.0:
+                        if 15.0 <= (s["bbox"][1] - disetujui_span["bbox"][1]) <= 55.0:
+                            y_sc = (s["bbox"][1] + s["bbox"][3]) / 2.0
+                            for b2 in blocks:
+                                for l2 in b2.get("lines", []):
+                                    for s2 in l2.get("spans", []):
+                                        if abs((s2["bbox"][1] + s2["bbox"][3]) / 2.0 - y_sc) < 8.0 and s2["bbox"][0] > s["bbox"][2]:
+                                            t_sc = s2.get("text", "").strip()
+                                            if t_sc and t_sc != ":" and res["no_sc"] == "-":
+                                                res["no_sc"] = t_sc
+    return res
+
+
+def _split_name_for_signature(name: str, max_w: float = 85.0, calc_w_fn=None) -> list[str]:
+    """
+    Memecah nama personil menjadi 1 atau 2 baris agar muat rapi di kolom tanda tangan kanan bawah.
+    """
+    words = name.strip().split()
+    if not words:
+        return []
+    if len(words) == 1:
+        return [name]
+    if calc_w_fn and calc_w_fn(name) <= max_w:
+        return [name]
+    if not calc_w_fn and len(name) * 4.2 <= max_w:
+        return [name]
+
+    best_split = [name]
+    best_diff = 9999.0
+    for i in range(1, len(words)):
+        l1 = " ".join(words[:i])
+        l2 = " ".join(words[i:])
+        w1 = calc_w_fn(l1) if calc_w_fn else len(l1) * 4.2
+        w2 = calc_w_fn(l2) if calc_w_fn else len(l2) * 4.2
+        if max(w1, w2) <= max_w * 1.25:
+            diff = abs(w1 - w2)
+            if diff < best_diff:
+                best_diff = diff
+                best_split = [l1, l2]
+    return best_split
+
+
+def _replace_document_resor(doc: fitz.Document, resor_info: dict, font_name: str, font_file: str, custom_font) -> bool:
+    """
+    Mengganti identitas pejabat penyetuju (Kepala UPT Resor) pada 3 titik PDF:
+    1. Header Halaman 0 (Nama di 'Disetujui oleh :' dan 'NO. SC. :')
+    2. Footer Tanda Tangan Kanan Bawah ('Disetujui Oleh:')
+    3. Catatan Elektronik P3STE Mobile ('menggunakan aplikasi P3STE Mobile oleh ...')
+    """
+    nama_baru = str(resor_info.get("nama", "")).strip().upper()
+    if not nama_baru:
+        return False
+
+    no_sc_baru = str(resor_info.get("no_sc", "")).strip().upper()
+    nipp_baru = str(resor_info.get("nipp", "")).strip()
+    if nipp_baru == "-":
+        nipp_baru = ""
+
+    def _calc_w(txt: str, fsize: float) -> float:
+        if custom_font:
+            try:
+                return custom_font.text_length(txt, fontsize=fsize)
+            except Exception:
+                pass
+        try:
+            return fitz.get_text_length(txt, fontname="hebo", fontsize=fsize)
+        except Exception:
+            return len(txt) * fsize * 0.55
+
+    bold_kwargs = {"fontsize": 7.2, "color": (0, 0, 0)}
+    if font_file:
+        bold_kwargs["fontfile"] = font_file
+        bold_kwargs["fontname"] = font_name
+    else:
+        bold_kwargs["fontname"] = "hebo"
+
+    # ==================== TITIK 1: HEADER HALAMAN 0 ====================
+    p0 = doc[0]
+    blocks0 = p0.get_text("dict").get("blocks", [])
+    dis_span = None
+    for b in blocks0:
+        for l in b.get("lines", []):
+            for s in l.get("spans", []):
+                if "disetujui" in s.get("text", "").lower() and s["bbox"][1] < 220:
+                    dis_span = s
+                    break
+            if dis_span:
+                break
+        if dis_span:
+            break
+
+    if dis_span:
+        y_c = (dis_span["bbox"][1] + dis_span["bbox"][3]) / 2.0
+        colon_span = None
+        for b in blocks0:
+            for l in b.get("lines", []):
+                for s in l.get("spans", []):
+                    if abs((s["bbox"][1] + s["bbox"][3]) / 2.0 - y_c) < 10.0 and s["bbox"][0] > dis_span["bbox"][2] and ":" in s.get("text", ""):
+                        colon_span = s
+                        break
+                if colon_span:
+                    break
+            if colon_span:
+                break
+
+        if colon_span:
+            x_left = colon_span["bbox"][2] + 4.0
+            x_right = p0.rect.width - 40.0
+            for b in blocks0:
+                for l in b.get("lines", []):
+                    for s in l.get("spans", []):
+                        if abs((s["bbox"][1] + s["bbox"][3]) / 2.0 - y_c) < 12.0 and s["bbox"][0] > colon_span["bbox"][2] + 20.0:
+                            if any(k in s.get("text", "").upper() for k in ["PPKA", "DIKETAHUI", "PELAKSANA"]):
+                                x_right = min(x_right, s["bbox"][0] - 5.0)
+
+            rect_name = fitz.Rect(x_left, y_c - 6.5, x_right, y_c + 6.5)
+            p0.add_redact_annot(rect_name, fill=(1, 1, 1))
+
+            sc_lbl = None
+            for b in blocks0:
+                for l in b.get("lines", []):
+                    for s in l.get("spans", []):
+                        if "no. sc" in s.get("text", "").lower() and abs(s["bbox"][0] - dis_span["bbox"][0]) < 30.0:
+                            if 15.0 <= (s["bbox"][1] - dis_span["bbox"][1]) <= 55.0:
+                                sc_lbl = s
+                                break
+                    if sc_lbl:
+                        break
+                if sc_lbl:
+                    break
+
+            colon_sc = None
+            if sc_lbl and no_sc_baru and no_sc_baru != "-":
+                y_sc = (sc_lbl["bbox"][1] + sc_lbl["bbox"][3]) / 2.0
+                for b in blocks0:
+                    for l in b.get("lines", []):
+                        for s in l.get("spans", []):
+                            if abs((s["bbox"][1] + s["bbox"][3]) / 2.0 - y_sc) < 8.0 and s["bbox"][0] > sc_lbl["bbox"][2] and ":" in s.get("text", ""):
+                                colon_sc = s
+                                break
+                        if colon_sc:
+                            break
+                    if colon_sc:
+                        break
+
+                if colon_sc:
+                    x_sc_left = colon_sc["bbox"][2] + 4.0
+                    rect_sc = fitz.Rect(x_sc_left, y_sc - 6.5, x_right, y_sc + 6.5)
+                    p0.add_redact_annot(rect_sc, fill=(1, 1, 1))
+
+            p0.apply_redactions()
+            y_base_header_name = dis_span["origin"][1] if "origin" in dis_span else y_c + 2.8
+            p0.insert_text((x_left + 2.0, y_base_header_name), nama_baru, **bold_kwargs)
+
+            if sc_lbl and colon_sc and no_sc_baru and no_sc_baru != "-":
+                y_base_sc = sc_lbl["origin"][1] if "origin" in sc_lbl else y_sc + 2.8
+                p0.insert_text((colon_sc["bbox"][2] + 6.0, y_base_sc), no_sc_baru, **bold_kwargs)
+
+    # ==================== TITIK 2 & 3: TANDA TANGAN & P3STE MOBILE ====================
+    for page in doc:
+        p_blocks = page.get_text("dict").get("blocks", [])
+
+        # --- Titik 3: Catatan Elektronik P3STE Mobile ---
+        for b in p_blocks:
+            for l in b.get("lines", []):
+                line_str = " ".join(s.get("text", "").strip() for s in l.get("spans", []) if s.get("text", "").strip())
+                if "p3ste mobile" in line_str.lower() and "oleh" in line_str.lower():
+                    spans = l.get("spans", [])
+                    oleh_idx = -1
+                    for idx, s in enumerate(spans):
+                        if "oleh" in s.get("text", "").lower():
+                            oleh_idx = idx
+                            break
+                    if oleh_idx >= 0 and oleh_idx + 1 < len(spans):
+                        target_span = spans[oleh_idx + 1]
+                        t_old = target_span.get("text", "")
+                        m = re.match(
+                            r"^(.+?)(?:\s+(\d{4,6}))?(\s+(?:Kepala\s+UPT\s+Resor|Quality\s+Controller|Manager|Supervisor|Junior\s+Supervisor|Ka\s+Resor).*)?$",
+                            t_old.strip(),
+                            re.I
+                        )
+                        if m:
+                            old_nm, old_nipp, sisa = m.group(1), m.group(2), m.group(3) or ""
+                            final_nipp = f" {nipp_baru}" if nipp_baru else (f" {old_nipp}" if old_nipp else "")
+                            t_new = f"{nama_baru}{final_nipp}{sisa}"
+
+                            rect_p3ste = fitz.Rect(target_span["bbox"][0] - 1.0, target_span["bbox"][1] - 0.5, page.rect.width - 30.0, target_span["bbox"][3] + 0.5)
+                            page.add_redact_annot(rect_p3ste, fill=(1, 1, 1))
+                            page.apply_redactions()
+
+                            p3ste_kwargs = dict(bold_kwargs)
+                            p3ste_kwargs["fontsize"] = target_span.get("size", 6.6)
+                            page.insert_text(target_span["origin"], t_new, **p3ste_kwargs)
+
+        p_blocks_fresh = page.get_text("dict").get("blocks", [])
+
+        # --- Titik 2: Tanda Tangan Kanan Bawah ('Disetujui Oleh:') ---
+        for b in p_blocks_fresh:
+            for l in b.get("lines", []):
+                for s in l.get("spans", []):
+                    t = s.get("text", "").strip().lower()
+                    if ("disetujui oleh:" in t or "disetujui oleh" in t) and s["bbox"][0] > 380:
+                        lbl_bbox = s["bbox"]
+                        name_spans = []
+                        for b2 in p_blocks_fresh:
+                            for l2 in b2.get("lines", []):
+                                for s2 in l2.get("spans", []):
+                                    if s2["bbox"][1] > lbl_bbox[3] and s2["bbox"][1] < lbl_bbox[3] + 90.0:
+                                        if s2["bbox"][0] >= lbl_bbox[0] - 60.0 and s2["bbox"][2] <= lbl_bbox[2] + 60.0:
+                                            if s2.get("text", "").strip():
+                                                name_spans.append(s2)
+
+                        if name_spans:
+                            min_x = min(s2["bbox"][0] for s2 in name_spans) - 2.0
+                            max_x = max(s2["bbox"][2] for s2 in name_spans) + 2.0
+                            min_y = min(s2["bbox"][1] for s2 in name_spans) - 1.0
+                            max_y = max(s2["bbox"][3] for s2 in name_spans) + 1.0
+
+                            rect_sign = fitz.Rect(min_x, min_y, max_x, max_y)
+                            page.add_redact_annot(rect_sign, fill=(1, 1, 1))
+                            page.apply_redactions()
+
+                            center_x = (lbl_bbox[0] + lbl_bbox[2]) / 2.0
+                            split_lines = _split_name_for_signature(nama_baru, max_w=85.0, calc_w_fn=lambda txt: _calc_w(txt, 7.2))
+                            line_h = 9.0
+
+                            if len(split_lines) == 1:
+                                w_line = _calc_w(split_lines[0], 7.2)
+                                page.insert_text((center_x - w_line / 2.0, max_y - 2.0), split_lines[0], **bold_kwargs)
+                            else:
+                                start_y = max_y - 2.0 - (len(split_lines) - 1) * line_h
+                                for l_idx, s_line in enumerate(split_lines):
+                                    w_line = _calc_w(s_line, 7.2)
+                                    curr_y = start_y + l_idx * line_h
+                                    page.insert_text((center_x - w_line / 2.0, curr_y), s_line, **bold_kwargs)
+
+    return True
+
+
 def extract_personnel_from_layout(page: fitz.Page) -> list[str]:
     """
     Mengekstrak nama-nama personil pelaksana dari Halaman 1 berdasarkan koordinat sel fisik
@@ -236,6 +511,10 @@ def scan_pdf_personnel(pdf_path: str) -> dict:
             if detected:
                 info["personnel_str"] = ", ".join(detected)
 
+            resor_dict = extract_resor_from_pdf(doc)
+            if resor_dict and resor_dict.get("nama") != "-":
+                info["detected_resor"] = resor_dict["nama"]
+
         doc.close()
     except Exception as e:
         info["status"] = "error"
@@ -244,11 +523,218 @@ def scan_pdf_personnel(pdf_path: str) -> dict:
     return info
 
 
-def apply_personnel_change(pdf_path: str, employees: list[dict]) -> dict:
+def _apply_employees_to_page1(doc: fitz.Document, clean_employees: list[dict], font_name: str, font_file: str, custom_font) -> bool:
+    """Helper internal untuk menulis ulang tabel personil pelaksana di Halaman 1."""
+    if not clean_employees or len(doc) == 0:
+        return True
+
+    page = doc[0]
+
+    # Kumpulkan spans pada halaman 1
+    spans = []
+    for b in page.get_text("dict").get("blocks", []):
+        if "lines" in b:
+            for l in b["lines"]:
+                for s in l.get("spans", []):
+                    if s.get("text", "").strip():
+                        spans.append(s)
+
+    # Cek apakah tata letak 2-Kolom Siemens
+    right_dila = next((s for s in spans if "DILAKSANAKAN" in s["text"].upper() and s["bbox"][0] > 350 and 150 <= s["bbox"][1] <= 260), None)
+
+    def _calc_w(txt: str, fsize: float) -> float:
+        if custom_font:
+            try:
+                return custom_font.text_length(txt, fontsize=fsize)
+            except Exception:
+                pass
+        try:
+            return fitz.get_text_length(txt, fontname="hebo", fontsize=fsize)
+        except Exception:
+            return len(txt) * fsize * 0.55
+
+    font_size_name = 7.8
+    font_size_sc = 7.0
+
+    insert_kwargs = {"fontsize": font_size_name, "color": (0, 0, 0), "fontname": font_name}
+    if font_file:
+        insert_kwargs["fontfile"] = font_file
+
+    insert_sc_kwargs = {"fontsize": font_size_sc, "color": (0, 0, 0), "fontname": font_name}
+    if font_file:
+        insert_sc_kwargs["fontfile"] = font_file
+
+    if right_dila:
+        # === TATA LETAK SIEMENS 2-KOLOM (AXLE COUNTER / WESEL SIEMENS) ===
+        left_dila = next((s for s in spans if "DILAKSANAKAN" in s["text"].upper() and s["bbox"][0] < 300 and 150 <= s["bbox"][1] <= 260), None)
+        left_sc = next((s for s in spans if "NO. SC" in s["text"].upper() and s["bbox"][0] < 300 and s["bbox"][1] > 220), None)
+        right_sc = next((s for s in spans if "NO. SC" in s["text"].upper() and s["bbox"][0] > 350 and s["bbox"][1] > 220), None)
+
+        y_dila_l = (left_dila["bbox"][1] + left_dila["bbox"][3]) / 2 if left_dila else 198.7
+        y_sc_l = (left_sc["bbox"][1] + left_sc["bbox"][3]) / 2 if left_sc else 262.0
+        y_dila_r = (right_dila["bbox"][1] + right_dila["bbox"][3]) / 2
+        y_sc_r = (right_sc["bbox"][1] + right_sc["bbox"][3]) / 2 if right_sc else 262.0
+
+        # Redact sel kiri (KAUR) dan kanan (PNC) dengan margin aman di dalam sel
+        page.add_redact_annot(fitz.Rect(249.0, 181.0, 369.0, 224.0), fill=(1, 1, 1))
+        page.add_redact_annot(fitz.Rect(249.0, 241.0, 369.0, 284.0), fill=(1, 1, 1))
+        page.add_redact_annot(fitz.Rect(463.0, 176.0, 564.0, 229.0), fill=(1, 1, 1))
+        page.add_redact_annot(fitz.Rect(463.0, 236.0, 564.0, 284.0), fill=(1, 1, 1))
+        page.apply_redactions()
+
+        # Personil 1 -> Sel Kiri (KAUR)
+        emp0 = clean_employees[0]
+        n0 = emp0["nama"]
+        sc0 = emp0["no_sc"]
+
+        w_n0 = _calc_w(n0, font_size_name)
+        x_n0 = 249.0 + (369.0 - 249.0 - w_n0) / 2
+        page.insert_text((x_n0, y_dila_l + font_size_name * 0.35), n0, **insert_kwargs)
+
+        w_sc0 = _calc_w(sc0, font_size_sc)
+        x_sc0 = 249.0 + (369.0 - 249.0 - w_sc0) / 2
+        page.insert_text((x_sc0, y_sc_l + font_size_sc * 0.35), sc0, **insert_sc_kwargs)
+
+        # Personil 2..N -> Sel Kanan (PNC)
+        pnc_emps = clean_employees[1:]
+        m = len(pnc_emps)
+        if m > 0:
+            for idx, emp in enumerate(pnc_emps):
+                nm = emp["nama"]
+                sc = emp["no_sc"]
+                if m == 1:
+                    y_nm = y_dila_r
+                    y_sc = y_sc_r
+                elif m == 2:
+                    y_nm = (y_dila_r - 9.0) + idx * 18.0
+                    y_sc = (y_sc_r - 9.0) + idx * 18.0
+                elif m == 3:
+                    y_nm = (y_dila_r - 15.5) + idx * 15.5
+                    y_sc = (y_sc_r - 15.5) + idx * 15.5
+                else:
+                    step = 44.0 / m
+                    y_nm = (y_dila_r - 20.0) + (idx + 0.5) * step
+                    y_sc = (y_sc_r - 20.0) + (idx + 0.5) * step
+
+                w_nm = _calc_w(nm, font_size_name)
+                x_nm = 463.0 + (564.0 - 463.0 - w_nm) / 2
+                page.insert_text((x_nm, y_nm + font_size_name * 0.35), nm, **insert_kwargs)
+
+                w_sc = _calc_w(sc, font_size_sc)
+                x_sc = 463.0 + (564.0 - 463.0 - w_sc) / 2
+                page.insert_text((x_sc, y_sc + font_size_sc * 0.35), sc, **insert_sc_kwargs)
+    else:
+        # === TATA LETAK STANDAR 1-KOLOM (WESEL, SINYAL, CTC-CTS, CATU DAYA, DLL.) ===
+        handled = False
+        if replace_page1_employee_names:
+            try:
+                handled = replace_page1_employee_names(doc, clean_employees, sc_only=False)
+            except Exception as ex:
+                print(f"[WARN] replace_page1_employee_names failed: {ex}, fallback to internal drawing-based layout")
+                handled = False
+
+        if not handled:
+            left_dila = next((s for s in spans if "DILAKSANAKAN" in s["text"].upper() and s["bbox"][0] < 300 and 150 <= s["bbox"][1] <= 260), None)
+            sc_label = next((s for s in spans if any(k in s["text"].upper() for k in ["NO. SC", "NO.SC", "SC"]) and s["bbox"][0] > 350 and 150 <= s["bbox"][1] <= 260), None)
+            if not left_dila:
+                left_dila = {"bbox": (196.6, 200.0, 250.1, 210.0), "text": "DILAKSANAKAN"}
+            if not sc_label:
+                sc_label = {"bbox": (407.4, 205.0, 436.5, 215.0), "text": "NO. SC."}
+
+            y_mid = (left_dila["bbox"][1] + left_dila["bbox"][3]) / 2
+            drawings = page.get_drawings()
+            h_lines = set()
+            v_lines = set()
+            for d in drawings:
+                r = d["rect"]
+                if r.width > 20 and r.height < 2 and (y_mid - 60 <= r.y0 <= y_mid + 60):
+                    h_lines.add(round(r.y0, 2))
+                elif r.height > 20 and r.width < 2 and (y_mid - 60 <= (r.y0 + r.y1) / 2 <= y_mid + 60):
+                    v_lines.add(round(r.x0, 2))
+
+            is_raster_table = False
+            if (len(h_lines) < 2 or len(v_lines) < 2) and detect_raster_table_lines:
+                r_h, r_v = detect_raster_table_lines(page, y_mid)
+                if len(r_h) >= 2:
+                    h_lines = set(r_h)
+                    is_raster_table = True
+                if len(r_v) >= 2:
+                    v_lines = set(r_v)
+                    is_raster_table = True
+
+            sorted_h = sorted(h_lines)
+            sorted_v = sorted(v_lines)
+            top_lines = [y for y in sorted_h if y <= y_mid]
+            bottom_lines = [y for y in sorted_h if y >= y_mid]
+            y_top = max(top_lines) if top_lines else y_mid - 25.0
+            y_bottom = min(bottom_lines) if bottom_lines else y_mid + 35.0
+
+            cand_nl = [x for x in sorted_v if 245 <= x <= 275]
+            cand_nr = [x for x in sorted_v if 375 <= x <= 405]
+            cand_sl = [x for x in sorted_v if 455 <= x <= 475]
+            cand_sr = [x for x in sorted_v if 555 <= x <= 575]
+
+            if cand_nl and cand_nr:
+                x_name_left = max(cand_nl)
+                x_name_right = min(cand_nr)
+            else:
+                v_between = [x for x in sorted_v if left_dila["bbox"][0] <= x <= sc_label["bbox"][2]]
+                if len(v_between) >= 2:
+                    x_name_left, x_name_right = v_between[-2], v_between[-1]
+                else:
+                    x_name_left, x_name_right = 267.77, 389.80
+
+            if cand_sl and cand_sr:
+                x_sc_left = max(cand_sl)
+                x_sc_right = min(cand_sr)
+            else:
+                v_right = [x for x in sorted_v if x >= sc_label["bbox"][0] - 5.0]
+                if len(v_right) >= 2:
+                    x_sc_left, x_sc_right = v_right[-2], v_right[-1]
+                else:
+                    x_sc_left, x_sc_right = 467.82, 563.50
+
+            y_t_safe = y_top + 1.5
+            y_b_safe = y_bottom - 1.5
+            sc_r_bound = (max(x_sc_right, 564.0) if is_raster_table else x_sc_right) - 1.5
+            rect_sc = fitz.Rect(x_sc_left + 1.5, y_t_safe, sc_r_bound, y_b_safe)
+            rect_names = fitz.Rect(x_name_left + 1.5, y_t_safe, x_name_right - 1.5, y_b_safe)
+
+            page.add_redact_annot(rect_names, fill=(1, 1, 1))
+            page.add_redact_annot(rect_sc, fill=(1, 1, 1))
+            page.apply_redactions()
+
+            if is_raster_table:
+                page.draw_line((x_sc_right + 2.5, y_top), (x_sc_right + 2.5, y_bottom), color=(0, 0, 0), width=0.6)
+
+            num_rows = len(clean_employees)
+            avail_h = (y_bottom - 1.0) - (y_top + 1.0)
+            row_h = avail_h / (num_rows + 1)
+
+            for idx, emp in enumerate(clean_employees):
+                nm = emp["nama"]
+                sc = emp["no_sc"]
+                y_row_center = (y_top + 1.0) + (idx + 1) * row_h
+                y_base_name = y_row_center + (font_size_name * 0.36)
+                y_base_sc = y_row_center + (font_size_sc * 0.36)
+
+                w_nm = _calc_w(nm, font_size_name)
+                x_name_pos = max(x_name_left + 2.0, (x_name_left + x_name_right) / 2 - w_nm / 2)
+                page.insert_text((x_name_pos, y_base_name), nm, **insert_kwargs)
+
+                w_sc = _calc_w(sc, font_size_sc)
+                x_sc_pos = max(x_sc_left + 2.0, (x_sc_left + x_sc_right) / 2 - w_sc / 2)
+                page.insert_text((x_sc_pos, y_base_sc), sc, **insert_sc_kwargs)
+
+    return True
+
+
+def apply_personnel_change(pdf_path: str, employees: list[dict] = None, resor: dict = None) -> dict:
     """
     Menerapkan perubahan personil dan nomor SC baru pada berkas PDF secara in-place overwrite.
     Mendukung tata letak Siemens 2-kolom dan Standar 1-kolom.
-    employees: list of dict [{"nama": "...", "no_sc": "..."}, ...]
+    employees: list of dict [{"nama": "...", "no_sc": "..."}, ...] (opsional jika resor diisi)
+    resor: dict {"nama": "...", "no_sc": "...", "nipp": "..."} (opsional jika employees diisi)
     """
     res = {
         "ok": False,
@@ -273,8 +759,19 @@ def apply_personnel_change(pdf_path: str, employees: list[dict]) -> dict:
                 "nipp": str(emp.get("nipp", "-")).strip()
             })
 
-    if not clean_employees:
-        res["error"] = "Tidak ada nama personil valid yang ditentukan"
+    # Bersihkan input resor
+    clean_resor = None
+    if resor and isinstance(resor, dict):
+        r_nama = str(resor.get("nama", "")).strip().upper()
+        if r_nama:
+            clean_resor = {
+                "nama": r_nama,
+                "no_sc": str(resor.get("no_sc", "")).strip().upper(),
+                "nipp": str(resor.get("nipp", "")).strip()
+            }
+
+    if not clean_employees and not clean_resor:
+        res["error"] = "Tidak ada personil pelaksana maupun pejabat resor yang ditentukan"
         return res
 
     temp_path = pdf_path + f".tmp_{os.getpid()}"
@@ -286,20 +783,6 @@ def apply_personnel_change(pdf_path: str, employees: list[dict]) -> dict:
             res["error"] = "Dokumen PDF kosong"
             return res
 
-        page = doc[0]
-
-        # Kumpulkan spans pada halaman 1
-        spans = []
-        for b in page.get_text("dict").get("blocks", []):
-            if "lines" in b:
-                for l in b["lines"]:
-                    for s in l.get("spans", []):
-                        if s.get("text", "").strip():
-                            spans.append(s)
-
-        # Cek apakah tata letak 2-Kolom Siemens
-        right_dila = next((s for s in spans if "DILAKSANAKAN" in s["text"].upper() and s["bbox"][0] > 350 and 150 <= s["bbox"][1] <= 260), None)
-
         font_name, font_file = _get_page1_font(doc)
         custom_font = None
         if font_file and os.path.isfile(font_file):
@@ -308,193 +791,13 @@ def apply_personnel_change(pdf_path: str, employees: list[dict]) -> dict:
             except Exception:
                 custom_font = None
 
-        def _calc_w(txt: str, fsize: float) -> float:
-            if custom_font:
-                try:
-                    return custom_font.text_length(txt, fontsize=fsize)
-                except Exception:
-                    pass
-            try:
-                return fitz.get_text_length(txt, fontname="hebo", fontsize=fsize)
-            except Exception:
-                return len(txt) * fsize * 0.55
+        # 1. Terapkan penggantian pejabat penyetuju (Resor) jika diminta
+        if clean_resor:
+            _replace_document_resor(doc, clean_resor, font_name, font_file, custom_font)
 
-        font_size_name = 7.8
-        font_size_sc = 7.0
-
-        insert_kwargs = {"fontsize": font_size_name, "color": (0, 0, 0), "fontname": font_name}
-        if font_file:
-            insert_kwargs["fontfile"] = font_file
-
-        insert_sc_kwargs = {"fontsize": font_size_sc, "color": (0, 0, 0), "fontname": font_name}
-        if font_file:
-            insert_sc_kwargs["fontfile"] = font_file
-
-        if right_dila:
-            # === TATA LETAK SIEMENS 2-KOLOM (AXLE COUNTER / WESEL SIEMENS) ===
-            left_dila = next((s for s in spans if "DILAKSANAKAN" in s["text"].upper() and s["bbox"][0] < 300 and 150 <= s["bbox"][1] <= 260), None)
-            left_sc = next((s for s in spans if "NO. SC" in s["text"].upper() and s["bbox"][0] < 300 and s["bbox"][1] > 220), None)
-            right_sc = next((s for s in spans if "NO. SC" in s["text"].upper() and s["bbox"][0] > 350 and s["bbox"][1] > 220), None)
-
-            y_dila_l = (left_dila["bbox"][1] + left_dila["bbox"][3]) / 2 if left_dila else 198.7
-            y_sc_l = (left_sc["bbox"][1] + left_sc["bbox"][3]) / 2 if left_sc else 262.0
-            y_dila_r = (right_dila["bbox"][1] + right_dila["bbox"][3]) / 2
-            y_sc_r = (right_sc["bbox"][1] + right_sc["bbox"][3]) / 2 if right_sc else 262.0
-
-            # Redact sel kiri (KAUR) dan kanan (PNC) dengan margin aman di dalam sel
-            page.add_redact_annot(fitz.Rect(249.0, 181.0, 369.0, 224.0), fill=(1, 1, 1))
-            page.add_redact_annot(fitz.Rect(249.0, 241.0, 369.0, 284.0), fill=(1, 1, 1))
-            page.add_redact_annot(fitz.Rect(463.0, 176.0, 564.0, 229.0), fill=(1, 1, 1))
-            page.add_redact_annot(fitz.Rect(463.0, 236.0, 564.0, 284.0), fill=(1, 1, 1))
-            page.apply_redactions()
-
-            # Personil 1 -> Sel Kiri (KAUR)
-            emp0 = clean_employees[0]
-            n0 = emp0["nama"]
-            sc0 = emp0["no_sc"]
-
-            w_n0 = _calc_w(n0, font_size_name)
-            x_n0 = 249.0 + (369.0 - 249.0 - w_n0) / 2
-            page.insert_text((x_n0, y_dila_l + font_size_name * 0.35), n0, **insert_kwargs)
-
-            w_sc0 = _calc_w(sc0, font_size_sc)
-            x_sc0 = 249.0 + (369.0 - 249.0 - w_sc0) / 2
-            page.insert_text((x_sc0, y_sc_l + font_size_sc * 0.35), sc0, **insert_sc_kwargs)
-
-            # Personil 2..N -> Sel Kanan (PNC)
-            pnc_emps = clean_employees[1:]
-            m = len(pnc_emps)
-            if m > 0:
-                for idx, emp in enumerate(pnc_emps):
-                    nm = emp["nama"]
-                    sc = emp["no_sc"]
-                    if m == 1:
-                        y_nm = y_dila_r
-                        y_sc = y_sc_r
-                    elif m == 2:
-                        y_nm = (y_dila_r - 9.0) + idx * 18.0
-                        y_sc = (y_sc_r - 9.0) + idx * 18.0
-                    elif m == 3:
-                        y_nm = (y_dila_r - 15.5) + idx * 15.5
-                        y_sc = (y_sc_r - 15.5) + idx * 15.5
-                    else:
-                        step = 44.0 / m
-                        y_nm = (y_dila_r - 20.0) + (idx + 0.5) * step
-                        y_sc = (y_sc_r - 20.0) + (idx + 0.5) * step
-
-                    w_nm = _calc_w(nm, font_size_name)
-                    x_nm = 463.0 + (564.0 - 463.0 - w_nm) / 2
-                    page.insert_text((x_nm, y_nm + font_size_name * 0.35), nm, **insert_kwargs)
-
-                    w_sc = _calc_w(sc, font_size_sc)
-                    x_sc = 463.0 + (564.0 - 463.0 - w_sc) / 2
-                    page.insert_text((x_sc, y_sc + font_size_sc * 0.35), sc, **insert_sc_kwargs)
-        else:
-            # === TATA LETAK STANDAR 1-KOLOM (WESEL, SINYAL, CTC-CTS, CATU DAYA, DLL.) ===
-            # Prioritaskan pemanggilan replace_page1_employee_names dari employee_manager
-            handled = False
-            if replace_page1_employee_names:
-                try:
-                    handled = replace_page1_employee_names(doc, clean_employees, sc_only=False)
-                except Exception as ex:
-                    print(f"[WARN] replace_page1_employee_names failed: {ex}, fallback to internal drawing-based layout")
-                    handled = False
-
-            if not handled:
-                # Fallback algoritma deteksi garis dinamis page.get_drawings()
-                left_dila = next((s for s in spans if "DILAKSANAKAN" in s["text"].upper() and s["bbox"][0] < 300 and 150 <= s["bbox"][1] <= 260), None)
-                sc_label = next((s for s in spans if any(k in s["text"].upper() for k in ["NO. SC", "NO.SC", "SC"]) and s["bbox"][0] > 350 and 150 <= s["bbox"][1] <= 260), None)
-                if not left_dila:
-                    left_dila = {"bbox": (196.6, 200.0, 250.1, 210.0), "text": "DILAKSANAKAN"}
-                if not sc_label:
-                    sc_label = {"bbox": (407.4, 205.0, 436.5, 215.0), "text": "NO. SC."}
-
-                y_mid = (left_dila["bbox"][1] + left_dila["bbox"][3]) / 2
-                drawings = page.get_drawings()
-                h_lines = set()
-                v_lines = set()
-                for d in drawings:
-                    r = d["rect"]
-                    if r.width > 20 and r.height < 2 and (y_mid - 60 <= r.y0 <= y_mid + 60):
-                        h_lines.add(round(r.y0, 2))
-                    elif r.height > 20 and r.width < 2 and (y_mid - 60 <= (r.y0 + r.y1) / 2 <= y_mid + 60):
-                        v_lines.add(round(r.x0, 2))
-
-                is_raster_table = False
-                if (len(h_lines) < 2 or len(v_lines) < 2) and detect_raster_table_lines:
-                    r_h, r_v = detect_raster_table_lines(page, y_mid)
-                    if len(r_h) >= 2:
-                        h_lines = set(r_h)
-                        is_raster_table = True
-                    if len(r_v) >= 2:
-                        v_lines = set(r_v)
-                        is_raster_table = True
-
-                sorted_h = sorted(h_lines)
-                sorted_v = sorted(v_lines)
-                top_lines = [y for y in sorted_h if y <= y_mid]
-                bottom_lines = [y for y in sorted_h if y >= y_mid]
-                y_top = max(top_lines) if top_lines else y_mid - 25.0
-                y_bottom = min(bottom_lines) if bottom_lines else y_mid + 35.0
-
-                # Deteksi batas kolom Nama Personil dan Kolom NO. SC.
-                cand_nl = [x for x in sorted_v if 245 <= x <= 275]
-                cand_nr = [x for x in sorted_v if 375 <= x <= 405]
-                cand_sl = [x for x in sorted_v if 455 <= x <= 475]
-                cand_sr = [x for x in sorted_v if 555 <= x <= 575]
-
-                if cand_nl and cand_nr:
-                    x_name_left = max(cand_nl)
-                    x_name_right = min(cand_nr)
-                else:
-                    v_between = [x for x in sorted_v if left_dila["bbox"][0] <= x <= sc_label["bbox"][2]]
-                    if len(v_between) >= 2:
-                        x_name_left, x_name_right = v_between[-2], v_between[-1]
-                    else:
-                        x_name_left, x_name_right = 267.77, 389.80
-
-                if cand_sl and cand_sr:
-                    x_sc_left = max(cand_sl)
-                    x_sc_right = min(cand_sr)
-                else:
-                    v_right = [x for x in sorted_v if x >= sc_label["bbox"][0] - 5.0]
-                    if len(v_right) >= 2:
-                        x_sc_left, x_sc_right = v_right[-2], v_right[-1]
-                    else:
-                        x_sc_left, x_sc_right = 467.82, 563.50
-
-                # Safe margin 1.5pt dari seluruh garis sel tabel untuk mencegah bleed stroke shape putih
-                y_t_safe = y_top + 1.5
-                y_b_safe = y_bottom - 1.5
-                sc_r_bound = (max(x_sc_right, 564.0) if is_raster_table else x_sc_right) - 1.5
-                rect_sc = fitz.Rect(x_sc_left + 1.5, y_t_safe, sc_r_bound, y_b_safe)
-                rect_names = fitz.Rect(x_name_left + 1.5, y_t_safe, x_name_right - 1.5, y_b_safe)
-
-                page.add_redact_annot(rect_names, fill=(1, 1, 1))
-                page.add_redact_annot(rect_sc, fill=(1, 1, 1))
-                page.apply_redactions()
-
-                if is_raster_table:
-                    page.draw_line((x_sc_right + 2.5, y_top), (x_sc_right + 2.5, y_bottom), color=(0, 0, 0), width=0.6)
-
-                num_rows = len(clean_employees)
-                avail_h = (y_bottom - 1.0) - (y_top + 1.0)
-                row_h = avail_h / (num_rows + 1)
-
-                for idx, emp in enumerate(clean_employees):
-                    nm = emp["nama"]
-                    sc = emp["no_sc"]
-                    y_row_center = (y_top + 1.0) + (idx + 1) * row_h
-                    y_base_name = y_row_center + (font_size_name * 0.36)
-                    y_base_sc = y_row_center + (font_size_sc * 0.36)
-
-                    w_nm = _calc_w(nm, font_size_name)
-                    x_name_pos = max(x_name_left + 2.0, (x_name_left + x_name_right) / 2 - w_nm / 2)
-                    page.insert_text((x_name_pos, y_base_name), nm, **insert_kwargs)
-
-                    w_sc = _calc_w(sc, font_size_sc)
-                    x_sc_pos = max(x_sc_left + 2.0, (x_sc_left + x_sc_right) / 2 - w_sc / 2)
-                    page.insert_text((x_sc_pos, y_base_sc), sc, **insert_sc_kwargs)
+        # 2. Terapkan penggantian personil pelaksana jika diminta
+        if clean_employees:
+            _apply_employees_to_page1(doc, clean_employees, font_name, font_file, custom_font)
 
         # Simpan ke berkas sementara kemudian swap secara atomik
         doc.save(temp_path, garbage=3, deflate=True)

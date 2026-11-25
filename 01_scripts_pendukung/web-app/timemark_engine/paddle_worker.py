@@ -120,28 +120,11 @@ def detect(img_path):
             candidates.sort(key=lambda c: (c["score"], c["conf"]), reverse=True)
             best = candidates[0]
 
-            # ── Full Watermark Block Detection (Tanggal + Alamat + Koordinat + Logo) ──
-            # ponytail: hasil ini BELUM dipakai sebagai area inpainting. Penghapusan blok lengkap
-            # baru boleh aktif setelah aplikasi bisa menstempel ulang alamat/koordinat/Kode Foto.
-            # Kumpulkan seluruh teks di bawah baris tanggal yang merupakan bagian blok watermark
-            bx1, by1, bx2, by2 = best["box"]
-            block_lines = [
-                l for l in parsed_lines
-                if l["y1"] >= (by1 - h * 0.02) and l["y2"] <= h and l["x1"] <= max(bx2, w * 0.5)
-            ]
-            if block_lines:
-                full_x1 = max(0, int(min(min(l["x1"] for l in block_lines), bx1)))
-                full_y1 = max(0, int(min(min(l["y1"] for l in block_lines), by1)))
-                full_x2 = min(w, int(max(max(l["x2"] for l in block_lines), bx2)))
-                full_y2 = min(h, int(max(max(l["y2"] for l in block_lines), by2)))
-                full_box = [full_x1, full_y1, full_x2, full_y2]
-            else:
-                full_box = [bx1, by1, bx2, by2]
-
+            # Deteksi HANYA baris tanggal. Blok penuh (alamat/koordinat/logo) sengaja
+            # tidak dikirim agar tidak pernah dijadikan area inpainting.
             return {
                 "ok": True,
                 "box": best["box"],
-                "full_box": full_box,
                 "text": best["text"],
                 "conf": best["conf"]
             }

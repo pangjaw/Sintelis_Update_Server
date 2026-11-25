@@ -6657,6 +6657,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
             items = data.get("items", [])
             target_employees = data.get("employees", [])
+            target_resor = data.get("resor")
 
             results = []
             success_count = 0
@@ -6664,10 +6665,13 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
             for it in items:
                 pdf_path = it.get("path")
-                emp_list = it.get("employees") or target_employees
-                if not pdf_path or not emp_list:
+                emp_list = it.get("employees") if it.get("employees") is not None else target_employees
+                resor_info = it.get("resor") if it.get("resor") is not None else target_resor
+
+                if not pdf_path or (not emp_list and not resor_info):
                     continue
-                res = personnel_changer_engine.apply_personnel_change(pdf_path, emp_list)
+
+                res = personnel_changer_engine.apply_personnel_change(pdf_path, emp_list, resor=resor_info)
                 if res.get("ok"):
                     success_count += 1
                 else:

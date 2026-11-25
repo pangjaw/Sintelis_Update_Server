@@ -282,7 +282,7 @@ function InlineTimemarkBox({
       <span
         style={{
           fontFamily: '"Roboto", "Segoe UI", sans-serif',
-          fontSize: `${Math.round(cardHeight * 0.04)}px`, // Bagian N3: 290→12px, 220→9px
+          fontSize: 'clamp(9px, calc(7px + 0.2vw), 12px)', // Acuan E:\ — tidak ikut tinggi kartu
           fontWeight: 700,
           color: dragging ? '#38bdf8' : '#f8f8f8',
           textShadow: '0 1px 2px rgba(0,0,0,0.95), 0 0 1.5px #000',
@@ -3755,7 +3755,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                       fontFamily: '"Roboto", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif',
                       fontWeight: 700,
                       color: '#f8f8f8',
-                      fontSize: `${Math.max(9, Math.round((zoomImgH || 24) * 0.04))}px`,
+                      fontSize: 'clamp(14px, 1.8vw, 24px)', // Acuan E:\ — tidak ikut tinggi gambar zoom
                       lineHeight: 1.15,
                       textShadow: '0 1px 2px rgba(0, 0, 0, 0.95), 0 0 1.5px #000, 0 0 1px #000',
                       pointerEvents: 'none',
