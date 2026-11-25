@@ -1942,10 +1942,10 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         img_clean = Image.fromarray(arr_clean)
         img_clean.save(clean_path, quality=95, subsampling=0)
 
-        # Tempel teks timemark tepat pada posisi yang sama
-        img_out = draw_textbox(img_clean, block_box, timemark_text, no_bg=True)
+        # Virtual Layer: jangan membakar teks ke output. Simpan basis bersih ke
+        # output_path agar Galeri dapat menggeser kotak timemark (baked=False).
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        img_out.save(output_path, quality=95, subsampling=0)
+        img_clean.save(output_path, quality=95, subsampling=0)
 
         unedit_f = output_path.with_suffix(output_path.suffix + ".unedited")
         if unedit_f.exists():
@@ -1970,7 +1970,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
             folder_meta[pname]["ocrFailed"] = False
             folder_meta[pname]["needCorrection"] = False
             folder_meta[pname]["manualEdit"] = True
-            folder_meta[pname]["baked"] = True
+            folder_meta[pname]["baked"] = False
             folder_meta[pname]["detector"] = "lama_ai"
             folder_meta[pname]["dateText"] = timemark_text
             folder_meta[pname]["updatedAt"] = datetime.now().isoformat()

@@ -2,6 +2,19 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-26 - Schedule Mode 1 Folder, Filter `scheduler.py`, Virtual `eraseBehindBox`, Filter PDF Galeri & `Simpan & Merge PDF` (Task 1-5 SELESAI)
+
+Status: **Task 1-5 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_gallery_erase_before_20261126_002924\` (7 file target). Commit terakhir: `87541d4`. Rencana ini **belum di-commit** (menunggu instruksi User).
+
+**Akar masalah:** (1) Mode 1 Folder mengirim `targetDir = 7. JULI\FOTO` karena `TAB_GROUP.gallery='foto'`, sehingga `_resolve_target_schedule_file` tidak menemukan `schedule.json` di `aset 2` → `Menunggu Step 2 & 3`. (2) `scheduler.py:597` mengambil `btp` dari `pdf_info` padahal hanya ada di tiap `asset_items` → 565 aset ter-exclude tetap masuk jadwal. (3) `--erase-behind-box` membakar teks fisik & `baked: True` → `InlineTimemarkBox` merender `null`, kotak tidak bisa digeser. (4) Regex indeks Galeri wajib `/03_export_foto/` & sufiks `_DD-MM` saja, `source_files_map` scalar (multi-PDF timpa), kategori alias belum dinormalisasi, `remerge-single` lewat Tim_3/4 & `--schedule`.
+
+**Solusi diterapkan:**
+1. **Task 1:** `TimemarkModule.jsx` — `currentActiveTarget` Mode 1 Folder = `srcPath()`; `FOLDER SCHEDULE` mengikuti anchor; `gallery` RELEVANT + `schedule`. `GalleryPanel.jsx` — modal terima `targetDir`/`schedulePath`, payload `manual-edit`/remerge mengirim keduanya, `baked` dibaca dari respons, `cleanUrl` dipakai, filter dukung `sourceFiles[]`, `selectedFile` reset stasiun/kategori bila tak ada match. Verifikasi `build`/`lint` rc 0.
+2. **Task 2:** `edit_timemark_ide1.py` — jalur erase menyimpan basis bersih ke `output_path`, hapus `.unedited`, meta `baked: False`. `run_desktop_webview.py` — erase menyalin clean ke `out_target` + alt Tim_1..4 tanpa stamping, `baked: False`, `cleanUrl` bertimestamp. `py_compile` rc 0.
+3. **Task 3:** `scheduler.py:597` pakai `a.get("btp") or pdf_info...`; `pipeline_runner.py` — `raw_photos_dir = export_root` bila langsung ada `BTP*`, `use_multi_period` tidak dipaksa untuk PDF 1 bulan; `extract_pdf_dates.py` — normalisasi `CLT-BOO`↔`BOO-CLT` bersama `normalize_identifier`. `py_compile` rc 0.
+4. **Task 4:** `run_desktop_webview.py` — helper `_normalize_gallery_category`, `_strip_gallery_date_suffix`, `_canon_station_pair`; indeks schedule & CSV memakai helper; `local_csvs` ditambah `dir_raw`/induk; `sourceFiles` jadi `list[str]` multi-PDF; fallback `_resolve_target_schedule_file` ke folder/export_root (ketat saat `targetDir` eksplisit); `_handle_timemark_remerge_single` menambah Tim_3/4, `schedulePath`, normalisasi, dan `--schedule`. `py_compile` rc 0.
+5. **Task 5:** Skrip `%GEMINI%\scratch\verify_step23_gallery_erase.py` dijalankan pada `tempfile.TemporaryDirectory()` — 5 kelompok assert lulus: filter `btp` di `asset_items`, normalisasi stasiun simetris, `process_image(--erase-behind-box)` menghasilkan `baked=False` + `.clean.jpg`, CSV multi-PDF → `sourceFiles[]` + alias/sufiks, resolver schedule fallback aman. Skrip dihapus setelah uji. `py_compile`, Vite `build`, `lint` rc 0.
+
 ## 2026-11-25 - Filter Checkbox Step 5, `Proses LaMa AI` & Drag Modal (PLAN v2 lanjutan, Task 1-4 SELESAI)
 
 Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\planstep5_before_20261125_232618\` (5 file). Commit sebelumnya: `86ba623` (PLAN v2 sibling/OCR). Belum commit untuk rencana ini.
@@ -25,6 +38,53 @@ Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup awal: `%TEMP%\opencode\planv
 4. **Task 4 — audit UI & uji:** kontrak `GalleryPanel.jsx` sudah benar — `refreshSinglePhotoCard` menyebar `ocrFailed`/`needCorrection`/`stage`/`baked` dari backend; badge `⚠️ Gagal Ocr` memakai `meta.ocrFailed`; `FolderTreePanel.jsx` tidak menyimpan status foto. **Tidak ada perubahan UI.** Dua skrip assert-based di `%TEMP%\opencode\`: `planv2_test_engine.py` (helper validasi, abaikan `.txt` saudara gagal, 3 foto → `stage_fallback_skipped` + `.unedited` + tanpa `.txt`/`.clean`) dan `planv2_test_guards.py` (signature `(ok, stage)`, 6 kasus guard, `draw_textbox` kasus valid) — semua lulus. `npm run build` rc 0; `py -3.11 -m py_compile` seluruh file rc 0.
 
 Catatan: daemon resident port 58253 masih memuat modul lama, sehingga uji engine memanggil `process_image()` langsung agar kode Task 1 benar-benar ter-execute (bukan lewat daemon). Perlu restart daemon setelah kode ini dijalankan di produksi.
+
+## 2026-11-26 - Analisa Pipeline Step 2–3 Schedule & Kartu `JPL 27` "Belum ada tanggal" (Tahap A)
+
+Data Aktual Lapangan (`7. JULI\FOTO` & `7. JULI\SIAP DI OCR\aset 2`) via Sub-Agent `9fe68a29`:
+- `aset 2\schedule.json` **sebenarnya ada** (`mtime 00:20:36`, `526` entri termasuk `JPL 27 BOO-CLT` bertanggal `2025-07-07`), tetapi Galeri tetap menampilkan `Menunggu Step 2 & 3` & `Belum ada tanggal` (`meta.json` `JPL 27 BOO-CLT` bertulis `dateText: ""`).
+- `FOTO\logs\photo_selection.json` mengecualikan `565` aset (semua `79` aset `BTP JAK\AXC`), namun `aset 2\schedule.json` tetap memuat `143` entri `AXC` dan total `526` entri.
+- Terdeteksi pula ketidakcocokan tahun sumber foto vs PDF target: `pdf_photo_export_log.csv` berasal dari PDF tahun `2026` (`25-07-2026`), sedangkan PDF target di `aset 2` bertahun `2025` (`07-07-2025`).
+
+Akar Masalah Kode via Sub-Agent `6d0357ea`:
+1. **`TimemarkModule.jsx:33–36, 316–328, 339`:** Pada Mode 1 Folder, `TAB_GROUP.gallery = 'foto'` membuat `currentActiveTarget` mengirim `dirOf('foto')` (`7. JULI\FOTO`) sebagai `targetDir` ke `GalleryPanel`, bukan `srcPath()` (`aset 2`), sehingga `_resolve_target_schedule_file` (`run_desktop_webview.py:472–480`) langsung `return None` (`Menunggu Step 2 & 3` + `FOLDER SCHEDULE: menunggu sumber`).
+2. **`scheduler.py:597`:** Filter `--exclude-file` di Step 3 memakai `pdf_info.get("btp", "UNKNOWN")`, padahal key `"btp"` ada di `a["btp"]`, sehingga filter selalu mengirim `"UNKNOWN"` dan meloloskan seluruh `526` entri!
+3. **`pipeline_runner.py:523–527, 583–639` & `extract_pdf_dates.py:217–223`:** Pemaksaan `03_export_foto` kosong bila foto langsung di `BTP*`, potensi `schedules: []` pada `existing_workspaces` vs 1-bulan PDF, serta `JPL CLT-BOO` vs `BOO-CLT` belum disinkronkan.
+
+Seluruhnya telah disatukan ke `PLAN.md` & `PROGRESS.md` (Task 1–5). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-26 - Penambahan Analisa Jalur `Simpan & Merge PDF` ke PLAN (Tahap A)
+
+Celah yang ditemukan pada `handleSave(true)` (`GalleryPanel.jsx:601–611, 844–853, 3859`) & `_handle_timemark_remerge_single` (`run_desktop_webview.py:5822–5920`):
+1. `TimemarkEditorModal` belum menerima props `targetDir` & `schedulePath`, sehingga klik **`Simpan & Merge PDF`** tidak mengirim `targetDir` ke backend (gagal menemukan folder PDF custom seperti `aset 2`).
+2. `cand_asset_dirs` (`5842–5846`) hanya memeriksa root/`Tim_1`/`Tim_2` (kurang `Tim_3`/`Tim_4`).
+3. Fallback identifikasi PDF di `5870` masih memakai regex `r'_\d{2}-\d{2}$'` dan pemanggilan `merge_pdf_foto.py` (`5910–5916`) tidak meneruskan `--schedule`.
+
+Seluruhnya telah ditambahkan sebagai **Task 4** di `PLAN.md` & `PROGRESS.md`. Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-26 - Analisa Bug Kartu Foto Tidak Bisa Digeser Setelah Hapus Objek `eraseBehindBox` (Tahap A)
+
+Keluhan User (disertai screenshot `ZP 13 CLT`):
+- Setelah memakai fitur **"Hapus objek/tulisan lama di belakang posisi tanggal (LaMa AI)"** lalu kembali ke tampilan kartu foto Galeri, teks tanggal baru langsung muncul menempel di gambar tetapi kotak tanggal tidak muncul / tidak bisa digeser di kartu foto.
+
+Akar Masalah (terverifikasi di kode):
+1. **`edit_timemark_ide1.py:1946–1948, 1973`:** Cabang `--erase-behind-box` langsung memanggil `draw_textbox(img_clean, ..., no_bg=True)` ke `output_path` (`N.jpg`) dan menyetel `folder_meta[pname]["baked"] = True`, menyimpang dari Arsitektur Tanggal Kosong (Virtual Layer) LaMa AI (`2257–2265`).
+2. **`run_desktop_webview.py:5034–5053`:** Handler `/api/timemark/manual-edit` ikut memaksa `"baked": True if erase_behind else ...` dan mencap `alt_outs` secara fisik.
+3. **`GalleryPanel.jsx:243–245, 793, 869, 2831–2832`:** `handleSave` hardcoded `baked: true` di `onSaved`, sehingga `InlineTimemarkBox` merender `return null` (`if (photo?.meta?.baked)`) dan `targetCleanUrl` dimatikan di kartu foto Galeri.
+
+Rencana Aksi: Digabungkan dengan perbaikan Filter PDF `selectedFile` di `PLAN.md` & `PROGRESS.md` (Task 1–4). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-25 - Analisa Bug Filter Foto Berdasarkan PDF Tidak Bekerja di Galeri (Tahap A)
+
+Keluhan User (disertai screenshot Galeri `7. JULI/FOTO`, dropdown `PERAWATAN AXLE COUNTER ZP 22A ...` menampilkan `0 / 599 aset`):
+- Saat memilih berkas PDF tertentu di dropdown filter PDF Galeri (`selectedFile`), daftar aset menjadi kosong (`Tidak ada aset yang cocok`).
+
+Ringkasan Akar Masalah (terverifikasi di `run_desktop_webview.py` & `GalleryPanel.jsx`):
+1. **Parser CSV `sourceFiles` Wajib Segmen `/03_export_foto/` (`run_desktop_webview.py:3651–3662`):** Pada screenshot terlihat badge `Menunggu Step 2 & 3` (`loadedScheduleInfo` kosong), sehingga dropdown PDF berasal dari `pdf_photo_export_log.csv`. Karena folder User adalah `7. JULI/FOTO` (tanpa `/03_export_foto/`), regex `/(?:03_export_foto|03_photos_export)/...` di `:3652` selalu mengembalikan `None`. Selain itu `cat_source_files_map` / `source_files_map` menyimpan string tunggal yang saling menimpa antar-PDF (`:3657–3662`).
+2. **Strip Suffix Tanggal Terbatas & Tanpa Alias Kategori (`run_desktop_webview.py:3575, 3585, 3655, 3661, 3849–3865`):** Regex `r'_\d{2}-\d{2}$'` gagal mencocokkan folder/identifier bersufiks `_DD-MM-YYYY` atau `_partN`, dan lookup kategori belum menormalkan alias (`AXLE COUNTER`↔`AXC`, `PERAGA SINYAL`↔`SINYAL`, dll. seperti `masterAssets.js:775–794`).
+3. **Filter & Auto-Dropdown Frontend (`GalleryPanel.jsx:1902–1906, 2488–2494`):** `filteredAssets` hanya mengecek `a.sourceFile` tunggal, sementara dropdown `onChange` memaksa `setSelectedStation(match.btp)` & `setSelectedCategory(match.category)` yang berisiko menyaring keluar aset bila `btp` `"UNKNOWN"` / beda casing / lintas-BTP.
+
+Rencana Aksi: Tertuang di `PLAN.md` & `PROGRESS.md` (Task 1–3). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
 
 ## 2026-11-25 - Revisi PLAN v2 Berdasarkan Audit `temuan.md` (Step 5 Filter & Modal `eraseBehindBox`/Drag) (Tahap A)
 

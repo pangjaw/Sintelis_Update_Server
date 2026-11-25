@@ -457,6 +457,36 @@ def _asset_status_summary(path: str) -> dict:
     return result
 
 
+# Galeri: alias kategori & normalisasi suffix tanggal / pasangan stasiun.
+_GALLERY_CATEGORY_ALIASES = {
+    "PINTU_PERLINTASAN": "JPL", "PERLINTASAN": "JPL", "PINTU": "JPL",
+    "WESEL": "WES", "WESSEL": "WES", "SINYAL": "SIN", "AXC": "AXC",
+    "SERAT_OPTIK": "SERAT OPTIK", "FO": "SERAT OPTIK",
+}
+
+
+def _normalize_gallery_category(cat):
+    """Samakan alias kategori Galeri/schedule menjadi bentuk baku uppercase."""
+    c = " ".join((cat or "").strip().upper().split())
+    return _GALLERY_CATEGORY_ALIASES.get(c, c)
+
+
+def _strip_gallery_date_suffix(ident):
+    """Buang suffix tanggal/_partN dari identifier untuk pencocokan Galeri."""
+    s = (ident or "").strip().upper()
+    s = re.sub(r'_\d{2}-\d{2}(?:-\d{4})?$', '', s)
+    s = re.sub(r'_PART\d+$', '', s)
+    return " ".join(s.split())
+
+
+def _canon_station_pair(ident):
+    """Samakan pasangan kode stasiun: CLT-BOO == BOO-CLT."""
+    def _sort(m):
+        a, b = m.group(1), m.group(2)
+        return f"{min(a, b)}-{max(a, b)}"
+    return re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _sort, (ident or "").strip().upper())
+
+
 def _resolve_target_schedule_file(target_dir="", export_root="", schedule_param="", folder=""):
     """Pilih schedule.json secara ketat dari pilihan eksplisit atau DIR PDF Target saja."""
     sp = (schedule_param or "").strip().strip('"\'')
@@ -3579,11 +3609,11 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             if m_otb and m_otb.group(1) not in keys_to_index:
                                 keys_to_index.append(m_otb.group(1))
 
-                    item_cat_u = (item.get("category") or "").strip().upper()
+                    item_cat_u = _normalize_gallery_category(item.get("category"))
                     allow_bare_fallback = item_cat_u in ("", "UNKNOWN", "PTLS")
                     for ident_raw in keys_to_index:
-                        norm_id = " ".join(re.sub(r'_\d{2}-\d{2}$', '', ident_raw.strip().upper()).split())
-                        raw_id = ident_raw.strip().upper()
+                        norm_id = _canon_station_pair(_strip_gallery_date_suffix(ident_raw))
+                        raw_id = _canon_station_pair(" ".join(ident_raw.strip().upper().split()))
                         for idx_k in set([norm_id, raw_id]):
                             if item_cat_u:
                                 cat_k = (item_cat_u, idx_k)
@@ -3620,6 +3650,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             local_csvs = [
                 os.path.join(folder, "logs", "pdf_photo_export_log.csv"),
                 os.path.join(export_root, "logs", "pdf_photo_export_log.csv"),
+                os.path.join(dir_raw, "logs", "pdf_photo_export_log.csv"),
+                os.path.join(os.path.dirname(export_root), "logs", "pdf_photo_export_log.csv"),
             ]
             global_csv = os.path.join(BASE_DIR, "logs", "pdf_photo_export_log.csv")
             csv_candidates = [(p, False) for p in local_csvs] + [(global_csv, True)]
@@ -3649,17 +3681,32 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                                     source_files_list.append(p_pdf)
 
                                 out_norm = p_out.replace("\\", "/")
+                                def _add_src(key, pdf):
+                                    if not key or not pdf:
+                                        return
+                                    tgt = cat_source_files_map if isinstance(key, tuple) else source_files_map
+                                    bucket = tgt.setdefault(key, [])
+                                    if pdf not in bucket:
+                                        bucket.append(pdf)
+
+                                # Format lengkap: /03_export_foto/Tim/BTP/KAT/IDENT/file.jpg
                                 m_seg = re.search(r"/(?:03_export_foto|03_photos_export)/([^/]+)/([^/]+)/([^/]+)/[^/]+$", out_norm, re.IGNORECASE)
+                                # Fallback: 4 segmen akhir (BTP/KAT/IDENT/file.jpg)
+                                if not m_seg:
+                                    m_seg = re.search(r"/([^/]+)/([^/]+)/([^/]+)/[^/]+$", out_norm)
+                                    if m_seg:
+                                        m_seg = type("M", (), {"group": lambda self, i: m_seg.group(i + 1) if i >= 1 else m_seg.group(0)})()
                                 if m_seg:
-                                    o_cat = " ".join(m_seg.group(2).strip().upper().split())
-                                    o_det = " ".join(re.sub(r'_\d{2}-\d{2}$', '', m_seg.group(3).strip().upper()).split())
+                                    o_btp = m_seg.group(1)
+                                    o_cat = _normalize_gallery_category(m_seg.group(2))
+                                    o_det = _canon_station_pair(_strip_gallery_date_suffix(m_seg.group(3)))
                                     if o_cat and o_det:
-                                        cat_source_files_map[(o_cat, o_det)] = p_pdf
+                                        _add_src((o_cat, o_det), p_pdf)
                                     if o_det:
-                                        source_files_map[o_det] = p_pdf
+                                        _add_src(o_det, p_pdf)
                                 if p_name:
-                                    norm_p = " ".join(re.sub(r'_\d{2}-\d{2}$', '', p_name.strip().upper()).split())
-                                    source_files_map[norm_p] = p_pdf
+                                    norm_p = _canon_station_pair(_strip_gallery_date_suffix(p_name))
+                                    _add_src(norm_p, p_pdf)
                         if matched_rows > 0:
                             break
                     except Exception as e:
@@ -3857,12 +3904,19 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     or target_files_map.get(raw_detail)
                     or []
                 )
-                matching_source = (
-                    cat_source_files_map.get((cat_u_lookup, norm_detail))
-                    or cat_source_files_map.get((cat_u_lookup, raw_detail))
-                    or source_files_map.get(norm_detail)
-                    or source_files_map.get(raw_detail)
-                    or ""
+                # sourceFiles sekarang berupa DAFTAR (bisa multi-PDF per aset).
+                def _collect_src(*keys):
+                    out = []
+                    for k in keys:
+                        for p in (k or []):
+                            if p not in out:
+                                out.append(p)
+                    return out
+                matching_source = _collect_src(
+                    cat_source_files_map.get((cat_u_lookup, norm_detail)),
+                    cat_source_files_map.get((cat_u_lookup, raw_detail)),
+                    source_files_map.get(norm_detail),
+                    source_files_map.get(raw_detail),
                 )
 
                 sched_photo_map = {}
@@ -3988,7 +4042,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "relPath": rel_dir,
                     "dateText": date_text,
                     "targetFiles": matching_targets,
-                    "sourceFile": matching_source,
+                    "sourceFile": matching_source[0] if matching_source else "",
+                    "sourceFiles": matching_source,
                     "photos": photos,
                     "hasEdited": has_any_edited,
                     "isEdited": has_any_edited,
@@ -5020,26 +5075,34 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     os.path.join(photos_edited, "Tim_3", asset_rel, fname),
                     os.path.join(photos_edited, "Tim_4", asset_rel, fname)
                 ]
-                # Jika baru saja di-erase objek di belakang tanggal, salin .clean.jpg baru ke folder alt sebelum sinkronisasi
+                # Virtual Layer: bila objek di belakang tanggal dihapus, JANGAN membakar
+                # cap fisik. Salin basis bersih (.clean.jpg) ke out_target dan semua alt.
                 clean_src = os.path.join(os.path.dirname(out_target), f"{stem}.clean.jpg")
                 if erase_behind and os.path.isfile(clean_src):
+                    clean_target = clean_src  # cleanUrl segar untuk response
+                    try:
+                        shutil.copy2(clean_src, out_target)
+                    except Exception:
+                        pass
                     for ao in alt_outs:
                         ao_dir = os.path.dirname(ao)
-                        if ao_dir != os.path.dirname(out_target) and os.path.isdir(ao_dir):
+                        if os.path.isdir(ao_dir):
                             try:
                                 shutil.copy2(clean_src, os.path.join(ao_dir, f"{stem}.clean.jpg"))
+                                # Timpa juga foto utama di folder alt dengan basis bersih.
+                                shutil.copy2(clean_src, ao)
                             except Exception:
                                 pass
-
-                for ao in alt_outs:
-                    ao_clean = os.path.join(os.path.dirname(ao), f"{stem}.clean.jpg")
-                    if os.path.isfile(ao_clean):
-                        _stamp_clean_photo_direct(ao_clean, ao, p_date, final_x, final_y)
-                    elif not save_only and os.path.isfile(out_target) and ao != out_target and os.path.isdir(os.path.dirname(ao)):
-                        try:
-                            shutil.copy2(out_target, ao)
-                        except Exception:
-                            pass
+                else:
+                    for ao in alt_outs:
+                        ao_clean = os.path.join(os.path.dirname(ao), f"{stem}.clean.jpg")
+                        if os.path.isfile(ao_clean):
+                            _stamp_clean_photo_direct(ao_clean, ao, p_date, final_x, final_y)
+                        elif not save_only and os.path.isfile(out_target) and ao != out_target and os.path.isdir(os.path.dirname(ao)):
+                            try:
+                                shutil.copy2(out_target, ao)
+                            except Exception:
+                                pass
 
                 meta_saved[fname] = {
                     **ex_item,
@@ -5050,7 +5113,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "yPos": final_y,
                     "xPos": final_x,
                     "manualEdit": True,
-                    "baked": True if erase_behind else ex_item.get("baked", False),
+                    "baked": False if erase_behind else ex_item.get("baked", False),
                     "detector": "lama_ai" if erase_behind else (detector or ex_item.get("detector", "paddle_ocr")),
                     "timestamp": time.time(),
                     "updatedAt": datetime.now().isoformat()
@@ -5094,7 +5157,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 "yPos": final_y if 'final_y' in locals() else y_pos,
                 "meta": (meta_saved.get(fname) if ('meta_saved' in locals() and fname in meta_saved)
                          else (meta_saved if 'meta_saved' in locals() and len(meta_saved) == 1 else {})),
-                "cleanUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(_clean_target)}"
+                "cleanUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(_clean_target)}&t={int(time.time())}"
                              if _clean_target and os.path.isfile(_clean_target) else None),
                 "hasClean": bool(_clean_target and os.path.isfile(_clean_target)),
             })
@@ -5830,8 +5893,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             base_dir = data.get("baseExportDir") or data.get("folder") or ""
             target_dir = data.get("targetDir") or ""
             merged_dir = data.get("mergedDir") or ""
+            schedule_param = data.get("schedulePath") or ""
 
             export_root, _, photos_edited = _resolve_photo_directories(base_dir)
+            sched_path = _resolve_target_schedule_file(
+                target_dir=target_dir, export_root=export_root, schedule_param=schedule_param
+            )
 
             # Pastikan seluruh foto editan ter-stamp dari clean base sebelum digabung ke PDF
             cand_asset_dirs = []
@@ -5842,7 +5909,9 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 cand_asset_dirs.extend([
                     os.path.join(photos_edited, a_rel),
                     os.path.join(photos_edited, "Tim_1", a_rel),
-                    os.path.join(photos_edited, "Tim_2", a_rel)
+                    os.path.join(photos_edited, "Tim_2", a_rel),
+                    os.path.join(photos_edited, "Tim_3", a_rel),
+                    os.path.join(photos_edited, "Tim_4", a_rel),
                 ])
             for ad in cand_asset_dirs:
                 if os.path.isdir(ad):
@@ -5867,19 +5936,25 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 norm_rel = raw_rel.replace("\\", "/").strip("/")
                 parts = norm_rel.split("/")
                 ident = parts[-2] if len(parts) >= 2 and parts[-1].lower().endswith(".jpg") else parts[-1]
-                norm_ident = " ".join(re.sub(r'_\d{2}-\d{2}$', '', ident.strip().upper()).split())
+                norm_ident = _canon_station_pair(_strip_gallery_date_suffix(ident))
 
-                norm_cat = parts[-3].strip().upper() if len(parts) >= 3 and parts[-1].lower().endswith(".jpg") else (parts[-2].strip().upper() if len(parts) >= 2 and not parts[-1].lower().endswith(".jpg") else "")
-                sched_path = _resolve_target_schedule_file(target_dir=target_dir, export_root=export_root)
+                norm_cat = (
+                    _normalize_gallery_category(parts[-3])
+                    if len(parts) >= 3 and parts[-1].lower().endswith(".jpg")
+                    else (_normalize_gallery_category(parts[-2]) if len(parts) >= 2 and not parts[-1].lower().endswith(".jpg") else "")
+                )
+                sched_path = _resolve_target_schedule_file(
+                    target_dir=target_dir, export_root=export_root, schedule_param=schedule_param
+                )
                 if sched_path and os.path.isfile(sched_path):
                     try:
                         with open(sched_path, "r", encoding="utf-8") as sf:
                             sched = json.load(sf)
                         fallback_pdf = None
                         for item in sched.get("schedules", []):
-                            i_id = " ".join(re.sub(r'_\d{2}-\d{2}$', '', (item.get("identifier") or "").strip().upper()).split())
-                            b_id = " ".join(re.sub(r'_\d{2}-\d{2}$', '', (item.get("base_identifier") or "").strip().upper()).split())
-                            i_cat = (item.get("category") or "").strip().upper()
+                            i_id = _canon_station_pair(_strip_gallery_date_suffix(item.get("identifier") or ""))
+                            b_id = _canon_station_pair(_strip_gallery_date_suffix(item.get("base_identifier") or ""))
+                            i_cat = _normalize_gallery_category(item.get("category"))
                             if norm_ident == i_id or norm_ident == b_id:
                                 if norm_cat and i_cat == norm_cat:
                                     pdf_name = item.get("file")
@@ -5929,6 +6004,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "--file", single_pdf,
                     "--split-multi-asset"
                 ])
+                if sched_path and os.path.isfile(sched_path):
+                    cmd.extend(["--schedule", sched_path])
 
                 res = subprocess.run(
                     cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=sub_env, cwd=BASE_DIR,

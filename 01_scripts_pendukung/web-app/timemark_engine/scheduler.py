@@ -196,18 +196,6 @@ def _alternate_ids(identifier: str) -> list[str]:
     return alts
 
 
-def read_date_from_photos(photos_dir: Path, btp: str, category: str, identifier: str) -> str | None:
-    """Read date.txt from flat output structure with alternate identifier fallback."""
-    fp = photos_dir / sanitize_segment(btp) / category / sanitize_segment(identifier) / "date.txt"
-    if fp.exists():
-        return fp.read_text(encoding="utf-8").strip()
-    for alt in _alternate_ids(identifier):
-        alt_fp = photos_dir / sanitize_segment(btp) / category / sanitize_segment(alt) / "date.txt"
-        if alt_fp.exists():
-            return alt_fp.read_text(encoding="utf-8").strip()
-    return None
-
-
 def m2hhmm(m: int) -> str:
     rem_m = int(round(m)) % (24 * 60)
     return f"{int(rem_m // 60):02d}:{int(rem_m % 60):02d}"
@@ -501,7 +489,8 @@ def build_schedule(pdf_dir: Path, photos_dir: Path,
                    mapping: dict, acuan: dict,
                    jam_mulai: int, jam_selesai: int, tim_max: int,
                    split_multi_asset: bool = False,
-                   pdf_files_override: list[Path] | None = None) -> dict:
+                   pdf_files_override: list[Path] | None = None,
+                   exclude_file: str = "") -> dict:
     files = list(pdf_files_override) if pdf_files_override is not None else sorted(
         p for p in pdf_dir.rglob("*.pdf")
         if not is_subfolder_excluded(p, pdf_dir) and p.is_file()
@@ -583,6 +572,14 @@ def build_schedule(pdf_dir: Path, photos_dir: Path,
     schedules = []
     sorted_dates = sorted(files_by_date.keys())
 
+    excluded = set()
+    if exclude_file and os.path.isfile(exclude_file):
+        try:
+            from selection_filter import load_excluded
+            excluded = load_excluded(exclude_file)
+        except Exception:
+            pass
+
     for cur_date in sorted_dates:
         pdf_list = files_by_date[cur_date]
         tim = 1
@@ -592,6 +589,16 @@ def build_schedule(pdf_dir: Path, photos_dir: Path,
         # Jika split_multi_asset aktif, pembagian jam sudah dihitung per PDF dokumen pada Pass 1
 
         for pdf_info in pdf_list:
+            # Filter aset yang dikecualikan dari photo_selection.json bila ada
+            if excluded:
+                from selection_filter import is_selected
+                pdf_info["asset_items"] = [
+                    a for a in pdf_info.get("asset_items", [])
+                    if is_selected(excluded, a.get("btp") or pdf_info.get("btp", "UNKNOWN"), pdf_info.get("category", "UNKNOWN"), a.get("identifier", ""))
+                ]
+            if not pdf_info.get("asset_items"):
+                continue
+
             # Hitung total durasi seluruh aset baru pada berkas PDF ini (1 file PDF = 1 Tim utuh)
             new_items = [
                 a for a in pdf_info["asset_items"]
@@ -699,6 +706,7 @@ def main() -> int:
     p.add_argument("--split-multi-asset", action="store_true", help="Bagi foto dan jam sesuai jumlah baris aset")
     p.add_argument("--output", default="schedule.json")
     p.add_argument("--period-filter", default="", help="Filter periode tertentu (misal '01. JANUARI' atau '2025/01. JANUARI')")
+    p.add_argument("--exclude-file", default="", help="Path ke berkas JSON filter aset yang dikecualikan (photo_selection.json)")
     args = p.parse_args()
 
     pdf_dir = Path(args.pdf_dir).resolve()
@@ -769,6 +777,7 @@ def main() -> int:
             pdf_dir, job_photos_dir, mapping, acuan, jm, js,
             max(1, args.tim_max), args.split_multi_asset,
             pdf_files_override=job_files,
+            exclude_file=getattr(args, "exclude_file", "") or "",
         )
         combined_schedules.extend(sched.get("schedules", []))
         out = job_out

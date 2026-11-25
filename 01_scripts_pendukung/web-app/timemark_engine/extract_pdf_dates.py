@@ -220,6 +220,11 @@ def parse_target_filename(filename: str) -> tuple[str, str, str] | None:
         identifier = re.sub(r'\s*ELEKTRIK\s*', ' ', identifier).strip()
         # Normalize " - " (space-dash-space) → "-" biar _alternate_ids cocok
         identifier = identifier.replace(' - ', '-')
+        # Samakan pasangan kode stasiun: CLT-BOO dan BOO-CLT harus identik.
+        def _canon_pair(m):
+            a, b = m.group(1), m.group(2)
+            return f"{min(a, b)}-{max(a, b)}"
+        identifier = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _canon_pair, identifier)
 
     return (category, identifier, date_str)
 
@@ -350,6 +355,12 @@ def normalize_identifier(ident: str) -> str:
     if not ident:
         return ident
     if ident.startswith("JPL "):
+        # "JPL CLT-BOO" hanya 2 token dan dilewati normalize_jpl_identifier;
+        # samakan pasangan stasiun di sini agar CLT-BOO == BOO-CLT.
+        tail = ident[4:]
+        if re.fullmatch(r'[A-Za-z]{3}-[A-Za-z]{3}', tail):
+            a, b = tail.upper().split('-')
+            return f"JPL {min(a, b)}-{max(a, b)}"
         return normalize_jpl_identifier(ident)
     parts = ident.rsplit(" ", 1)
     if len(parts) == 2:
@@ -441,11 +452,14 @@ def main() -> int:
                         help=f"Folder root foto export. Default: {DEFAULT_OUTPUT_ROOT}")
     parser.add_argument("--period-filter", default="",
                         help="Filter periode (misal '01. JANUARI' atau '2025/01. JANUARI').")
+    parser.add_argument("--exclude-file", default="",
+                        help="Path ke berkas JSON filter aset yang dikecualikan (photo_selection.json).")
     args = parser.parse_args()
 
     pdf_dir = Path(args.pdf_dir).resolve()
     output_root = Path(args.output_dir).resolve()
     split_multi_asset = bool(getattr(args, "split_multi_asset", False))
+    exclude_file = getattr(args, "exclude_file", "") or ""
 
     if not pdf_dir.is_dir():
         print(f"[ERROR] Folder PDF '{pdf_dir}' tidak ditemukan.")
@@ -497,7 +511,7 @@ def main() -> int:
     for pref_label, batch_pdfs, batch_out_root in period_batches:
         if pref_label:
             print(f"\n── Periode: {pref_label} ({len(batch_pdfs)} PDF) ──", flush=True)
-        u, uc, sk, ms, er, fb = _extract_dates_for_batch(batch_pdfs, pdf_dir, batch_out_root, split_multi_asset)
+        u, uc, sk, ms, er, fb = _extract_dates_for_batch(batch_pdfs, pdf_dir, batch_out_root, split_multi_asset, exclude_file=exclude_file)
         updated += u
         unchanged += uc
         skipped += sk
@@ -513,9 +527,17 @@ def main() -> int:
     return 0
 
 
-def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: Path, split_multi_asset: bool) -> tuple[int, int, int, int, int, int]:
-    """Ekstrak date.txt untuk satu batch PDF ke output_root."""
+def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: Path, split_multi_asset: bool, exclude_file: str = "") -> tuple[int, int, int, int, int, int]:
+    """Validasi tanggal untuk satu batch PDF ke output_root."""
     prepare_multi_date_folders(output_root, pdf_files)
+
+    excluded = set()
+    if exclude_file and os.path.isfile(exclude_file):
+        try:
+            from selection_filter import load_excluded
+            excluded = load_excluded(exclude_file)
+        except Exception:
+            pass
 
     print(f"Pre-scan folder lookup dari '{output_root.name}'...")
     folder_lookup = build_folder_lookup(output_root)
@@ -687,19 +709,19 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
                 continue
 
             for folder in matches:
-                date_file = folder / "date.txt"
+                # date.txt dihapus; Step 2 hanya memvalidasi folder dan tanggal PDF tercentang
                 try:
-                    if os.environ.get("OVERWRITE", "1") == "0" and date_file.exists():
-                        print(f"[SKIP] {fname}: {folder.relative_to(output_root)}/date.txt sudah ada", flush=True)
-                        skipped += 1
-                        continue
-                    if date_file.exists() and date_file.read_text(encoding="utf-8").strip() == formatted:
-                        unchanged += 1
-                        continue
-                    date_file.write_text(formatted, encoding="utf-8")
+                    btp_name = folder.parent.parent.name
+                    cat_name = folder.parent.name
+                    ident_name = folder.name
+                    if excluded:
+                        from selection_filter import is_selected
+                        if not is_selected(excluded, btp_name, cat_name, ident_name):
+                            skipped += 1
+                            continue
                     updated += 1
                 except Exception as e:
-                    print(f"[ERROR] {fname}: {date_file}: {e}", flush=True)
+                    print(f"[ERROR] {fname}: {folder}: {e}", flush=True)
                     errors += 1
 
     return updated, unchanged, skipped, missed, errors, fallback_used

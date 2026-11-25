@@ -559,6 +559,13 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
             raw_subdir = "03_export_foto"
 
     raw_photos_dir = os.path.join(export_root, raw_subdir)
+    # Mode 1 Folder: export_root bisa langsung berisi folder BTP* tanpa 03_export_foto.
+    # Jangan paksa membuat 03_export_foto kosong — pakai export_root sebagai raw dir.
+    if not os.path.isdir(raw_photos_dir) and any(
+        os.path.isdir(os.path.join(export_root, d)) and d.upper().startswith("BTP")
+        for d in os.listdir(export_root) if os.path.isdir(os.path.join(export_root, d))
+    ):
+        raw_photos_dir = export_root
     edited_photos_dir = os.path.join(export_root, "04_photos_edited")
     sap_mapping = os.path.join(ENGINE_DIR, "sap_station_mapping.json")
     time_mapping = os.path.join(ENGINE_DIR, "asset_waktu_mapping.json")
@@ -613,8 +620,12 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
         # Jika tidak ada Step PDF (misal Step 1.5 / 4 saja), gunakan workspace periode yang sudah ada jika terstruktur per bulan
         pdf_only_periods = sorted({pr for pr in (list(src_map.values()) + list(tgt_map.values())) if pr})
         use_multi_period = (not has_custom_sched) and (
-            src_multi or tgt_multi or (not has_direct_btp and bool(existing_workspaces))
+            src_multi or tgt_multi or ((not has_direct_btp) and bool(existing_workspaces))
         )
+        # PDF 1 bulan + folder BTP langsung: jangan masuk cabang period_filter yang
+        # akan membuat scheduler menulis schedules: [] kosong.
+        if has_direct_btp and not src_multi and not tgt_multi and not pdf_only_periods:
+            use_multi_period = False
 
         if use_multi_period and (pdf_only_periods or existing_workspaces):
             src_prefs = sorted({pr for pr in src_map.values() if pr})

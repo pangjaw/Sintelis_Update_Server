@@ -604,6 +604,8 @@ function TimemarkEditorModal({
   asset,
   photo,
   exportDir,
+  targetDir = '',
+  schedulePath = '',
   defaultDetector = 'paddle_ocr',
   lastTimemarkPos,
   onPosChange,
@@ -812,6 +814,8 @@ function TimemarkEditorModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          targetDir: targetDir || undefined,
+          schedulePath: schedulePath || undefined,
           rawRelPath,
           dateText: dateText.trim(),
           yPos: Number(yPos),
@@ -830,6 +834,8 @@ function TimemarkEditorModal({
       const ts = Date.now();
       if (data.outputUrl) {
         setPreviewUrl(data.outputUrl);
+      } else if (data.cleanUrl) {
+        setPreviewUrl(`${data.cleanUrl}${data.cleanUrl.includes('?') ? '&' : '?'}_v=${ts}`);
       } else {
         const baseSrc = photo.editedUrl || photo.outputUrl || photo.rawUrl || '';
         const cleanSrc = baseSrc.replace(/03_export_foto/i, '04_photos_edited').replace(/03_photos_export/i, '04_photos_edited');
@@ -847,6 +853,8 @@ function TimemarkEditorModal({
           body: JSON.stringify({
             rawRelPath,
             baseExportDir: exportDir,
+            targetDir: targetDir || undefined,
+            schedulePath: schedulePath || undefined,
             pdfName: targetPdfs[0] || undefined,
             pdfNames: targetPdfs
           })
@@ -866,7 +874,7 @@ function TimemarkEditorModal({
         });
       }
 
-      if (onSaved) onSaved({ targetKey: rawRelPath, xPos: Number(xPos), yPos: Number(yPos), dateText: dateText.trim(), applyToFolder, outputUrl: data.outputUrl, ocrFailed: eraseBehindBox ? false : photo.meta?.ocrFailed, needCorrection: false, manualEdit: true, baked: true });
+      if (onSaved) onSaved({ targetKey: rawRelPath, xPos: Number(xPos), yPos: Number(yPos), dateText: dateText.trim(), applyToFolder, outputUrl: data.outputUrl, cleanUrl: data.cleanUrl, ocrFailed: eraseBehindBox ? false : photo.meta?.ocrFailed, needCorrection: false, manualEdit: true, baked: data.baked !== undefined ? Boolean(data.baked) : true });
     } catch (err) {
       setMsg({ type: 'error', text: err.message });
     } finally {
@@ -1901,7 +1909,8 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
       // 1. Filter File (Target PDF atau Source PDF)
       if (selectedFile) {
         const inTargets = (a.targetFiles || []).includes(selectedFile);
-        const isSource = a.sourceFile === selectedFile;
+        const isSource = a.sourceFile === selectedFile
+          || (Array.isArray(a.sourceFiles) && a.sourceFiles.includes(selectedFile));
         if (!inTargets && !isSource) return false;
       }
 
@@ -2489,8 +2498,13 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                 setSelectedFile(val);
                 const match = targetFiles.find(t => t.file === val);
                 if (match) {
-                  if (match.category) setSelectedCategory(match.category);
-                  if (match.btp) setSelectedStation(match.btp);
+                  setSelectedCategory(match.category || '');
+                  setSelectedStation(match.btp || '');
+                } else {
+                  // File bisa berasal dari sourceFiles: jangan kunci filter dengan
+                  // stasion/kategori lama yang tidak relevan dengan berkas ini.
+                  setSelectedStation('');
+                  setSelectedCategory('');
                 }
               }}
               style={{ width: '100%', padding: '0.3rem 0.5rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.75rem', outline: 'none' }}
@@ -3862,6 +3876,8 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
           asset={editingModal.asset}
           photo={editingModal.photo}
           exportDir={exportDir}
+          targetDir={targetDir}
+          schedulePath={manualSchedulePath || schedulePath || ''}
           defaultDetector={activeDetector}
           lastTimemarkPos={lastTimemarkPos}
           onPosChange={updateLastTimemarkPos}

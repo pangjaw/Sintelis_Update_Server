@@ -37,7 +37,7 @@ const TAB_GROUP = {
 const RELEVANT_MAP = {
   pipeline: ['source', 'target', 'foto', 'simpan', 'schedule'],
   schedule: ['source', 'target', 'schedule'],
-  gallery: ['source', 'target', 'foto'],
+  gallery: ['source', 'target', 'foto', 'schedule'],
   'batch-date': ['foto'],
   correction: ['source', 'target'],
   export: ['target', 'simpan'],
@@ -313,9 +313,12 @@ export default function TimemarkModule() {
   // X17: daftar relevan di-useMemo agar array tidak dibuat ulang tiap render
   const RELEVANT = useMemo(() => RELEVANT_MAP[activeSubTab] || [], [activeSubTab]);
 
+  // Mode 1 Folder: TAB_GROUP.gallery = 'foto' dulu membuat targetDir = ...\FOTO,
+  // sehingga _resolve_target_schedule_file gagal menemukan schedule.json di aset sumber.
+  // Galeri harus menerima folder PDF aktif (srcPath()) agar Step 2/3 terisi.
   const currentActiveTarget = activeSubTab === 'export'
     ? srcPath()
-    : (folderMode === 'single' ? (dirOf(TAB_GROUP[activeSubTab] || 'source') || srcPath()) : (targetPath() || srcPath()));
+    : (folderMode === 'single' ? srcPath() : (targetPath() || srcPath()));
   const currentActiveExport = activeSubTab === 'export'
     ? simpanPath()
     : (folderMode === 'single' ? (fotoPath() || srcPath() || '') : (fotoPath() || ''));
@@ -325,7 +328,7 @@ export default function TimemarkModule() {
       if (!groups[anchorKey]) return anchorKey === 'target' ? 'menunggu target' : 'menunggu sumber';
       return anchorKey === 'target' ? 'ikut TARGET' : 'ikut SUMBER';
     }
-    if (key === 'schedule' && !groups.schedule) return 'menunggu sumber';
+    if (key === 'schedule' && !groups.schedule) return anchorKey === 'target' ? 'ikut TARGET' : 'ikut SUMBER';
     if (key === 'target' && !groups.target) return 'menunggu target';
     return groups[key] ? 'terisi' : 'belum';
   }, [groups, follow, anchorKey]);
@@ -336,7 +339,7 @@ export default function TimemarkModule() {
     }] : []),
     { key: 'foto', label: 'FOLDER FOTO', icon: '🖼️', rootPath: dirOf('foto'), selectedPath: pathOf('foto'), chip: chipOf('foto'), followOf: follow.foto ? anchorKey : null, dim: !RELEVANT.includes('foto') },
     { key: 'simpan', label: 'FOLDER SIMPAN PDF', icon: '📦', rootPath: dirOf('simpan'), selectedPath: pathOf('simpan'), chip: chipOf('simpan'), followOf: follow.simpan ? anchorKey : null, dim: !RELEVANT.includes('simpan') },
-    { key: 'schedule', label: 'FOLDER SCHEDULE', icon: '📅', rootPath: groups.schedule, selectedPath: groups.schedule, chip: chipOf('schedule'), dim: !RELEVANT.includes('schedule') },
+    { key: 'schedule', label: 'FOLDER SCHEDULE', icon: '📅', rootPath: groups.schedule || groups[anchorKey] || '', selectedPath: groups.schedule || groups[anchorKey] || '', chip: chipOf('schedule'), dim: !RELEVANT.includes('schedule') },
   ], [groups, follow, folderMode, anchorKey, RELEVANT, chipOf, dirOf, pathOf]);
 
   // X17: handler panel stabil — memo TreeBody tidak terpicu oleh arrow baru
