@@ -2,6 +2,27 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-25 - Pemulihan Tabel Terpotong & Reposisi Teks Center pada 3 File WS 2025 (SELESAI)
+
+Status: Selesai dipulihkan 100% pada 3 berkas PDF di `D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\IMO\2025\DONE NEW\WS\WS 1 TAHUNAN BOP BTT MSG 2025`.
+
+**Gejala & Permintaan User:**
+- Pada 3 file hasil proses sebelumnya (`Batutulis`, `Bogorpaledang`, `Maseng`), tabel header dan footer sempat terpotong akibat redaction putih lama, dan posisi nama Pejabat Resor (`S. SLAMET RIYADI`) serta Nomor PRP (`PRP.070474.126088`) tercetak rata kiri.
+- User menyediakan berkas acuan utuh di `D:\...\WS 1 TAHUNAN BOP BTT MSG 2026` untuk memulihkan tabel yang rusak.
+
+**Solusi & Langkah Pemulihan:**
+1. **Pembersihan Bersih (*Clean Redaction*):** Membersihkan nilai teks lama di dalam batas sel header (`x_left + 1.2 .. x_right - 1.2`) tanpa menyentuh garis batas sel tabel.
+2. **Rekonstruksi Garis Tabel Vektor:** Menggambar ulang seluruh garis tabel asli yang bersumber dari acuan 2026 (96 garis header dan 12 garis footer untuk Batutulis/Bogorpaledang, 87 garis header dan 12 garis footer untuk Maseng). Garis vertikal pembatas footer `470.82` tersambung utuh 100%.
+3. **Restorasi QR Code P3STE Mobile:** Memulihkan QR Code dari berkas acuan resolusi tinggi (600 DPI) sehingga strip horizontal putih yang sempat membelah QR Code hilang total.
+4. **Reposisi Teks Header Rata Tengah (*Center-Aligned*):** Menempatkan nama `S. SLAMET RIYADI` dan `PRP.070474.126088` tepat di tengah-tengah sel horizontal dan sejajar vertikal dengan tanda titik dua (`y=136.53` dan `y=166.54`).
+
+**Berkas Target:**
+1. `12-03-2025_PERAWATAN PERALATAN SISTEM WAYSTATION 1 TAHUNAN_Batutulis.pdf`
+2. `12-03-2025_PERAWATAN PERALATAN SISTEM WAYSTATION 1 TAHUNAN_Bogorpaledang.pdf`
+3. `12-03-2025_PERAWATAN PERALATAN SISTEM WAYSTATION 1 TAHUNAN_Maseng.pdf`
+
+---
+
 ## 2026-11-25 - Perbaikan Batas Sel Redaction & Alignment Center Ganti Resor (SELESAI, Task 1-2)
 
 Status: Task 1-2 `[x]` di `PROGRESS.md`. Verifikasi `py_compile` dan uji dry-run PDF lulus 100%.
@@ -53,6 +74,33 @@ Sebelumnya sub-menu *Ubah Personil & No. SC* (`PersonnelChangerSubTab`) hanya me
 - `py -3.11 -m py_compile` pada `personnel_changer_engine.py` dan `run_desktop_webview.py` lulus tanpa error.
 - Pengujian dry-run pada salinan dokumen PDF sampel (`Batutulis` dan `Serat Optik`) menunjukkan ketiga titik (Header, Tanda Tangan, dan P3STE) terganti rapi dengan font tebal yang sesuai.
 - `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` sukses (exit code 0).
+
+## 2026-11-25 - Analisa Bug Folder Kembar BTP BD & Optimasi Konsensus Step 4 (Tahap A)
+
+Gejala:
+1. Saat menjalankan edit timemark (terutama dari foto di luar `03_export_foto` atau sebelum `Tim_1` terbentuk), selalu muncul folder kembar `04_photos_edited\BTP BD\...` di luar `Tim_1`, padahal foto sudah ada di `Tim_1`.
+2. Fase `[Consensus]` di Step 4 memakan waktu lama melakukan pra-OCR seluruh foto.
+
+Akar Masalah:
+1. `_handle_timemark_manual_edit` (`run_desktop_webview.py` baris 4818–4834 & 4981) melempar `out_target` ke root `04_photos_edited\BTP BD\...` ketika `Tim_1` belum ada dan menulis `date.txt` di sana, lalu `_handle_timemark_process_single` (baris 4455) menyinkronkan semua file ke folder yatim `alt_t == ""` tersebut.
+2. `_collect_folder_consensus` (`edit_timemark_ide1.py` baris 2384) menjalankan pra-OCR untuk menghitung `consensus_gy1`, padahal `consensus_gy1` hanya dibaca oleh dead code `locate_date_box()` (baris 1266) dan tidak dipakai oleh mode aktif `paddle_ocr` / `lama_ai` (yang sudah punya *sibling fallback* langsung via `sibling_box`).
+
+*(Catatan: Penamaan kategori `WAYSTATION 1 TAHUNAN` / `3 BULANAN` dipertahankan ketat tanpa fallback agar foto antar-periode tidak tertukar.)*
+Rencana Aksi: Tertuang di `PLAN.md` & `PROGRESS.md` (Task 1–2). Plan fitur Foto Kosongan tetap disimpan di entri di bawah untuk dikerjakan kemudian.
+
+## 2026-11-25 - Rencana Fitur Timemark Sintetis untuk Foto Kosongan (Tahap A)
+
+Permintaan User: Menyusun rencana (`PLAN.md` & `PROGRESS.md`) untuk fitur penambahan Timemark pada foto kosongan (tanpa watermark kamera) mengacu pada `WatermarkRenderer.kt` di proyek `Server\Timemark` dengan penyesuaian desain visual yang disetujui lewat mockup.
+
+Spesifikasi Template Terverifikasi:
+1. **Aset & Font:** Font `RobotoCondensed` (`roboto_condensed_regular.ttf` & `roboto_condensed_bold.ttf` dari `Server\Timemark`) dan logo KAI dari `Logo_PT_Kereta_Api_Indonesia_(Persero)_2020.svg (1).webp` dengan background kotak putih rounded di atas blok tanggal.
+2. **Tata Letak:**
+   - Kiri atas: Pill GPS gelap (`rgba(0,0,0,138)`) + ikon pin putih + koordinat stasiun.
+   - Kiri bawah: Logo KAI (latar putih) di atas tanggal + bar vertikal oranye `#FF7A00` + tanggal/jam format `Selasa, Jan 27 2026 09:14` **tanpa box hitam di belakang tanggal** + alamat 2 baris putih ber-drop-shadow.
+   - Kanan bawah: Branding `Time` (`#FFC233`) + `mark` (`#FFFFFF`) ber-drop-shadow.
+3. **Alur Pipeline:** Deteksi foto kosongan (`isBlankPhoto=True`) akan **mem-bypass LaMa AI inpainting secara total** (piksel foto asli aman 100%) dan memanggil renderer penuh `blank_timemark_renderer.py` saat proses bake/merge/fast-update.
+
+Rencana Aksi: Tertuang di `PLAN.md` & `PROGRESS.md` (Task 1–5). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
 
 ## 2026-11-25 - Analisa Vision Bug Posisi & Shape Putih Ganti Resor (Tahap A)
 
