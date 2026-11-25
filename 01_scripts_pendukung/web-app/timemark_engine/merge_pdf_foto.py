@@ -1669,9 +1669,10 @@ def main(override_args=None):
                 except Exception:
                     pass
 
-        # Z2-3: foto tanpa .clean.jpg tidak pernah ikut loop di atas → tidak bertanggal.
-        # Cap langsung ke N.jpg memakai koordinat meta yang sama (juga saat needCorrection,
-        # karena teks lama sudah dihapus LaMa dan tanggal wajib ada di PDF akhir).
+        # Foto tanpa .clean.jpg tidak ikut loop di atas. Cap langsung ke N.jpg hanya
+        # bila statusnya benar-benar valid; foto gagal OCR / fallback / .unedited
+        # tidak pernah dicap paksa ke (14, 220) (B5).
+        bad_stages = ("stage_fallback", "stage_fallback_skipped", "stage_consensus_sibling")
         for meta_p in photos_dir.rglob("meta.json"):
             try:
                 m_data = json.loads(meta_p.read_text(encoding="utf-8"))
@@ -1689,6 +1690,12 @@ def main(override_args=None):
                 if not orig_p.is_file() or clean_sibling.is_file():
                     continue
                 if p_info.get("detector") == "timpa_tanggal":
+                    continue
+                unedited_marker = meta_p.parent / f"{fname}.unedited"
+                failed = bool(p_info.get("ocrFailed") or p_info.get("needCorrection")
+                              or p_info.get("stage") in bad_stages
+                              or unedited_marker.is_file())
+                if failed and not (p_info.get("manualEdit") and clean_sibling.is_file()):
                     continue
                 d_text = p_info.get("dateText", "")
                 if not d_text:

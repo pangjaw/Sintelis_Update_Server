@@ -141,8 +141,9 @@ def _find_existing_clean_photo(
     return None
 
 
-def _try_resident_lama(src_photo: Path, dest_file: Path, target_text: str, port: int = 58253) -> bool:
-    """Ask resident LaMa AI daemon to generate clean base if .clean.jpg does not exist yet."""
+def _try_resident_lama(src_photo: Path, dest_file: Path, target_text: str, port: int = 58253) -> tuple[bool, str]:
+    """Minta daemon LaMa membuat clean base. Kembalikan (ok, stage) — stage penting
+    agar `stage_fallback_skipped` tidak dianggap sebagai inpainting sukses (A4)."""
     try:
         payload = {
             "image_path": str(src_photo),
@@ -159,10 +160,10 @@ def _try_resident_lama(src_photo: Path, dest_file: Path, target_text: str, port:
         with urllib.request.urlopen(req, timeout=25.0) as resp:
             if resp.status == 200:
                 res = json.loads(resp.read().decode("utf-8"))
-                return bool(res.get("ok"))
+                return bool(res.get("ok")), str(res.get("stage", ""))
     except Exception:
         pass
-    return False
+    return False, ""
 
 
 def fast_update(
@@ -294,6 +295,9 @@ def fast_update(
 
             # Check if already up to date
             if dest_file.is_file() and not force:
+                if cached_meta.get("manualEdit") and cached_meta.get("dateText"):
+                    skipped_count += 1
+                    continue
                 cur_text = cached_meta.get("dateText", "")
                 cur_tim = cached_meta.get("_tim", "")
                 if cur_text == target_text and cur_tim == tim_n:
@@ -343,13 +347,36 @@ def fast_update(
                     if found_clean and found_clean.is_file():
                         if found_clean.resolve() != clean_dest.resolve():
                             shutil.copy2(found_clean, clean_dest)
-                        # Bagian K: tulis versi 300x300 ke dest_file, .clean.jpg asli tidak ditimpa.
-                        _load_stamp_ready_clean(clean_dest).save(dest_file, quality=95, subsampling=0)
+                        # Stempel teks fisik target_text ke dest_file dengan no_bg=True
+                        stamped_ok = False
+                        try:
+                            clean_img = _load_stamp_ready_clean(clean_dest)
+                            cw, ch = clean_img.size
+                            y_ratio = 220.0 / 300.0 if raw_y <= 300 else raw_y / 300.0
+                            x_ratio = 14.0 / 300.0 if raw_x <= 300 else raw_x / 300.0
+                            y1 = int(round(y_ratio * ch))
+                            x1 = int(round(x_ratio * cw))
+                            box_h = max(10, int(ch * BOX_HEIGHT_RATIO))
+                            box_w = max(20, int(cw * BOX_WIDTH_RATIO))
+                            box = (x1, y1, min(cw, x1 + box_w), min(ch, y1 + box_h))
+                            res_img = draw_textbox(clean_img, box, target_text, no_bg=True)
+                            res_img.save(dest_file, quality=95, subsampling=0)
+                            stamped_ok = True
+                        except Exception as e_stamp:
+                            print(f"[WARN] Stempel clean photo gagal: {e_stamp}", flush=True)
+                        if not stamped_ok:
+                            _load_stamp_ready_clean(clean_dest).save(dest_file, quality=95, subsampling=0)
                     else:
-                        # Clean base belum ada: coba via Resident LaMa Daemon jika foto sumber tersedia
+                        # Clean base belum ada: coba via Resident LaMa Daemon jika foto sumber tersedia.
+                        # A4: daemon ok=True dengan stage_fallback_skipped BUKAN sukses; marker
+                        # .unedited juga harus dihormati.
                         daemon_ok = False
-                        if src_photo and src_photo.is_file():
-                            daemon_ok = _try_resident_lama(src_photo, dest_file, target_text)
+                        daemon_stage = ""
+                        unedited_marker = dest_file.with_suffix(dest_file.suffix + ".unedited")
+                        if src_photo and src_photo.is_file() and not unedited_marker.exists():
+                            daemon_ok, daemon_stage = _try_resident_lama(src_photo, dest_file, target_text)
+                        daemon_ok = bool(daemon_ok and daemon_stage != "stage_fallback_skipped"
+                                         and clean_dest.is_file())
                         if not daemon_ok:
                             # Jangan buat box HSV saat mode LaMa! Pindahkan/pertahankan foto yang ada atau salin mentah bila perlu
                             old_existing = (edited_dir / old_tim / btp / cat / old_ident / pname) if (old_tim and old_tim != tim_n) else None
@@ -421,8 +448,12 @@ def fast_update(
                         folder_meta = {}
 
                 meta_item = folder_meta.get(pname, {}) if isinstance(folder_meta.get(pname), dict) else {}
+                # B3: status gagal OCR tidak boleh hilang saat grup Tim berubah.
+                failed_ocr = bool(cached_meta.get("ocrFailed") or meta_item.get("ocrFailed"))
+                unedited_now = (dest_file.with_suffix(dest_file.suffix + ".unedited")).exists()
                 if is_lama_mode:
-                    meta_item["stage"] = meta_item.get("stage") or cached_meta.get("stage") or "stage_paddle_ocr"
+                    meta_item["stage"] = (cached_meta.get("stage") or meta_item.get("stage")
+                                          or "stage_paddle_ocr")
                     meta_item["detector"] = meta_item.get("detector") if meta_item.get("detector") in ("paddle_ocr", "lama_ai") else (meta_det if meta_det in ("paddle_ocr", "lama_ai") else "paddle_ocr")
                     raw_x = meta_item.get("xPos", raw_x)
                     raw_y = meta_item.get("yPos", raw_y)
@@ -433,9 +464,18 @@ def fast_update(
                 meta_item["updatedAt"] = datetime.now().isoformat()
                 meta_item["xPos"] = raw_x
                 meta_item["yPos"] = raw_y
-                if cached_meta.get("manualEdit"):
-                    meta_item["manualEdit"] = True
-                meta_item["needCorrection"] = False
+                for k in ("ocrFailed", "stage", "needCorrection", "manualEdit"):
+                    if k in cached_meta:
+                        meta_item[k] = cached_meta[k]
+                if failed_ocr or unedited_now:
+                    meta_item["ocrFailed"] = True
+                    meta_item["needCorrection"] = True
+                    meta_item.pop("baked", None)  # jangan pernah tandai baked pada foto gagal
+                else:
+                    meta_item["baked"] = True
+                    if cached_meta.get("manualEdit"):
+                        meta_item["manualEdit"] = True
+                    meta_item["needCorrection"] = False
                 folder_meta[pname] = meta_item
 
                 with open(meta_file, "w", encoding="utf-8") as mf:

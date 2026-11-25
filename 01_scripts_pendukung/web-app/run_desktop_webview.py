@@ -235,20 +235,39 @@ def _ensure_asset_photos_stamped(asset_folder: str) -> int:
         except Exception:
             pass
     stamped = 0
+    bad_stages = ("stage_fallback", "stage_fallback_skipped", "stage_consensus_sibling")
     for p_name in ["0.jpg", "50.jpg", "100.jpg"]:
         stem = os.path.splitext(p_name)[0]
         clean_file = os.path.join(asset_folder, f"{stem}.clean.jpg")
         target_file = os.path.join(asset_folder, p_name)
-        if os.path.isfile(clean_file):
-            p_info = meta_data.get(p_name, {}) if isinstance(meta_data.get(p_name), dict) else {}
-            if p_info.get("detector") == "timpa_tanggal":
+        p_info = meta_data.get(p_name, {}) if isinstance(meta_data.get(p_name), dict) else {}
+        if p_info.get("detector") == "timpa_tanggal":
+            continue
+        # B5: foto gagal OCR / butuh koreksi / fallback / ber-marker .unedited
+        # jangan pernah dicap paksa ke (14, 220). Manual + clean valid boleh.
+        unedited_marker = os.path.join(asset_folder, f"{p_name}.unedited")
+        failed = bool(p_info.get("ocrFailed") or p_info.get("stage") in bad_stages)
+        if failed or os.path.isfile(unedited_marker):
+            if not (p_info.get("manualEdit") and os.path.isfile(clean_file)):
                 continue
-            date_text = p_info.get("dateText", "")
-            x_pos = p_info.get("xPos", 14)
-            y_pos = p_info.get("yPos", 220)
-            if date_text:
-                if _stamp_clean_photo_direct(clean_file, target_file, date_text, x_pos, y_pos):
+        date_text = p_info.get("dateText", "")
+        if not date_text:
+            continue
+        x_pos = p_info.get("xPos", 14)
+        y_pos = p_info.get("yPos", 220)
+        if os.path.isfile(clean_file):
+            if _stamp_clean_photo_direct(clean_file, target_file, date_text, x_pos, y_pos):
+                stamped += 1
+        elif not failed and not os.path.isfile(unedited_marker):
+            # Jalur non-clean: cap hanya bila statusnya benar-benar valid.
+            try:
+                from PIL import Image
+                with Image.open(target_file) as _im:
+                    _w, _h = _im.size
+                if _stamp_clean_photo_direct(target_file, target_file, date_text, x_pos, y_pos):
                     stamped += 1
+            except Exception:
+                pass
     return stamped
 
 def get_tesseract_cmd():
@@ -2880,14 +2899,6 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                                     dst_meta = json.load(mf)
                             except Exception:
                                 pass
-
-                        d_file = os.path.join(dst_folder, "date.txt")
-                        if os.path.isfile(d_file):
-                            try:
-                                with open(d_file, "r", encoding="utf-8") as df:
-                                    dst_date = df.read().strip()
-                            except Exception:
-                                pass
                     except Exception:
                         pass
 
@@ -3026,9 +3037,12 @@ def get_folder_consensus_coordinates(src_folder: str, dst_folder: str, photo_nam
     """
     Mencari koordinat konsensus (xPos, yPos) dari sebuah folder aset berdasarkan:
     1. meta.json di folder tujuan (dst_folder) atau folder sumber (src_folder)
-    2. File label YOLO (.txt) di folder sumber
+    2. File label YOLO (.txt) di folder sumber (hanya bila status meta saudara valid)
     3. Deteksi tanggal via PaddleOCR pada foto-foto yang ada
     """
+    meta_status = {}
+    bad_stages = ("stage_fallback", "stage_fallback_skipped", "stage_consensus_sibling")
+
     # 1. Cek meta.json di dst_folder lalu src_folder
     for meta_path in [os.path.join(dst_folder, "meta.json"), os.path.join(src_folder, "meta.json")]:
         if os.path.isfile(meta_path):
@@ -3036,15 +3050,29 @@ def get_folder_consensus_coordinates(src_folder: str, dst_folder: str, photo_nam
                 with open(meta_path, "r", encoding="utf-8") as mf:
                     meta_data = json.load(mf)
                 for p_n, p_val in meta_data.items():
-                    if isinstance(p_val, dict) and not p_val.get("needCorrection"):
-                        if p_val.get("yPos") is not None and p_val.get("xPos") is not None:
-                            return int(p_val["xPos"]), int(p_val["yPos"])
+                    if not isinstance(p_val, dict):
+                        continue
+                    meta_status[p_n] = p_val
+                    valid = (not p_val.get("needCorrection") and not p_val.get("ocrFailed")
+                             and p_val.get("stage") not in bad_stages)
+                    if p_val.get("manualEdit") is True:
+                        valid = True
+                    if valid and p_val.get("yPos") is not None and p_val.get("xPos") is not None:
+                        return int(p_val["xPos"]), int(p_val["yPos"])
             except Exception:
                 pass
 
-    # 2. Cek label YOLO (.txt) di src_folder
+    # 2. Cek label YOLO (.txt) di src_folder — hanya bila foto itu valid di meta 03/04
     for p_name in photo_names:
         stem = os.path.splitext(p_name)[0]
+        info = meta_status.get(p_name)
+        if isinstance(info, dict):
+            valid = (not info.get("needCorrection") and not info.get("ocrFailed")
+                     and info.get("stage") not in bad_stages)
+            if info.get("manualEdit") is True:
+                valid = True
+            if not valid:
+                continue
         txt_path = os.path.join(src_folder, f"{stem}.txt")
         if os.path.isfile(txt_path):
             try:
@@ -3068,7 +3096,7 @@ def get_folder_consensus_coordinates(src_folder: str, dst_folder: str, photo_nam
             if os.path.isfile(p_path):
                 with Image.open(p_path) as img:
                     img = img.convert('RGB')
-                    p_box, _ = detect_timemark_via_paddle_ocr(Path(p_path), img.width, img.height)
+                    p_box, _, _ = detect_timemark_via_paddle_ocr(Path(p_path), img.width, img.height)
                 if p_box:
                     return 14, int(round((p_box[1] / img.height) * 300))
     except Exception:
@@ -3368,6 +3396,19 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 from fast_update_timemark import fast_update
 
             from pathlib import Path
+
+            # Muat filter seleksi aset jika photo_selection.json ada
+            excluded_assets = set()
+            try:
+                _sel_file = os.path.join(os.path.dirname(sched_path), "logs", "photo_selection.json")
+                if not os.path.isfile(_sel_file):
+                    _sel_file = os.path.join(export_root, "logs", "photo_selection.json")
+                if os.path.isfile(_sel_file):
+                    from timemark_engine.selection_filter import load_excluded
+                    excluded_assets = load_excluded(_sel_file)
+            except Exception:
+                pass
+
             res_code = fast_update(
                 schedule_path=Path(sched_path),
                 export_dir=Path(input_dir),
@@ -3375,7 +3416,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 edited_dir=Path(output_dir),
                 force=force,
                 include_time=include_time,
-                detector=detector
+                detector=detector,
+                excluded=excluded_assets
             )
 
             # Invalidate cache foto agar data segar langsung tampil
@@ -3864,13 +3906,6 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     date_text = sched_asset_date
                 elif meta_date_text:
                     date_text = meta_date_text
-                elif "date.txt" in raw_files and raw_dir:
-                    df = os.path.join(raw_dir, "date.txt")
-                    try:
-                        with open(df, "r", encoding="utf-8", errors="ignore") as d_file:
-                            date_text = d_file.read().strip()
-                    except Exception:
-                        pass
                 if not date_text and sched_asset_date:
                     date_text = sched_asset_date
 
@@ -4346,21 +4381,24 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 schedule_param=custom_sched,
             ) or ""
 
-            # Cari tanggal dari date.txt jika custom_date tidak diberikan
+            # Cari tanggal dari schedule.json atau meta.json jika custom_date tidak diberikan
             date_to_use = custom_date
             if not date_to_use:
-                for cdf in [
-                    os.path.join(photos_export, asset_rel, "date.txt"),
-                    os.path.join(photos_edited, asset_rel, "date.txt"),
-                    os.path.join(photos_edited, tim_group, asset_rel, "date.txt"),
-                    os.path.join(export_root, "03_photos_cropped_temp", asset_rel, "date.txt")
+                # Coba cari dari meta.json
+                for cmf in [
+                    os.path.join(photos_edited, tim_group, asset_rel, "meta.json"),
+                    os.path.join(photos_edited, asset_rel, "meta.json")
                 ]:
-                    if os.path.isfile(cdf):
+                    if os.path.isfile(cmf):
                         try:
-                            with open(cdf, "r", encoding="utf-8", errors="ignore") as f:
-                                date_to_use = f.read().strip()
-                            if date_to_use:
-                                break
+                            with open(cmf, "r", encoding="utf-8", errors="ignore") as mf:
+                                m_data = json.load(mf)
+                                for p_val in m_data.values():
+                                    if isinstance(p_val, dict) and p_val.get("dateText"):
+                                        date_to_use = p_val["dateText"]
+                                        break
+                                if date_to_use:
+                                    break
                         except Exception:
                             pass
 
@@ -4401,6 +4439,41 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                 out_target = os.path.join(photos_edited, tim_group, asset_rel, fname)
                 os.makedirs(os.path.dirname(out_target), exist_ok=True)
+
+                # A3/C6: sebelum reprocess, buang warisan label .txt palsu, .clean.jpg
+                # dan marker .unedited milik foto yang sebelumnya gagal OCR / konsensus
+                # saudara, baik di 04 maupun di 03 (export/cropped). Sinkronkan ke Tim_1..4.
+                try:
+                    status_src = os.path.join(os.path.dirname(out_target), "meta.json")
+                    prev = {}
+                    if os.path.isfile(status_src):
+                        with open(status_src, "r", encoding="utf-8") as mf:
+                            prev = (json.load(mf) or {}).get(fname, {}) or {}
+                    bad_prev = bool(prev.get("ocrFailed") or prev.get("needCorrection")
+                                    or prev.get("stage") in ("stage_fallback_skipped",
+                                                             "stage_consensus_sibling", "stage_fallback"))
+                    if bad_prev:
+                        for d in (os.path.dirname(out_target), os.path.dirname(in_cand),
+                                  os.path.join(export_root, "03_export_foto", asset_rel),
+                                  os.path.join(export_root, "03_photos_cropped_temp", asset_rel)):
+                            for suffix in (".txt", ".clean.jpg", ".unedited"):
+                                victim = os.path.join(d, stem + suffix) if suffix != ".unedited" else os.path.join(d, fname + suffix)
+                                if os.path.isfile(victim):
+                                    try:
+                                        os.remove(victim)
+                                    except OSError:
+                                        pass
+                        for alt_t in ["Tim_1", "Tim_2", "Tim_3", "Tim_4"]:
+                            td = os.path.join(photos_edited, alt_t, asset_rel) if alt_t else os.path.join(photos_edited, asset_rel)
+                            for suffix in (".txt", ".clean.jpg", ".unedited"):
+                                victim = os.path.join(td, stem + suffix) if suffix != ".unedited" else os.path.join(td, fname + suffix)
+                                if os.path.isfile(victim):
+                                    try:
+                                        os.remove(victim)
+                                    except OSError:
+                                        pass
+                except Exception:
+                    pass
 
                 args = [
                     "--input", in_cand,
@@ -4466,10 +4539,21 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             except Exception:
                                 pass
                     out_target_url = f"/api/timemark/photo-file?path={urllib.parse.quote(out_target)}&t={int(time.time())}"
+                    # B4: baca status aktual hasil engine dari disk sebelum membangun m_info.
+                    actual_status = {}
+                    try:
+                        if os.path.isfile(meta_src):
+                            with open(meta_src, "r", encoding="utf-8") as mf:
+                                actual_status = (json.load(mf) or {}).get(fname, {}) or {}
+                    except Exception:
+                        actual_status = {}
                     return fname, True, {
                         "dateText": p_date,
                         "detector": detector,
-                        "ocrFailed": False,
+                        "ocrFailed": bool(actual_status.get("ocrFailed", False)),
+                        "needCorrection": bool(actual_status.get("needCorrection", False)),
+                        "stage": actual_status.get("stage", ""),
+                        "baked": bool(actual_status.get("baked", False)),
                         "timestamp": time.time(),
                         "out_target": out_target,
                         "outputUrl": out_target_url
@@ -4591,6 +4675,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 "processImmediately", data.get("process_immediately", False)
             )).lower() in ("1", "true", "yes")
 
+            erase_behind = bool(data.get("eraseBehindBox"))
+
             if not raw_rel:
                 self._json({"ok": False, "error": "rawRelPath wajib diisi."}, 400)
                 return
@@ -4630,17 +4716,6 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         break
                 if not src_folder:
                     src_folder = os.path.normpath(os.path.join(source_dir, dst_rel))
-
-                if not date_text:
-                    for cand_df in [os.path.join(dst_folder, "date.txt"), os.path.join(src_folder, "date.txt")]:
-                        if os.path.isfile(cand_df):
-                            try:
-                                with open(cand_df, "r", encoding="utf-8") as df:
-                                    date_text = df.read().strip()
-                                if date_text:
-                                    break
-                            except Exception:
-                                pass
 
                 dst_meta_path = os.path.join(dst_folder, "meta.json")
                 dst_meta = {}
@@ -4694,6 +4769,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         cmd = make_script_cmd("edit_timemark_ide1.py", cmd_args)
                         if date_text:
                             cmd.extend(["--date", date_text])
+                        if erase_behind:
+                            cmd.append("--erase-behind-box")
                         if y_pos is not None and str(y_pos) != "":
                             cmd.extend(["--y-override", str(y_pos)])
                         if x_pos is not None and str(x_pos) != "":
@@ -4721,20 +4798,20 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                     dst_meta[fname] = {
                         "stage": "stage_manual_override",
-                        "detector": detector,
+                        "detector": "lama_ai" if erase_behind else detector,
                         "dateText": date_text,
                         "updatedAt": datetime.now().isoformat(),
                         "xPos": int(x_pos) if x_pos is not None else 14,
                         "yPos": int(y_pos) if y_pos is not None else 220,
-                        "needCorrection": False
+                        "ocrFailed": False,
+                        "needCorrection": False,
+                        "manualEdit": True,
+                        "baked": True
                     }
 
                 try:
                     with open(dst_meta_path, "w", encoding="utf-8") as dmf:
                         json.dump(dst_meta, dmf, indent=2, ensure_ascii=False)
-                    if date_text:
-                        with open(os.path.join(dst_folder, "date.txt"), "w", encoding="utf-8") as df:
-                            df.write(date_text)
                 except Exception as e_meta_save:
                     _log(f"Notice saving manual edit meta: {e_meta_save}")
 
@@ -4750,19 +4827,24 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             export_root, photos_export, photos_edited = _resolve_photo_directories(base_dir)
             os.makedirs(photos_edited, exist_ok=True)
 
-            # Jika date_text kosong, coba baca dari date.txt atau meta.json
+            # Jika date_text kosong, coba baca dari meta.json
             if not date_text:
-                for cand_date_file in [
-                    os.path.join(photos_export, asset_rel, "date.txt"),
-                    os.path.join(photos_edited, asset_rel, "date.txt"),
-                    os.path.join(photos_edited, tim_group, asset_rel, "date.txt")
+                for cand_meta_file in [
+                    os.path.join(photos_edited, tim_group, asset_rel, "meta.json"),
+                    os.path.join(photos_edited, asset_rel, "meta.json")
                 ]:
-                    if os.path.isfile(cand_date_file):
+                    if os.path.isfile(cand_meta_file):
                         try:
-                            with open(cand_date_file, "r", encoding="utf-8", errors="ignore") as df:
-                                date_text = df.read().strip()
-                            if date_text:
-                                break
+                            with open(cand_meta_file, "r", encoding="utf-8", errors="ignore") as mf:
+                                m_data = json.load(mf)
+                                for p_val in m_data.values():
+                                    if isinstance(p_val, dict) and p_val.get("dateText"):
+                                        date_text = p_val["dateText"]
+                                        break
+                                if date_text:
+                                    break
+                        except Exception:
+                            pass
                         except Exception:
                             pass
 
@@ -4876,6 +4958,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     ])
                     if p_date:
                         cmd.extend(["--date", p_date])
+                    if erase_behind:
+                        cmd.append("--erase-behind-box")
                     if y_pos is not None and str(y_pos) != "":
                         cmd.extend(["--y-override", str(y_pos)])
                     if x_pos is not None and str(x_pos) != "":
@@ -4931,6 +5015,17 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     os.path.join(photos_edited, "Tim_3", asset_rel, fname),
                     os.path.join(photos_edited, "Tim_4", asset_rel, fname)
                 ]
+                # Jika baru saja di-erase objek di belakang tanggal, salin .clean.jpg baru ke folder alt sebelum sinkronisasi
+                clean_src = os.path.join(os.path.dirname(out_target), f"{stem}.clean.jpg")
+                if erase_behind and os.path.isfile(clean_src):
+                    for ao in alt_outs:
+                        ao_dir = os.path.dirname(ao)
+                        if ao_dir != os.path.dirname(out_target) and os.path.isdir(ao_dir):
+                            try:
+                                shutil.copy2(clean_src, os.path.join(ao_dir, f"{stem}.clean.jpg"))
+                            except Exception:
+                                pass
+
                 for ao in alt_outs:
                     ao_clean = os.path.join(os.path.dirname(ao), f"{stem}.clean.jpg")
                     if os.path.isfile(ao_clean):
@@ -4943,11 +5038,15 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                 meta_saved[fname] = {
                     **ex_item,
+                    "stage": "stage_manual_override",
+                    "ocrFailed": False,
+                    "needCorrection": False,
                     "dateText": p_date,
                     "yPos": final_y,
                     "xPos": final_x,
                     "manualEdit": True,
-                    "detector": detector or ex_item.get("detector", "paddle_ocr"),
+                    "baked": True if erase_behind else ex_item.get("baked", False),
+                    "detector": "lama_ai" if erase_behind else (detector or ex_item.get("detector", "paddle_ocr")),
                     "timestamp": time.time(),
                     "updatedAt": datetime.now().isoformat()
                 }
@@ -4974,20 +5073,6 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             json.dump(curr_meta, mf, indent=2, ensure_ascii=False)
                     except Exception:
                         pass
-
-                if date_text:
-                    date_dirs = [os.path.dirname(out_target)]
-                    if os.path.isdir(photos_export) and os.path.abspath(photos_export) != os.path.abspath(photos_edited):
-                        export_asset_dir = os.path.join(photos_export, asset_rel)
-                        if not os.path.abspath(export_asset_dir).startswith(os.path.abspath(photos_edited)):
-                            date_dirs.append(export_asset_dir)
-                    for d_dir in date_dirs:
-                        try:
-                            os.makedirs(d_dir, exist_ok=True)
-                            with open(os.path.join(d_dir, "date.txt"), "w", encoding="utf-8") as df:
-                                df.write(date_text + "\n")
-                        except Exception:
-                            pass
 
             _invalidate_timemark_photos_cache()
             preview_file = last_out_target if ('last_out_target' in locals() and last_out_target and os.path.isfile(last_out_target)) else None
@@ -5078,14 +5163,18 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             sub_env["OMP_NUM_THREADS"] = "1"
 
             for file_p, rel_p in [(src_file, norm_src), (tgt_file, norm_tgt)]:
-                # Ambil date.txt jika ada
+                # Ambil dateText dari meta.json jika ada
                 p_dir = os.path.dirname(file_p)
-                d_file = os.path.join(p_dir, "date.txt")
+                m_file = os.path.join(p_dir, "meta.json")
                 d_text = ""
-                if os.path.isfile(d_file):
+                if os.path.isfile(m_file):
                     try:
-                        with open(d_file, "r", encoding="utf-8") as df:
-                            d_text = df.read().strip()
+                        with open(m_file, "r", encoding="utf-8") as mf:
+                            m_dict = json.load(mf)
+                            for val in m_dict.values():
+                                if isinstance(val, dict) and val.get("dateText"):
+                                    d_text = val["dateText"]
+                                    break
                     except Exception:
                         pass
 
@@ -5343,19 +5432,22 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
             # Sinkronisasi otomatis: Re-proses timemark di 04_photos_edited
             date_to_use = ""
-            for cand_date in [
-                os.path.join(photos_export, asset_rel, "date.txt"),
-                os.path.join(photos_edited, asset_rel, "date.txt"),
-                os.path.join(photos_edited, "Tim_1", asset_rel, "date.txt"),
-                os.path.join(photos_edited, "Tim_2", asset_rel, "date.txt"),
-                os.path.join(photos_edited, "Tim_3", asset_rel, "date.txt"),
+            for cand_meta in [
+                os.path.join(photos_edited, "Tim_1", asset_rel, "meta.json"),
+                os.path.join(photos_edited, "Tim_2", asset_rel, "meta.json"),
+                os.path.join(photos_edited, "Tim_3", asset_rel, "meta.json"),
+                os.path.join(photos_edited, asset_rel, "meta.json"),
             ]:
-                if os.path.isfile(cand_date):
+                if os.path.isfile(cand_meta):
                     try:
-                        with open(cand_date, "r", encoding="utf-8", errors="ignore") as df:
-                            date_to_use = df.read().strip()
-                        if date_to_use:
-                            break
+                        with open(cand_meta, "r", encoding="utf-8", errors="ignore") as mf:
+                            m_dict = json.load(mf)
+                            for val in m_dict.values():
+                                if isinstance(val, dict) and val.get("dateText"):
+                                    date_to_use = val["dateText"]
+                                    break
+                            if date_to_use:
+                                break
                     except Exception:
                         pass
 
@@ -5553,12 +5645,6 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 folder3_rel = "/".join(parts_f3) if parts_f3 else norm_clean
                 dst_folder = os.path.normpath(os.path.join(target_dir, folder3_rel))
                 os.makedirs(dst_folder, exist_ok=True)
-
-                try:
-                    with open(os.path.join(dst_folder, "date.txt"), "w", encoding="utf-8") as df:
-                        df.write(date_text)
-                except Exception as e_date:
-                    _log(f"Notice saving date.txt: {e_date}")
 
                 # Baca meta.json dari folder sumber jika tersedia untuk membaca koordinat xPos / yPos
                 src_meta_path = os.path.join(src_folder, "meta.json")
@@ -5905,11 +5991,21 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             except Exception:
                 pass
 
-            date_file = os.path.join(photos_export, asset_rel, "date.txt")
             date_text = ""
-            if os.path.isfile(date_file):
-                with open(date_file, "r", encoding="utf-8") as df:
-                    date_text = df.read().strip()
+            for cand_meta in [
+                os.path.join(photos_edited, "Tim_1", asset_rel, "meta.json"),
+                os.path.join(photos_edited, asset_rel, "meta.json")
+            ]:
+                if os.path.isfile(cand_meta):
+                    try:
+                        with open(cand_meta, "r", encoding="utf-8") as mf:
+                            m_dict = json.load(mf)
+                            p_info = m_dict.get(photo_name) or m_dict.get("0.jpg") or {}
+                            if p_info.get("dateText"):
+                                date_text = p_info["dateText"]
+                                break
+                    except Exception:
+                        pass
 
             out_target = os.path.join(photos_edited, "Tim_1", asset_rel, photo_name)
             if date_text and os.path.isdir(photos_edited):
@@ -6032,11 +6128,21 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             out_target = os.path.join(photos_edited, "Tim_1", asset_rel, photo_name)
             os.makedirs(os.path.dirname(out_target), exist_ok=True)
 
-            date_file = os.path.join(photos_export, asset_rel, "date.txt")
             date_text = ""
-            if os.path.isfile(date_file):
-                with open(date_file, "r", encoding="utf-8") as df:
-                    date_text = df.read().strip()
+            for cand_meta in [
+                os.path.join(photos_edited, "Tim_1", asset_rel, "meta.json"),
+                os.path.join(photos_edited, asset_rel, "meta.json")
+            ]:
+                if os.path.isfile(cand_meta):
+                    try:
+                        with open(cand_meta, "r", encoding="utf-8") as mf:
+                            m_dict = json.load(mf)
+                            p_info = m_dict.get(photo_name) or m_dict.get("0.jpg") or {}
+                            if p_info.get("dateText"):
+                                date_text = p_info["dateText"]
+                                break
+                    except Exception:
+                        pass
 
             sub_env = os.environ.copy()
             sub_env["PYTHONUNBUFFERED"] = "1"

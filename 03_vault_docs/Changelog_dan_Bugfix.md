@@ -2,6 +2,148 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-25 - Perbaikan Sibling Consensus Palsu & Status Gagal OCR (PLAN v2, Task 1-4 SELESAI)
+
+Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup awal: `%TEMP%\opencode\planv2_before_20261125_223426\` (5 file). Belum commit.
+
+**Solusi diterapkan:**
+
+1. **Task 1 — `edit_timemark_ide1.py`:** helper `_find_valid_sibling_box()` + `_sibling_meta_valid()` / `_read_sibling_meta()` — konsensus saudara hanya dari `meta.json` 03/04 yang valid (tolak `ocrFailed`/`needCorrection`/`stage_fallback*`/`stage_consensus_sibling`, kecuali `manualEdit`); `.txt` hanya dipercaya bila status meta saudara valid; urutan `0/100/50` tidak dijadikan asumsi (A1/A2/B2/C3). `_write_yolo_label` dilarang untuk `stage_consensus_sibling`. `stage_fallback_skipped` → `ocrFailed=True` untuk semua detector termasuk `google_vision` + hapus `.clean.jpg` usang (B1). Unpack 3-tuple diperbaiki (C1). `_PADDLE_CACHE` key → `(path, mtime_ns, size)` (C2).
+2. **Task 2 — `fast_update_timemark.py` + `run_desktop_webview.py`:** `_try_resident_lama` → `(ok, stage)`; daemon sukses hanya bila `stage != stage_fallback_skipped` AND `.clean.jpg` ada AND marker `.unedited` tidak ada (A4). Propagasi `ocrFailed`/`stage`/`needCorrection`/`manualEdit` dari `cached_meta`; `baked` tidak dipaksa saat gagal (B3). `get_folder_consensus_coordinates` cek `ocrFailed` + filter `.txt` per status meta; unpack 3-tuple; `m_info` `_handle_timemark_process_single` membaca status aktual dari disk (tanpa hardcoded `ocrFailed: False`) sebelum disebarkan ke `Tim_1..4` (B4/C5).
+3. **Task 3 — guard stempel paksa (B5) & pembersih (A3/C6):** `_ensure_asset_photos_stamped` dan loop non-clean `merge_pdf_foto.py` melewati foto `ocrFailed`/`stage_fallback*`/`needCorrection`/marker `.unedited` (kecuali `manualEdit` + `.clean.jpg` valid). Sebelum reprocess `--ignore-manual` dari Galeri, `.txt` palsu / `.clean.jpg` / `.unedited` milik foto status buruk dibersihkan dari 03/04 dan `Tim_1..4`.
+4. **Task 4 — audit UI & uji:** kontrak `GalleryPanel.jsx` sudah benar — `refreshSinglePhotoCard` menyebar `ocrFailed`/`needCorrection`/`stage`/`baked` dari backend; badge `⚠️ Gagal Ocr` memakai `meta.ocrFailed`; `FolderTreePanel.jsx` tidak menyimpan status foto. **Tidak ada perubahan UI.** Dua skrip assert-based di `%TEMP%\opencode\`: `planv2_test_engine.py` (helper validasi, abaikan `.txt` saudara gagal, 3 foto → `stage_fallback_skipped` + `.unedited` + tanpa `.txt`/`.clean`) dan `planv2_test_guards.py` (signature `(ok, stage)`, 6 kasus guard, `draw_textbox` kasus valid) — semua lulus. `npm run build` rc 0; `py -3.11 -m py_compile` seluruh file rc 0.
+
+Catatan: daemon resident port 58253 masih memuat modul lama, sehingga uji engine memanggil `process_image()` langsung agar kode Task 1 benar-benar ter-execute (bukan lewat daemon). Perlu restart daemon setelah kode ini dijalankan di produksi.
+
+## 2026-11-25 - Revisi PLAN v2 Berdasarkan Audit `temuan.md` (Step 5 Filter & Modal `eraseBehindBox`/Drag) (Tahap A)
+
+Seluruh temuan dari `temuan.md` (6 blocker A1–A6, 7 major B1–B7, dan 6 cacat kecil C1–C6) telah diverifikasi langsung pada kode sumber dan diakomodasi ke `PLAN.md` & `PROGRESS.md` v2:
+- **A1, A2, B2 (`merge_pdf_foto.py`, `selection_filter.py`):** Menyamakan logika ekstraksi identitas pra-filter PDF dengan `:875-911` (`parts[1].strip()` untuk `split_multi_asset` vs `extract_identifier`), menyertakan `_detect_ws_bs_category`, menambah aturan *fail-open* saat `all_funclocs` kosong/PDF scan, dan menormalisasi `#\d+$` baik di `:884` maupun `selection_filter.asset_key`.
+- **A3 (`merge_pdf_foto.py:1744-1787`):** Menyaring `all_period_pdfs` dan mengisi `_scan_dates_needed` tanpa syarat `--file` agar fase scan Tim 1 tidak membuka ratusan PDF ter-exclude.
+- **A4, B1, B3 (`merge_pdf_foto.py:1644-1720`):** Memfilter folder `Tim_N/BTP/CAT/IDENT` lewat path relatif **sebelum** `_out.save(...)` pada kedua loop Deferred Stamping; mendokumentasikan perbedaan semantik antara Pipeline Step 5 (`--exclude-file`) vs Merge manual 1 PDF dari Galeri (`--file`).
+- **A5, B4 (`pipeline_runner.py:285-315, 597/616/631/649/662`):** Menambahkan parameter opsional `root_export_dir=None` di ke-5 call-site `_run_pipeline_unit` dan helper fallback `_find_selection_file` ala `fast_update`.
+- **A6, B5, B6, B7 (`run_desktop_webview.py:4669-5085`, `GalleryPanel.jsx:630-1002`):** Menormalisasi response `/api/timemark/manual-edit` (`meta`, `xPos`, `yPos`, `cleanUrl`, `outputUrl`), guard `bake and (not erase_behind)`, mengirim `applyToFolder: false` & `xPos/yPos` dari `handleQuickProcess`, memprioritaskan `previewUrl` di `:939` & memperbaiki `onError`, serta mereset `boxEl.style.transform = ''` di `pointerup` setelah `translate3d` RAF.
+- **C1–C6:** Mengganti verifikasi menjadi skrip uji fungsional assert-based di `tempfile.TemporaryDirectory()` (`scratch/verify_step5_selection.py`).
+
+Status: Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-25 - Analisa Bug `Proses LaMa AI` Reset Posisi Saat `eraseBehindBox` Aktif & Lag Drag Modal Editor (Tahap A)
+
+Keluhan User (disertai screenshot `TimemarkEditorModal` aset `ZP 22A BOO` / `50.jpg`):
+1. Saat kotak tanggal sudah digeser menutupi tulisan/tanggal lama dan checkbox `"Hapus objek/tulisan lama di belakang posisi tanggal (LaMa AI)"` tercentang, mengklik **`Proses LaMa AI`** membuat teks selalu kembali ke bawah (posisi sesuai foto, mis. `X:15, Y:276`).
+2. Menggeser box tanggal baru di dalam `TimemarkEditorModal` terasa berat/lag.
+
+Akar Masalah (terverifikasi di `01_scripts_pendukung/web-app/src/components/timemark/GalleryPanel.jsx`):
+1. **Tombol `⚡ Proses LaMa AI` mengabaikan posisi manual & `eraseBehindBox` (`702–756`, `1273–1295`):** `handleQuickProcess()` selalu memanggil `/api/timemark/process-single` tanpa mengirim `xPos`, `yPos`, maupun `eraseBehindBox`. Backend (`run_desktop_webview.py:4411`) memanggil `edit_timemark_ide1.py --ignore-manual` (OCR ulang), lalu `724–730` menimpa `setXPos`/`setYPos` dengan koordinat OCR bawah foto. Selain itu baris `939` menahan `photo.cleanUrl` statis alih-alih menampilkan `previewUrl` terbaru setelah edit.
+2. **Lag Drag 60Hz Re-render & Layout Thrashing (`640–687`, `841`, `952–1019`):** `onPointerMove` memanggil `setXPos`/`setYPos` (`670–671`) pada setiap piksel gerakan sambil membaca `clientWidth`/`offsetWidth` (`663–664`), memicu full re-render `TimemarkEditorModal` + reflow + compositing ulang `backdropFilter: 'blur(6px)'` (`841`) secara terus-menerus.
+
+Rencana Aksi: Digabungkan dengan perbaikan Step 5 Filter Checkbox di `PLAN.md` & `PROGRESS.md` (Task 1–4). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-25 - Analisa Step 5 Tidak Mengikuti Filter Checkbox Galeri (Tahap A)
+
+Keluhan User:
+- User memfilter ~79 foto via checkbox Galeri, tetapi saat menjalankan Step 5 (`merge_pdf_foto.py`), Step 5 tetap memproses seluruh berkas PDF di folder target, bukan hanya berkas PDF yang berhubungan dengan aset terpilih.
+
+Ringkasan Akar Masalah (terverifikasi di kode):
+1. **`merge_pdf_foto.py:1733–1839` (Tidak Ada Pra-Filter `pdf_files`):** `pdf_files` memuat seluruh `*.pdf` di `input_dir`. `_EXCLUDED` (`1576`) baru dicek terlambat di dalam `process_pdf` (`981–985`) setelah setiap PDF masuk worker pool, dibuka oleh `fitz.open`, dan dihitung ke `[PROGRESS] X/Total`. Selain itu `schedule_map[s["file"]] = s` (`1626–1627`) menimpa entri multi-aset pada PDF yang sama, dan mode `split_multi_asset` (`884`) memberi akhiran `#idx` yang tidak cocok dengan `selection_filter.asset_key`.
+2. **`merge_pdf_foto.py:1644–1713` (Deferred Stamping Tanpa Filter):** Loop `*.clean.jpg` dan `meta.json` men-stamp seluruh foto di `04_photos_edited` tanpa memeriksa `_EXCLUDED`.
+3. **`pipeline_runner.py:313` (Pencarian `photo_selection.json` Sempit):** Hanya mencari `unit_export_root/logs/photo_selection.json`, sehingga di mode multi-periode atau folder foto custom (`export_root/logs/` vs `unit_export_root/logs/`), `--exclude-file` tidak ikut terkirim bila berkas seleksi berada di root induk Galeri.
+
+Rencana Aksi: Tertuang di `PLAN.md` & `PROGRESS.md` (Task 1–3). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-25 - Revisi PLAN v2 Berdasarkan Audit `temuan.md` (Tahap A)
+
+Seluruh temuan dari `temuan.md` (4 blocker A1–A4, 6 kelalaian B1–B6, dan 6 cacat C1–C6) telah diverifikasi langsung pada kode dan diakomodasi ke `PLAN.md` & `PROGRESS.md` v2:
+- **A1:** Menghapus asumsi urutan file `0 → 100 → 50`; validasi sibling murni berbasis status data di `meta.json`.
+- **A2, A3, B2, C3, C6:** Memfilter `.txt` saudara terhadap `meta.json` (03 & 04), melarang penulisan `.txt` dari `stage_consensus_sibling`, dan membersihkan `.txt` palsu / `.clean.jpg` usang lintas `Tim_1..4` saat klik ulang **Proses Timemark (LaMa AI)** (`--ignore-manual`).
+- **A4, B3, B4:** Membaca `(ok, stage)` dari `_try_resident_lama` + cek `.unedited`, propagasi `ocrFailed`/`stage`/`needCorrection` di `fast_update_timemark.py`, dan sinkronisasi status `meta.json` aktual sebelum loop `Tim_1..4` di `_handle_timemark_process_single`.
+- **B1 & B5:** Menyamakan `ocrFailed=True` untuk `google_vision` yang masuk `stage_fallback_skipped`, serta menambah guard `ocrFailed`/`.unedited` pada `_ensure_asset_photos_stamped` (`run_desktop_webview.py:225-252`) dan loop cap paksa non-clean di `merge_pdf_foto.py:1675-1713`.
+- **B6, C1–C5:** Mengoreksi bukti lapangan (1 kasus `stage_consensus_sibling` di `IMO\2026` + kasus nyata screenshot User di `7. JULI/FOTO`), memperbaiki diagnosis `:3063` (senyap di dalam `try/except`), dan mengganti rencana uji dengan skrip assert-based (tanpa `pytest`).
+
+Status: Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-25 - Analisa Bug OCR Gagal 0/50/100 Tapi Hanya 0.jpg Bertag Gagal OCR & Tanggal 50/100 Tercetak di Posisi Salah (Tahap A)
+
+Temuan User (dari screenshot UI Galeri `ZP 206 BOO-CLT` & `ZP 208 BOO-CLT`):
+- Pada aset yang gagal OCR di ketiga foto (`0.jpg`, `50.jpg`, `100.jpg`), hanya `Foto 0%` yang memunculkan badge `⚠️ Gagal Ocr` dan membiarkan foto mentah, sedangkan `Foto 50%` & `Foto 100%` **tidak** memunculkan badge `⚠️ Gagal Ocr`, tetapi mencetak tanggal baru di posisi salah (tepat di atas logo KAI) dengan tanggal lama di bawahnya tetap utuh.
+
+Ringkasan Akar Masalah (terverifikasi di kode):
+1. **Sibling Consensus Palsu di `edit_timemark_ide1.py` (`1959-1990`, `2022-2052`, `2062-2107`):**
+   - `all_jpgs` memproses `0.jpg` lebih dahulu. Saat `0.jpg` gagal OCR, `stage_fallback_skipped` menulis `ocrFailed: True`, `needCorrection: True`, sekaligus fallback koordinat `"xPos": 14, "yPos": 220` ke `meta.json["0.jpg"]`.
+   - Ketika `100.jpg` dan `50.jpg` juga gagal OCR, loop sibling fallback hanya mengecek `mdata[s_key].get("yPos")` tanpa memfilter `ocrFailed`, `needCorrection`, atau `stage_fallback_skipped`. Nilai `yPos: 220` milik `0.jpg` pun dianggap posisi valid (`stage_consensus_sibling`), sehingga `50.jpg` & `100.jpg` dipaksa `ocrFailed: False`, `needCorrection: False`, menulis `.txt` palsu ke `03_export_foto`, dan menjalankan LaMa inpaint/stempel di posisi salah `(14, 220)` (atas logo KAI).
+2. **`run_desktop_webview.py` (`4471-4532`, `3063`) & `edit_timemark_ide1.py` (`2012`, `1692`):**
+   - `_handle_timemark_process_single` menimpa `meta.json` dengan `"ocrFailed": False` hardcoded setelah subprocess/daemon selesai, menghilangkan flag `ocrFailed: True` saat reprocess dari Galeri.
+   - Ditemukan 2 call site `detect_timemark_via_paddle_ocr` yang masih meng-unpack 2 variabel padahal fungsi mengembalikan 3-tuple (`run_desktop_webview.py:3063`, `edit_timemark_ide1.py:2012`), serta `_PADDLE_CACHE` tanpa `(mtime_ns, size)`.
+3. **`fast_update_timemark.py` (`368-383`, `444-460`):**
+   - Pada cabang LaMa, foto yang tetap gagal OCR (`.unedited` / tanpa `.clean.jpg`) tetap diberi `meta_item["baked"] = True` dan `needCorrection = False`.
+
+Rencana Aksi: Tertuang di `PLAN.md` & `PROGRESS.md` (Task 1–3). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-25 - Ganti Mode Blok Hapus Menjadi "Hapus Objek di Belakang Posisi Tanggal" (SELESAI, Task 1-2)
+
+Status: Task 1–2 `[x]` di `PROGRESS.md`. Verifikasi `py_compile`, dry-run LaMa `erase_behind_box`, Vite `build` & `lint` lulus 100%.
+
+**Akar Masalah & Alasan Perubahan:**
+- Fitur sebelumnya menggunakan mode seleksi blok drag kotak merah (`eraseMode` / `eraseRect` / `--erase-box`) yang merepotkan di UI dan rawan memblok area terlalu besar sehingga merusak detail foto.
+- Lebih intuitif dan presisi jika User cukup menggeser kotak tanggal baru (`xPos, yPos`) tepat di atas tulisan/objek lama, lalu sistem otomatis menghapus area persis di belakang kotak tanggal baru tersebut (`--erase-behind-box`).
+- Ditemukan dan diperbaiki bug argumen `diffuse_fill(arr_orig, block_box)` lama yang salah tipe input (kini memakai crop dan mask 2D `np.ones((h, w), dtype=bool)` yang valid).
+
+**Solusi Diterapkan:**
+1. **Task 1: Backend `--erase-behind-box` (`edit_timemark_ide1.py` & `run_desktop_webview.py`):**
+   - Mengganti parameter `--erase-box` menjadi flag boolean `--erase-behind-box` (`erase_behind_box=True`).
+   - Pada jalur eksklusif `process_image`, ukuran bounding box dihitung pas persis dari lebar teks `timemark_text` baru (`calc_box_w = max(tw + 2*pad_x, int(w * BOX_WIDTH_RATIO))`) dan tinggi satu baris tanggal (`calc_box_h = int(h * BOX_HEIGHT_RATIO)`).
+   - Area pas di belakang kotak tanggal dibersihkan via `lama_inpaint(arr_orig, block_box)` (fallback `diffuse_fill` 2D jika AI gagal), disimpan ke `.clean.jpg`, dan dicap tanggal baru tepat di atasnya.
+   - Status dicatat ke `meta.json` dengan `stage: "stage_manual_override"`, `ocrFailed: False`, `needCorrection: False`, `manualEdit: True`, `baked: True`.
+   - Di `run_desktop_webview.py`, menerima `eraseBehindBox` boolean dari UI, meneruskan `--erase-behind-box`, serta menyalin `.clean.jpg` baru ke seluruh folder tim alt.
+2. **Task 2: Frontend Checkbox "Hapus Objek di Belakang Tanggal" (`GalleryPanel.jsx`):**
+   - Menghapus seluruh kode overlay drag kotak merah (`eraseMode`, `eraseRect`, `isEraseDragging`).
+   - Mengembalikan kotak tanggal `modal-timemark-box` agar selalu aktif dan interaktif.
+   - Menambahkan checkbox ringkas: **`🧹 Hapus objek/tulisan lama di belakang posisi tanggal (LaMa AI)`** (otomatis tercentang saat membuka foto `⚠️ Gagal OCR`).
+   - Mengirimkan `eraseBehindBox` ke backend dan me-reset `ocrFailed: false` seketika saat disimpan.
+
+**Hasil Verifikasi:**
+- Python Syntax: `py -3.11 -m py_compile` pada seluruh file backend lulus 100%.
+- Dry-run Backend: Eksekusi `process_image` dengan `erase_behind_box=True` sukses menghasilkan `stage_manual_override` dan file `.clean.jpg` via LaMa AI CUDA.
+- Frontend Build: `npm run build` lulus (exit code 0).
+- Frontend Lint: `npm run lint` lulus (0 errors).
+
+## 2026-11-25 - Implementasi Filter Checkbox Step 2-3, Penghapusan date.txt, Fix Fast Update & Blok Hapus Manual (SELESAI, Task 1-4)
+
+Status: Task 1–4 `[x]` di `PROGRESS.md`. Verifikasi `py_compile`, self-test `draw_textbox`, dry-run LaMa `erase_box`, serta Vite `build` & `lint` lulus 100%.
+
+**Detail Solusi yang Diterapkan:**
+1. **Task 1: Hapus `date.txt`, Ganti Fallback Tanggal Aman & Terapkan `--exclude-file` di Step 2–3:**
+   - `pipeline_runner.py`: Menambahkan `sel_args` (`--exclude-file`) ke `step2_args` dan `step3_args`.
+   - `extract_pdf_dates.py`: Menambahkan argumen `--exclude-file`, memfilter folder target via `is_selected`, dan menghentikan penulisan file `date.txt` ke disk.
+   - `scheduler.py`: Menambahkan argumen `--exclude-file` untuk menyaring aset di Pass 2 sebelum pembagian jadwal tim, serta menghapus dead function `read_date_from_photos`.
+   - `export_pdf_foto.py` & `edit_photo_time_only.py`: Menghapus seluruh blok penulisan dan pembacaan `date.txt`.
+   - `edit_timemark_ide1.py`: Menghapus fungsi `_read_date_txt` dan menghentikan fallback diam-diam `datetime.now()`; foto tanpa jadwal dilewati dan dicatat ke `missing_dates.json`.
+   - `run_desktop_webview.py`: Mengganti seluruh pembacaan/penulisan `date.txt` ke `meta.json:dateText` dan `schedule.json` di seluruh handler (`_handle_timemark_manual_edit`, revert photo, replace photo, dan sinkronisasi).
+   - Audit: `git grep -nE "(open|read_text|write_text)\(.*date\.txt"` menghasilkan **0 match** di seluruh folder `web-app`.
+
+2. **Task 2: Fix `fast_update_timemark.py` & Wiring `excluded`:**
+   - `run_desktop_webview.py`: Membaca `logs/photo_selection.json` di endpoint `/api/timemark/fast-update` dan mengirimkannya sebagai set `excluded` ke engine.
+   - `fast_update_timemark.py`: Menjaga foto yang memiliki status `manualEdit: true` agar tidak tertimpa saat `force=False`. Pada cabang LaMa (`found_clean`), stempel fisik `target_text` langsung ditempel ke `dest_file` dengan proporsi `draw_textbox(..., no_bg=True)` dan memberi flag `baked: true` di `meta.json`.
+   - `GalleryPanel.jsx`: Menyembunyikan overlay HTML box timemark jika foto memiliki status `meta.baked: true` dan menampilkan gambar fisik asli agar tidak terjadi teks tanggal ganda.
+
+3. **Task 3: Backend Blok Area Hapus (`--erase-box` / `eraseBox`) untuk Foto Gagal OCR:**
+   - `edit_timemark_ide1.py`:
+     - Di `_daemon_process`: Menambahkan guard `if erase_box is not None: return None` agar mode blok manual selalu dijalankan lokal di proses utama.
+     - Di `process_image`: Menambahkan argumen `erase_box: tuple[int, int, int, int] | None` sebagai jalur eksklusif di awal (sebelum fallback dan LaMa normal). Area dihapus via `lama_inpaint` (fallback `diffuse_fill`), disimpan ke `.clean.jpg`, stempel box baru via `draw_textbox(..., no_bg=True)`, dan status dicatat ke `meta.json` dengan `stage: "stage_manual_diffuse"`, `ocrFailed: False`, `needCorrection: False`, `manualEdit: True`, `baked: True`.
+   - `run_desktop_webview.py`: Menerima parameter `eraseBox: {x1, y1, x2, y2}` dari payload JSON, meneruskan `--erase-box` ke `edit_timemark_ide1.py`, menyalin file `.clean.jpg` baru ke seluruh folder tim alt, dan memperbarui `meta.json` dengan `ocrFailed: False`.
+
+4. **Task 4: Frontend UI Drag Blok Hapus di `GalleryPanel.jsx`:**
+   - Di `TimemarkEditorModal`: Menambahkan state `eraseMode` (otomatis aktif bila `photo.meta?.ocrFailed`) dan `eraseRect` (skala `0..300`).
+   - Drag Kotak Seleksi: Memasang pointer handler pada preview modal yang menghitung koordinat normalisasi terhadap `img.getBoundingClientRect()`. Menambahkan tombol toggle "Blok Area Hapus Bebas" dan menonaktifkan pointer events pada box teks selama mode hapus aktif.
+   - Di kartu foto Galeri: Mengubah badge `⚠️ Gagal Ocr` menjadi tombol interaktif `⚠️ Gagal Ocr 🧹` yang langsung membuka modal editor dengan mode blok hapus aktif.
+   - Payload `onSaved`: Mengirimkan `ocrFailed: false` dan `baked: true` sehingga badge gagal OCR langsung hilang dari galeri seketika setelah disimpan.
+
+**Hasil Verifikasi:**
+- Python Syntax: `py -3.11 -m py_compile` pada seluruh file Python target lulus (exit code 0).
+- Frontend Build: `npm run build` sukses (63 modules transformed, exit code 0).
+- Frontend Lint: `npm run lint` sukses (0 errors).
+- Dry-Run Backend: Uji `process_image` dengan `erase_box` menghasilkan `stage_manual_diffuse` dan file `.clean.jpg` terbentuk sempurna via LaMa AI CUDA.
+
 ## 2026-11-25 - Fix Bug Folder Kembar BTP BD & Optimasi Konsensus Step 4 (SELESAI, Task 1-2)
 
 Status: Task 1-2 `[x]` di `PROGRESS.md`. Verifikasi `py_compile` kedua file lulus 100%.

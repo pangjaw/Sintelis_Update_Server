@@ -136,16 +136,7 @@ DAYS_ID = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
 
 
 def _read_date_txt(input_dir: Path, btp: str, category: str, identifier: str) -> str | None:
-    """Read date.txt from 03_photos_export for the given asset."""
-    candidates = [
-        DEFAULT_INPUT / btp / category / identifier / "date.txt",
-        DEFAULT_INPUT.resolve() / btp / category / identifier / "date.txt",
-        input_dir / "date.txt",
-        input_dir / btp / category / identifier / "date.txt",
-    ]
-    for date_path in candidates:
-        if date_path.exists():
-            return date_path.read_text(encoding="utf-8").strip().removesuffix("\n")
+    # date.txt dihapus; terpusat di schedule.json + meta.json
     return None
 
 
@@ -1436,6 +1427,84 @@ def _read_yolo_label(image_path: Path, w: int, h: int) -> tuple[int, int, int, i
     return None
 
 
+_INVALID_SIBLING_STAGES = frozenset({
+    "stage_fallback", "stage_fallback_skipped", "stage_consensus_sibling",
+})
+
+
+def _sibling_meta_valid(info: dict | None) -> bool:
+    """Saudara boleh dipakai sebagai konsensus hanya bila datanya benar-benar valid."""
+    if not isinstance(info, dict):
+        return False
+    if info.get("manualEdit") is True:
+        return True
+    if info.get("ocrFailed") is True or info.get("needCorrection") is True:
+        return False
+    if info.get("stage") in _INVALID_SIBLING_STAGES:
+        return False
+    return bool(info.get("yPos") or info.get("xPos") is not None)
+
+
+def _read_sibling_meta(dirs: list[Path], name: str) -> dict | None:
+    """Baca status saudara dari meta.json di 03 maupun 04 (urutan tidak dijadikan asumsi)."""
+    for d in dirs:
+        try:
+            meta_path = d / "meta.json"
+            if not meta_path.is_file():
+                continue
+            with open(meta_path, "r", encoding="utf-8") as mf:
+                data = json.load(mf)
+            info = data.get(name) if isinstance(data, dict) else None
+            if isinstance(info, dict):
+                return info
+        except Exception:
+            pass
+    return None
+
+
+def _find_valid_sibling_box(image_path: Path, actual_input_path: Path,
+                            output_path: Path, w: int, h: int) -> tuple[int, int, int, int] | None:
+    """Cari koordinat saudara yang valid (0/100/50), tanpa mengandalkan urutan filesystem.
+
+    Urutan pemeriksaan (.txt lalu meta.json) dipertahankan untuk kompatibilitas, tetapi
+    .txt baru diterima bila saudara bersangkutan tidak berstatus gagal OCR / butuh
+    koreksi / fallback / stage_consensus_sibling di meta.json 03 maupun 04.
+    """
+    self_name = image_path.name
+    meta_dirs = [output_path.parent, image_path.parent, actual_input_path.parent]
+    candidates = ("0.jpg", "100.jpg", "50.jpg")
+    txt_dirs = [actual_input_path.parent, image_path.parent]
+
+    # 1) .txt saudara — hanya bila status meta saudara valid.
+    for sib_name in candidates:
+        if sib_name == self_name:
+            continue
+        info = _read_sibling_meta(meta_dirs, sib_name)
+        if not _sibling_meta_valid(info):
+            continue
+        for d in txt_dirs:
+            sib_txt = d / sib_name.replace(".jpg", ".txt")
+            if not sib_txt.is_file():
+                continue
+            sib_b = _read_yolo_label(d / sib_name, w, h)
+            if sib_b is not None:
+                return sib_b
+
+    # 2) meta.json saudara (04 atau 03).
+    for sib_name in candidates:
+        if sib_name == self_name:
+            continue
+        info = _read_sibling_meta(meta_dirs, sib_name)
+        if not _sibling_meta_valid(info):
+            continue
+        sy = int(round((float(info.get("yPos", 220)) / 300.0) * h))
+        sx = int(round((float(info.get("xPos", 14)) / 300.0) * w))
+        sb_w = int(w * BOX_WIDTH_RATIO)
+        sb_h = int(h * BOX_HEIGHT_RATIO)
+        return (sx, sy, min(w, sx + sb_w), min(h, sy + sb_h))
+    return None
+
+
 # ─── Google Cloud Vision Integration ───
 def _get_gv_cache_file() -> Path:
     candidates = [
@@ -1698,7 +1767,12 @@ def register_in_process_ocr(fn):
 
 def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tuple[int, int, int, int] | None, str, tuple[int, int, int, int] | None]:
     global _PADDLE_CACHE, _IN_PROCESS_OCR_FN
-    k = str(image_path)
+    # C2: cache harus ikut berubah saat foto ditimpa/diedit (mtime_ns + ukuran).
+    try:
+        st = image_path.stat()
+        k = (str(image_path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        k = (str(image_path), -1, -1)
     if k in _PADDLE_CACHE:
         return _PADDLE_CACHE[k]
 
@@ -1763,11 +1837,13 @@ _DAEMON_DISABLED = False
 _DAEMON_STATS = {"ok": 0, "fallback": 0}
 
 
-def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool) -> str | None:
+def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False) -> str | None:
     """Proses 1 foto lewat resident daemon (session CUDA sudah warm). None = harus jalan lokal."""
     global _DAEMON_DISABLED
     if _DAEMON_DISABLED:
         return None
+    if erase_behind_box:
+        return None  # Mode hapus objek di belakang tanggal selalu diproses lokal
     if detector == "google_vision":
         return None  # menunggu prompt stdin kuota — tidak bisa di daemon
     try:
@@ -1798,8 +1874,10 @@ def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_o
 
 
 # ─── Process Single Image ───
-def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False) -> str:
+def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False, erase_behind_box: bool = False) -> str:
     global CURRENT_DETECTOR
+    image_path = Path(image_path)
+    output_path = Path(output_path)
     actual_input_path = image_path
     if "03_photos_export" in str(image_path) or "03_export_foto" in str(image_path):
         try:
@@ -1821,6 +1899,89 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
     img_orig = Image.open(actual_input_path).convert("RGB")
     w, h = img_orig.size
     arr_orig = np.array(img_orig)
+
+    # ── JALUR EKSKLUSIF: Hapus Objek di Belakang Posisi Tanggal (--erase-behind-box) ──
+    if erase_behind_box:
+        # Hitung ukuran bounding box teks pas persis sesuai teks timemark baru
+        font_sz = date_font_size(w)
+        fnt = get_font(font_sz)
+        dm = ImageDraw.Draw(Image.new("L", (1, 1)))
+        f_stroke = 1 if font_sz >= 28 else 0
+        t_bbox = dm.textbbox((0, 0), timemark_text, font=fnt, stroke_width=f_stroke)
+        tw = t_bbox[2] - t_bbox[0]
+        pad_x = max(4, int(w * 0.010))
+        calc_box_w = max(tw + (2 * pad_x), int(w * BOX_WIDTH_RATIO))
+        calc_box_h = max(10, int(h * BOX_HEIGHT_RATIO))
+
+        raw_y = 220 if y_override is None else y_override
+        raw_x = 14 if x_override is None else x_override
+
+        ey1 = int(round((raw_y / 300.0) * h)) if raw_y <= 300 else int(raw_y)
+        ex1 = int(round((raw_x / 300.0) * w)) if raw_x <= 300 else int(raw_x)
+
+        ey1 = max(0, min(h - calc_box_h, ey1))
+        ex1 = max(0, min(w - calc_box_w, ex1))
+        ey2 = min(h, ey1 + calc_box_h)
+        ex2 = min(w, ex1 + calc_box_w)
+        block_box = (ex1, ey1, ex2, ey2)
+
+        # Inpaint dengan LaMa (fallback diffuse_fill dengan masking 2D yang benar bila LaMa gagal)
+        arr_clean = lama_inpaint(arr_orig, block_box)
+        if arr_clean is None:
+            try:
+                crop = arr_orig[ey1:ey2, ex1:ex2]
+                mask2d = np.ones((ey2 - ey1, ex2 - ex1), dtype=bool)
+                arr_clean = arr_orig.copy()
+                arr_clean[ey1:ey2, ex1:ex2] = diffuse_fill(crop, mask2d, steps=60)
+            except Exception as e_diff:
+                print(f"  │   ├── [WARN] Fallback diffuse_fill gagal: {e_diff}", flush=True)
+                arr_clean = arr_orig.copy()
+
+        clean_path = output_path.parent / (output_path.stem + ".clean.jpg")
+        clean_path.parent.mkdir(parents=True, exist_ok=True)
+        img_clean = Image.fromarray(arr_clean)
+        img_clean.save(clean_path, quality=95, subsampling=0)
+
+        # Tempel teks timemark tepat pada posisi yang sama
+        img_out = draw_textbox(img_clean, block_box, timemark_text, no_bg=True)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        img_out.save(output_path, quality=95, subsampling=0)
+
+        unedit_f = output_path.with_suffix(output_path.suffix + ".unedited")
+        if unedit_f.exists():
+            try:
+                unedit_f.unlink()
+            except Exception:
+                pass
+
+        try:
+            meta_path = output_path.parent / "meta.json"
+            folder_meta = {}
+            if meta_path.exists():
+                try:
+                    with open(meta_path, "r", encoding="utf-8") as mf:
+                        folder_meta = json.load(mf)
+                except Exception:
+                    folder_meta = {}
+            pname = output_path.name
+            if pname not in folder_meta:
+                folder_meta[pname] = {}
+            folder_meta[pname]["stage"] = "stage_manual_override"
+            folder_meta[pname]["ocrFailed"] = False
+            folder_meta[pname]["needCorrection"] = False
+            folder_meta[pname]["manualEdit"] = True
+            folder_meta[pname]["baked"] = True
+            folder_meta[pname]["detector"] = "lama_ai"
+            folder_meta[pname]["dateText"] = timemark_text
+            folder_meta[pname]["updatedAt"] = datetime.now().isoformat()
+            folder_meta[pname]["xPos"] = int(round((ex1 / float(w)) * 300.0))
+            folder_meta[pname]["yPos"] = int(round((ey1 / float(h)) * 300.0))
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                json.dump(folder_meta, mf, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+        return "stage_manual_override"
 
     eff_detector = detector or CURRENT_DETECTOR
     # meta.json lama masih membawa "guide"; detector itu sudah dibuang, jadi jatuhkan ke paddle_ocr.
@@ -1878,32 +2039,10 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                     if p_full is not None:
                         full_watermark_box = p_full
                 else:
-                    # OCR gagal → coba box saudara (.txt dulu, lalu meta.json) sebelum skip
-                    sibling_box = None
-                    try:
-                        p_dir = actual_input_path.parent
-                        for sib_name in ("0.txt", "100.txt", "50.txt"):
-                            sib_txt = p_dir / sib_name
-                            if sib_txt.exists() and sib_txt != actual_input_path.with_suffix(".txt"):
-                                sib_b = _read_yolo_label(actual_input_path.with_name(sib_name.replace(".txt", ".jpg")), w, h)
-                                if sib_b is not None:
-                                    sibling_box = sib_b
-                                    break
-                        if sibling_box is None:
-                            meta_cand = output_path.parent / "meta.json"
-                            if meta_cand.exists():
-                                with open(meta_cand, "r", encoding="utf-8") as mf:
-                                    mdata = json.load(mf)
-                                for s_key in ("0.jpg", "100.jpg", "50.jpg"):
-                                    if s_key in mdata and mdata[s_key].get("yPos"):
-                                        sy = int(round((mdata[s_key]["yPos"] / 300.0) * h))
-                                        sx = int(round((mdata[s_key].get("xPos", 14) / 300.0) * w))
-                                        sb_w = int(w * BOX_WIDTH_RATIO)
-                                        sb_h = int(h * BOX_HEIGHT_RATIO)
-                                        sibling_box = (sx, sy, min(w, sx + sb_w), min(h, sy + sb_h))
-                                        break
-                    except Exception:
-                        pass
+                    # OCR gagal → konsensus saudara HANYA dari data tervalidasi (03/04).
+                    # Tidak ada asumsi urutan 0 → 100 → 50.
+                    sibling_box = _find_valid_sibling_box(
+                        image_path, actual_input_path, output_path, w, h)
                     if sibling_box is not None:
                         initial_box, initial_stage = sibling_box, "stage_consensus_sibling"
                         ocr_failed = False
@@ -1931,7 +2070,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                     if action == "continue_ocr":
                         print("  │   ├── ⚠️ [FALLBACK] Beralih ke PaddleOCR", flush=True)
                         CURRENT_DETECTOR = "paddle_ocr"
-                        p_box, p_stage = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                        p_box, p_stage, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
                         if p_box is not None:
                             initial_box, initial_stage = p_box, p_stage
                         else:
@@ -1941,33 +2080,9 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         print("  │   ├── 🛑 [STOP] Proses dihentikan pengguna karena kuota Google Vision habis.", flush=True)
                         sys.exit(42)
                 else:
-                    # Cek konsensus koordinat dari foto saudara (0.jpg / 100.jpg) dalam folder aset yang sama
-                    sibling_box = None
-                    try:
-                        p_dir = actual_input_path.parent
-                        for sib_name in ("0.txt", "100.txt", "50.txt"):
-                            sib_txt = p_dir / sib_name
-                            if sib_txt.exists() and sib_txt != actual_input_path.with_suffix(".txt"):
-                                sib_b = _read_yolo_label(actual_input_path.with_name(sib_name.replace(".txt", ".jpg")), w, h)
-                                if sib_b is not None:
-                                    sibling_box = sib_b
-                                    break
-                        if sibling_box is None:
-                            meta_cand = output_path.parent / "meta.json"
-                            if meta_cand.exists():
-                                with open(meta_cand, "r", encoding="utf-8") as mf:
-                                    mdata = json.load(mf)
-                                for s_key in ("0.jpg", "100.jpg", "50.jpg"):
-                                    if s_key in mdata and mdata[s_key].get("yPos"):
-                                        sy = int(round((mdata[s_key]["yPos"] / 300.0) * h))
-                                        sx = int(round((mdata[s_key].get("xPos", 14) / 300.0) * w))
-                                        sb_w = int(w * BOX_WIDTH_RATIO)
-                                        sb_h = int(h * BOX_HEIGHT_RATIO)
-                                        sibling_box = (sx, sy, min(w, sx + sb_w), min(h, sy + sb_h))
-                                        break
-                    except Exception:
-                        pass
-
+                    # Cek konsensus koordinat saudara yang benar-benar valid (03/04).
+                    sibling_box = _find_valid_sibling_box(
+                        image_path, actual_input_path, output_path, w, h)
                     if sibling_box is not None:
                         initial_box = sibling_box
                         initial_stage = "stage_consensus_sibling"
@@ -1981,8 +2096,9 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 ocr_failed = p_box is None
 
             box, stage = initial_box, initial_stage
-            # Simpan hasil deteksi ke 0.txt / 50.txt / 100.txt untuk dipakai otomatis di kemudian hari
-            if stage != "stage_fallback" and box is not None:
+            # Simpan hasil deteksi ke 0.txt / 50.txt / 100.txt hanya untuk deteksi langsung
+            # atau manual override. stage_consensus_sibling dilarang menulis .txt palsu (C3).
+            if stage not in ("stage_fallback", "stage_consensus_sibling") and box is not None:
                 _write_yolo_label(image_path, (w, h), box)
 
     detector_meta = {
@@ -2014,7 +2130,17 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
             if pname not in folder_meta:
                 folder_meta[pname] = {}
             folder_meta[pname]["stage"] = "stage_fallback_skipped"
-            folder_meta[pname]["ocrFailed"] = bool(eff_detector in ("paddle_ocr", "lama_ai", "timpa_tanggal"))
+            # B1: semua foto yang gagal OCR wajib konsisten ocrFailed=True, termasuk
+            # google_vision / timpa_tanggal. Jangan biarkan detector menentukan status.
+            folder_meta[pname]["ocrFailed"] = bool(
+                ocr_failed or eff_detector in ("paddle_ocr", "lama_ai", "timpa_tanggal", "google_vision"))
+            # .clean.jpg usang jangan sampai disangka clean base yang valid.
+            try:
+                stale_clean = output_path.parent / (pname.replace(".jpg", "") + ".clean.jpg")
+                if stale_clean.is_file():
+                    stale_clean.unlink()
+            except Exception:
+                pass
             folder_meta[pname]["detector"] = eff_detector if eff_detector in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal") else "paddle_ocr"
             folder_meta[pname]["dateText"] = timemark_text
             folder_meta[pname]["updatedAt"] = datetime.now().isoformat()
@@ -2298,6 +2424,7 @@ def main(override_args=None):
         parser.add_argument("--no-time", action="store_true", help="Format watermark tanggal saja tanpa jam (HH:MM)")
         parser.add_argument("--ignore-manual", action="store_true", help="Abaikan koreksi manual sebelumnya dan deteksi ulang posisi via detektor")
         parser.add_argument("--exclude-file", type=Path, default=None, help="photo_selection.json: aset yang dikecualikan")
+        parser.add_argument("--erase-behind-box", action="store_true", help="Hapus objek pas di belakang kotak posisi tanggal baru via LaMa AI")
         args = parser.parse_args()
 
         if not args.single_out and args.input.is_dir():
@@ -2479,50 +2606,25 @@ def main(override_args=None):
                 timemark_text, tim_n = result
                 dst_dir = output_dir / f"Tim_{tim_n}" / asset_output_dir(Path(""), btp, category, identifier)
             else:
-                # Schedule exists but this photo not in it — try date.txt fallback
-                folder_date = _read_date_txt(input_dir, btp, category, identifier)
-                if folder_date:
-                    dt = parse_date_text(folder_date)
-                    if dt:
-                        pct = 0
-                        name_stem = Path(photo_name).stem
-                        if name_stem == "50": pct = 50
-                        elif name_stem == "100": pct = 100
-                        duration = CATEGORY_DURATIONS.get(category.upper(), DEFAULT_DURATION)
-                        offset_minutes = int(pct * duration / 100)
-                        photo_dt = dt + timedelta(minutes=offset_minutes)
-                        timemark_text = format_timemark(photo_dt)
-                        dst_dir = output_dir / f"Tim_{tim_n}" / asset_output_dir(Path(""), btp, category, identifier)
-                    else:
-                        print(f"  │   ├── ⚠️ [WARN] Dilewati ({rel.parent}): date.txt tidak terbaca ('{folder_date}')", flush=True)
-                        missing_dates.append({"folder": str(rel.parent), "btp": btp, "category": category, "identifier": identifier, "reason": "date.txt unreadable"})
-                        skipped += 1
-                        continue
-                else:
-                    # Fallback date if not in schedule & no date.txt
-                    timemark_text = date_text or format_timemark(datetime.now())
+                # Schedule exists but this photo not in it — jika tidak ada date_text eksplisit, lewati & catat
+                if date_text:
+                    timemark_text = date_text
                     dst_dir = output_dir / f"Tim_{tim_n}" / asset_output_dir(Path(""), btp, category, identifier)
+                else:
+                    print(f"  │   ├── ⚠️ [WARN] Dilewati ({rel.parent}): tidak ada jadwal & tanggal tidak ditemukan", flush=True)
+                    missing_dates.append({"folder": str(rel.parent), "btp": btp, "category": category, "identifier": identifier, "reason": "not in schedule"})
+                    skipped += 1
+                    continue
         else:
-            # No schedule — try date.txt
-            folder_date = _read_date_txt(input_dir, btp, category, identifier)
-            if folder_date:
-                dt = parse_date_text(folder_date)
-                if dt:
-                    pct = 0
-                    name_stem = Path(photo_name).stem
-                    if name_stem == "50": pct = 50
-                    elif name_stem == "100": pct = 100
-                    duration = CATEGORY_DURATIONS.get(category.upper(), DEFAULT_DURATION)
-                    offset_minutes = int(pct * duration / 100)
-                    photo_dt = dt + timedelta(minutes=offset_minutes)
-                    timemark_text = format_timemark(photo_dt)
-                    dst_dir = output_dir / f"Tim_{tim_n}" / asset_output_dir(Path(""), btp, category, identifier)
-                else:
-                    timemark_text = date_text or format_timemark(datetime.now())
-                    dst_dir = output_dir / f"Tim_{tim_n}" / asset_output_dir(Path(""), btp, category, identifier)
-            else:
-                timemark_text = date_text or format_timemark(datetime.now())
+            # No schedule — gunakan date_text dari argumen CLI jika ada
+            if date_text:
+                timemark_text = date_text
                 dst_dir = output_dir / f"Tim_{tim_n}" / asset_output_dir(Path(""), btp, category, identifier)
+            else:
+                print(f"  │   ├── ⚠️ [WARN] Dilewati ({rel.parent}): tidak ada jadwal atau argumen --date", flush=True)
+                missing_dates.append({"folder": str(rel.parent), "btp": btp, "category": category, "identifier": identifier, "reason": "no schedule or date"})
+                skipped += 1
+                continue
         if args.no_time and timemark_text:
             timemark_text = re.sub(r"\s+\d{2}:\d{2}$", "", timemark_text.strip())
         tim_mapping[str(rel)] = tim_n
@@ -2563,10 +2665,11 @@ def main(override_args=None):
             print(f"  ├── Target Timemark : {timemark_text}", flush=True)
 
         is_coll = str(rel).replace('\\', '/').lower() in cropped_collages_set
+        erase_behind = bool(getattr(args, "erase_behind_box", False))
         try:
-            stage = _daemon_process(src, dst, timemark_text, photo_y_override, photo_x_override, consensus_gy1, is_coll, CURRENT_DETECTOR, getattr(args, 'ignore_manual', False))
+            stage = _daemon_process(src, dst, timemark_text, photo_y_override, photo_x_override, consensus_gy1, is_coll, CURRENT_DETECTOR, getattr(args, 'ignore_manual', False), erase_behind_box=erase_behind)
             if stage is None:
-                stage = process_image(src, dst, timemark_text, photo_y_override, photo_x_override, schedule_lookup, asset_key, consensus_gy1, is_collage=is_coll, detector=CURRENT_DETECTOR, ignore_manual=getattr(args, 'ignore_manual', False))
+                stage = process_image(src, dst, timemark_text, photo_y_override, photo_x_override, schedule_lookup, asset_key, consensus_gy1, is_collage=is_coll, detector=CURRENT_DETECTOR, ignore_manual=getattr(args, 'ignore_manual', False), erase_behind_box=erase_behind)
             ok += 1
             if stage in stage_counts:
                 stage_counts[stage] += 1

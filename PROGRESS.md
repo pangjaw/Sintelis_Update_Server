@@ -1,8 +1,8 @@
-# PROGRESS — Fix Bug Folder BTP BD Luar Tim_1 & Optimasi Konsensus Step 4
+# PROGRESS — Filter Checkbox Step 5, Bug `Proses LaMa AI` (`eraseBehindBox`) & Lag Drag Modal (Revisi v2)
 
-Status: **Selesai 100% (Tahap B & Tahap C Selesai)**
+Status: **Tahap A Selesai — Plan Direvisi Sesuai `temuan.md` (Menunggu Konfirmasi User untuk Tahap B)**
 
-- [x] **Task 1:** Perbaiki fallback `out_target` tanpa `Tim_1`, prioritas `cand_out`, penulisan `date.txt`, dan hapus `""` di sinkronisasi `alt_t` pada `01_scripts_pendukung/web-app/run_desktop_webview.py`
-  - Verifikasi: `py -3.11 -m py_compile 01_scripts_pendukung/web-app/run_desktop_webview.py` (Lulus)
-- [x] **Task 2:** Hilangkan pra-pemindaian sia-sia `_collect_folder_consensus` & blok `consensus_gy1` di `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py`
-  - Verifikasi: `py -3.11 -m py_compile 01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py` (Lulus)
+- [ ] **Task 1:** Normalisasi `#\d+$` (`selection_filter.py` & `merge_pdf_foto.py:884, 983`), indeks `schedule_entries_by_file`, `_pdf_matches_selection` identik `:875-911` + `_detect_ws_bs_category` + fail-open (`A1`, `A2`), dan pra-filter `pdf_files` + `all_period_pdfs` + `_scan_dates_needed` (`A3`) di `01_scripts_pendukung/web-app/timemark_engine/merge_pdf_foto.py` -> Verifikasi: `py -3.11 -m py_compile` + `scratch/verify_step5_selection.py`.
+- [ ] **Task 2:** Filter awal Deferred Stamping (`*.clean.jpg` & `meta.json`) dengan `_extract_btp_cat_ident_from_dir` (`A4`, `B1`, `B3`) di `merge_pdf_foto.py`, serta `_find_selection_file` + parameter `root_export_dir` pada 5 call-site `_run_pipeline_unit` (`A5`, `B4`) di `01_scripts_pendukung/web-app/timemark_engine/pipeline_runner.py` -> Verifikasi: `py -3.11 -m py_compile` + `scratch/verify_step5_selection.py`.
+- [ ] **Task 3:** Normalisasi response & guard `bake and (not erase_behind)` di `run_desktop_webview.py` (`A6`, `B7`); perbaiki `handleQuickProcess` (`applyToFolder: false`, `xPos/yPos`), `:939` + `onError` (`B5`), dan drag 60fps `translate3d` + `requestAnimationFrame` + reset `transform` di `pointerup` + hapus `backdropFilter` (`B6`) di `01_scripts_pendukung/web-app/src/components/timemark/GalleryPanel.jsx` -> Verifikasi: `npm --prefix 01_scripts_pendukung\web-app run build` & `lint`.
+- [ ] **Task 4:** Eksekusi penuh skrip uji fungsional `C:\Users\dikarm\.gemini\antigravity\brain\b347ff0f-a3b2-4c97-9901-721170ffcd2d\scratch\verify_step5_selection.py` di `tempfile.TemporaryDirectory()` (`C3`, `C4`, `C5`) dan verifikasi kontrak endpoint `manual-edit` (`A6`).
