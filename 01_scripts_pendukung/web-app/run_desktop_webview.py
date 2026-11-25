@@ -4820,7 +4820,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "message": f"Timemark berhasil disimpan dan diterapkan pada {processed_count} foto di folder tujuan!",
                     "xPos": x_pos,
                     "yPos": y_pos,
-                    "meta": dst_meta
+                    "meta": dst_meta,
+                    "outputUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(out_target)}&t={int(time.time())}"
+                                  if os.path.isfile(out_target) else None),
+                    "cleanUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(clean_cand)}"
+                                 if os.path.isfile(clean_cand) else None),
+                    "hasClean": os.path.isfile(clean_cand),
                 })
                 return
 
@@ -4914,12 +4919,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 os.makedirs(os.path.dirname(out_target), exist_ok=True)
                 clean_target = os.path.join(os.path.dirname(out_target), f"{stem}.clean.jpg")
                 if not os.path.isfile(clean_target):
-                    for cand_c in [
-                        os.path.join(photos_edited, asset_rel, f"{stem}.clean.jpg"),
-                        os.path.join(photos_edited, "Tim_1", asset_rel, f"{stem}.clean.jpg"),
-                        os.path.join(photos_edited, "Tim_2", asset_rel, f"{stem}.clean.jpg"),
-                        os.path.join(photos_export, asset_rel, f"{stem}.clean.jpg")
-                    ]:
+                    # B7: cari clean base di semua Tim_1..Tim_4 sebelum fallback.
+                    cand_clean = [os.path.join(photos_edited, asset_rel, f"{stem}.clean.jpg"),
+                                  os.path.join(photos_export, asset_rel, f"{stem}.clean.jpg")]
+                    cand_clean += [os.path.join(photos_edited, f"Tim_{i}", asset_rel, f"{stem}.clean.jpg")
+                                   for i in range(1, 5)]
+                    for cand_c in cand_clean:
                         if os.path.isfile(cand_c):
                             clean_target = cand_c
                             break
@@ -4928,7 +4933,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 if not want_stamp:
                     # Jalur Virtual / Non-destructive: simpan koordinat murni tanpa cap ulang (<1 ms)
                     last_out_target = out_target
-                elif bake and os.path.isfile(clean_target):
+                elif bake and (not erase_behind) and os.path.isfile(clean_target):
                     # Fast-path stamping dari clean base (Bagian L: dipakai saat drag kartu)
                     _stamp_clean_photo_direct(clean_target, out_target, p_date, x_pos, y_pos)
                     last_out_target = out_target
@@ -5077,11 +5082,21 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             _invalidate_timemark_photos_cache()
             preview_file = last_out_target if ('last_out_target' in locals() and last_out_target and os.path.isfile(last_out_target)) else None
             out_url = f"/api/timemark/photo-file?path={urllib.parse.quote(preview_file)}&t={int(time.time())}" if preview_file else None
+            # A6/B7: kembalikan kontrak sama dengan jalur sourceDir+targetDir agar
+            # modal tidak mempertahankan preview lama / koordinat OCR bawah.
+            _clean_target = clean_target if 'clean_target' in locals() else None
             self._json({
                 "ok": True,
                 "success": True,
                 "message": "Timemark berhasil diperbarui dan disimpan.",
-                "outputUrl": out_url
+                "outputUrl": out_url,
+                "xPos": final_x if 'final_x' in locals() else x_pos,
+                "yPos": final_y if 'final_y' in locals() else y_pos,
+                "meta": (meta_saved.get(fname) if ('meta_saved' in locals() and fname in meta_saved)
+                         else (meta_saved if 'meta_saved' in locals() and len(meta_saved) == 1 else {})),
+                "cleanUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(_clean_target)}"
+                             if _clean_target and os.path.isfile(_clean_target) else None),
+                "hasClean": bool(_clean_target and os.path.isfile(_clean_target)),
             })
         except Exception as e:
             _log(f"Manual edit error: {e}")

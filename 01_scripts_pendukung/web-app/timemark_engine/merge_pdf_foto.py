@@ -51,7 +51,7 @@ except ImportError:
     extract_missing_no_sc = None
     get_roster_sets = None
 from date_changer_engine import _get_date_cell_bounds, _get_date_font
-from selection_filter import load_excluded, is_selected
+from selection_filter import load_excluded, is_selected, asset_key
 
 
 def _normalize_stamp_source(img, label: str = ""):
@@ -881,14 +881,17 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
             asset_title = parts[1].strip() if len(parts) > 1 else fl_clean
             asset_title = re.sub(r'\s+', ' ', asset_title)
 
-            entry_id = f"{asset_title}#{idx}" if asset_title in seen else asset_title
-            seen.add(entry_id)
-            identifier_to_line[entry_id] = fl_clean
-
+            # B2: indeks #N hanya membedakan baris identik di dalam PDF. Kunci
+            # dedupe/seen dinormalisasi (tanpa #N / suffix tanggal) agar filter
+            # seleksi checkbox memakai identitas aset yang sama dengan Galeri.
             loc_id = extract_identifier(funcloc_line, category) or extract_station_from_filename(pdf_path.name)
             btp = determine_btp_from_identifier(loc_id or asset_title, pdf_path.name)
             if btp == "UNKNOWN":
                 btp = "BTP JAK"
+            entry_id = f"{asset_title}#{idx}" if asset_key(btp, category, asset_title) in seen else asset_title
+            seen.add(asset_key(btp, category, entry_id))
+            identifier_to_line[entry_id] = fl_clean
+
             asset_entries.append((entry_id, btp, category, loc_id))
             _log(f"  │   ├── [{category}] Baris #{idx+1}: {asset_title} -> Lokasi Foto: {loc_id} (Wilayah: {btp})")
     else:
@@ -980,7 +983,15 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
 
     if _EXCLUDED:
         before = len(asset_entries)
-        asset_entries = [it for it in asset_entries if is_selected(_EXCLUDED, it[1], it[2], it[0])]
+        # B2: identitas aset = identifier (entry_id) atau loc_id bila berbeda.
+        # Keduanya dinormalisasi oleh asset_key (#N & suffix tanggal dibuang).
+        def _asset_selected(it):
+            if is_selected(_EXCLUDED, it[1], it[2], it[0]):
+                return True
+            loc_id = it[3] if len(it) > 3 else None
+            return bool(loc_id and loc_id != it[0]
+                        and is_selected(_EXCLUDED, it[1], it[2], loc_id))
+        asset_entries = [it for it in asset_entries if _asset_selected(it)]
         if not asset_entries:
             return f"skipped: no selected asset ({before} aset dikecualikan)"
 
@@ -1565,6 +1576,111 @@ def _merge_worker_wrapper(args_tuple):
     return pdf_path, status, captured_lines
 
 
+def _pdf_matches_selection(pdf_path, excluded: set, schedule_entries_by_file: dict,
+                           split_multi_asset: bool) -> bool:
+    """A1/A2: putuskan apakah PDF perlu diproses berdasarkan seleksi checkbox.
+
+    - Entri jadwal (semua entri per file, termasuk multi-aset) dicek lebih dulu.
+    - PDF tanpa jadwal: baca halaman 1, deteksi WS/BS, ekstrak funcloc dengan
+      logika yang SAMA PERSIS dengan process_pdf (:875-911).
+    - Fail-open: bila fitz gagal / tidak ada funcloc → True + log.
+    """
+    if not excluded:
+        return True
+    pdf_path = Path(pdf_path)
+
+    # 1) Dari jadwal — cek semua entri (identifier/base_identifier/location_identifier).
+    entries = schedule_entries_by_file.get(pdf_path.name) or []
+    for ent in entries:
+        for key in ("identifier", "base_identifier", "location_identifier"):
+            val = ent.get(key)
+            if not val:
+                continue
+            btp = ent.get("btp") or determine_btp_from_identifier(val, pdf_path.name)
+            cat = ent.get("category") or "UNKNOWN"
+            if is_selected(excluded, btp, cat, val):
+                return True
+    if entries:
+        return False
+
+    # 2) Tanpa jadwal — baca page 1 & ikuti logika process_pdf persis.
+    try:
+        import fitz
+        with fitz.open(pdf_path) as doc:
+            if doc.page_count < 1:
+                log(f"  ℹ️ [Fail-Open] {pdf_path.name}: PDF tanpa halaman")
+                return True
+            page1_text = doc[0].get_text() or ""
+    except Exception as e:
+        log(f"  ℹ️ [Fail-Open] {pdf_path.name}: gagal baca PDF ({e})")
+        return True
+
+    category = detect_category_from_filename(pdf_path.name) or "UNKNOWN"
+    if category in ("UNKNOWN", "PTLS") and page1_text:
+        ws_bs = _detect_ws_bs_category(page1_text)
+        if ws_bs:
+            category = ws_bs
+        elif "SERAT OPTIK" in page1_text.upper():
+            category = "SERAT OPTIK"
+    all_funclocs = extract_all_funclocs(page1_text)
+    if not all_funclocs:
+        # Coba pola funcloc sederhana dari teks bila helper khusus tidak tersedia.
+        for line in page1_text.splitlines():
+            if re.search(r'(?i)TRA\d+\s*:', line):
+                all_funclocs.append(line.strip())
+    if not all_funclocs:
+        log(f"  ℹ️ [Fail-Open] {pdf_path.name}: tidak ada funcloc terdeteksi")
+        return True
+
+    is_multi_row_cat = category in {"SINYAL", "WESEL", "AXC"}
+    if split_multi_asset and not is_multi_row_cat and len(all_funclocs) > 1:
+        for line in all_funclocs:
+            parts = line.strip().split(":", 1)
+            asset_title = re.sub(r'\s+', ' ', parts[1].strip() if len(parts) > 1 else line.strip())
+            loc_id = extract_identifier(line, category) or extract_station_from_filename(pdf_path.name)
+            btp = determine_btp_from_identifier(loc_id or asset_title, pdf_path.name)
+            if btp == "UNKNOWN":
+                btp = "BTP JAK"
+            if is_selected(excluded, btp, category, loc_id or asset_title):
+                return True
+    else:
+        for line in all_funclocs:
+            identifier = extract_identifier(line, category)
+            if not identifier:
+                continue
+            btp = determine_btp_from_identifier(identifier, pdf_path.name)
+            if btp == "UNKNOWN":
+                btp = "BTP JAK"
+            photo_category = category
+            if category == "UNKNOWN":
+                txt = line.strip().upper()
+                if txt.startswith("WSL"):
+                    photo_category = "WESEL"
+                elif txt.startswith("SIN"):
+                    photo_category = "SINYAL"
+                elif txt.startswith("AXL"):
+                    photo_category = "AXC"
+            if is_selected(excluded, btp, photo_category, identifier):
+                return True
+    return False
+
+
+def _extract_btp_cat_ident_from_dir(folder: Path, photos_dir: Path):
+    """A4: turunkan (btp, kategori, identifier) dari path folder aset di 04_photos_edited.
+
+    Struktur: <photos_dir>/[Tim_N/]<BTP>/<KATEGORI>/<IDENTIFIER>/...
+    """
+    try:
+        parts = Path(folder).resolve().relative_to(Path(photos_dir).resolve()).parts
+    except Exception:
+        return None
+    if parts and re.fullmatch(r'Tim_\d+', parts[0], re.I):
+        parts = parts[1:]
+    if len(parts) < 3:
+        return None
+    return parts[0], parts[1], parts[2]
+
+
 def main(override_args=None):
     sap_path = SAP_MAPPING_PATH
     if not Path(sap_path).exists() and Path("config/sap_station_mapping.json").exists():
@@ -1572,6 +1688,7 @@ def main(override_args=None):
     sap_mapping = load_sap_mapping(sap_path)
 
     args = parse_args() if override_args is None else override_args
+    split_multi_asset = bool(getattr(args, "split_multi_asset", False))
     global _EXCLUDED
     _EXCLUDED = load_excluded(getattr(args, "exclude_file", None))
     if _EXCLUDED:
@@ -1613,6 +1730,9 @@ def main(override_args=None):
 
     # Load schedule.json for team assignment (prioritize --schedule, input_dir)
     schedule_map = {}
+    # C2: indeks SEMUA entri per file (schedule_map hanya menyimpan entri terakhir
+    # untuk PDF multi-aset). Dipakai helper pra-seleksi checkbox.
+    schedule_entries_by_file: dict[str, list] = {}
     sched_candidates = []
     if args.schedule:
         sched_candidates.append(Path(args.schedule))
@@ -1625,6 +1745,7 @@ def main(override_args=None):
                 for s in s_data.get("schedules", []):
                     if "file" in s:
                         schedule_map[s["file"]] = s
+                        schedule_entries_by_file.setdefault(s["file"], []).append(s)
             log(f"[SCHEDULE] Memuat jadwal tim dari: {sched_path} ({len(schedule_map)} berkas)")
         except Exception as e:
             log(f"[WARNING] Cannot load schedule.json: {e}")
@@ -1642,6 +1763,11 @@ def main(override_args=None):
     try:
         from edit_timemark_ide1 import draw_textbox, BOX_HEIGHT_RATIO, BOX_WIDTH_RATIO
         for clean_p in photos_dir.rglob("*.clean.jpg"):
+            # A4/B1/B3: jangan menyentuh foto milik aset yang dikecualikan.
+            if _EXCLUDED:
+                key = _extract_btp_cat_ident_from_dir(clean_p.parent, photos_dir)
+                if key and not is_selected(_EXCLUDED, *key):
+                    continue
             stem = clean_p.stem.replace(".clean", "")
             target_p = clean_p.parent / f"{stem}.jpg"
             meta_p = clean_p.parent / "meta.json"
@@ -1674,6 +1800,11 @@ def main(override_args=None):
         # tidak pernah dicap paksa ke (14, 220) (B5).
         bad_stages = ("stage_fallback", "stage_fallback_skipped", "stage_consensus_sibling")
         for meta_p in photos_dir.rglob("meta.json"):
+            # A4/B1/B3: filter seleksi sebelum menimpa N.jpg.
+            if _EXCLUDED:
+                key = _extract_btp_cat_ident_from_dir(meta_p.parent, photos_dir)
+                if key and not is_selected(_EXCLUDED, *key):
+                    continue
             try:
                 m_data = json.loads(meta_p.read_text(encoding="utf-8"))
             except Exception:
@@ -1742,6 +1873,18 @@ def main(override_args=None):
         return 0
 
     all_period_pdfs = list(pdf_files)
+    # A1/A2/A3: pra-filter seleksi checkbox SEBELUM scan Tim 1 & ThreadPoolExecutor.
+    # Merge manual 1 PDF dari Galeri memakai --file tanpa --exclude-file (eksplisit),
+    # jadi jalur ini tidak mengubah perilaku klik-langsung.
+    if _EXCLUDED and not args.file:
+        before_pdfs = len(pdf_files)
+        pdf_files = [p for p in pdf_files if _pdf_matches_selection(
+            p, _EXCLUDED, schedule_entries_by_file, split_multi_asset)]
+        log(f"[FILTER] Seleksi checkbox: {len(pdf_files)}/{before_pdfs} PDF diproses")
+        if not pdf_files:
+            print("Tidak ada PDF yang lolos filter seleksi checkbox.")
+            return 0
+        all_period_pdfs = list(pdf_files)
     if args.file:
         raw_names = [f.strip().lower() for f in args.file.split(",") if f.strip()]
         pdf_files = [p for p in pdf_files if p.name.lower() in raw_names]
@@ -1772,12 +1915,12 @@ def main(override_args=None):
     _t1_k_counts = defaultdict(Counter)
     _t1_p_counts = defaultdict(Counter)
     _all_t1_dates = set()
-    _scan_dates_needed = None
-    if args.file:
-        _scan_dates_needed = {
-            (m.group(0) if (m := re.search(r'(\d{2})-(\d{2})-(\d{4})', p.name)) else "DEFAULT")
-            for p in pdf_files
-        }
+    # A3: tanggal yang perlu dipindai mengikuti PDF yang lolos filter seleksi,
+    # tidak hanya mode --file.
+    _scan_dates_needed = {
+        (m.group(0) if (m := re.search(r'(\d{2})-(\d{2})-(\d{4})', p.name)) else "DEFAULT")
+        for p in pdf_files
+    } if (args.file or _EXCLUDED) else None
     for p in all_period_pdfs:
         assigned_tim_num = schedule_map.get(p.name, {}).get("tim", 1)
         if assigned_tim_num == 1:

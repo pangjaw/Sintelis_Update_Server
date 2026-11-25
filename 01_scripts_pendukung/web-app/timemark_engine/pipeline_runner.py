@@ -282,6 +282,33 @@ def _merge_schedule_entries_into_target(unit_sched_file: str, target_sched_file:
         json.dump({"version": 3, "schedules": merged}, tf, indent=2, ensure_ascii=False)
 
 
+def _find_selection_file(unit_export_root, root_export_dir, unit_raw_dir, target_dir):
+    """A5/B4: cari logs/photo_selection.json pada kandidat root workspace.
+
+    Multi-periode menyimpan berkas seleksi di root induk Galeri, bukan di
+    per-unit export root. Urutan: unit → root induk unit → raw → target.
+    """
+    candidates = [
+        unit_export_root,
+        os.path.dirname(os.path.abspath(unit_export_root)) if unit_export_root else None,
+        root_export_dir,
+        unit_raw_dir,
+        target_dir,
+    ]
+    seen = set()
+    for base in candidates:
+        if not base:
+            continue
+        base = os.path.abspath(base)
+        if base in seen:
+            continue
+        seen.add(base)
+        p = os.path.join(base, "logs", "photo_selection.json")
+        if os.path.isfile(p):
+            return p
+    return None
+
+
 def _run_pipeline_unit(
     steps_to_run,
     source_dir,
@@ -302,6 +329,7 @@ def _run_pipeline_unit(
     period_filter="",
     pct_offset=0.0,
     pct_span=100.0,
+    root_export_dir=None,
 ):
     """Jalankan rangkaian Step 1..5 untuk satu unit workspace (1 bulan penuh atau seluruh batch 1 bulan)."""
     os.makedirs(unit_raw_dir, exist_ok=True)
@@ -310,8 +338,12 @@ def _run_pipeline_unit(
 
     schedule_root_dir = target_dir if (target_dir and os.path.isdir(target_dir)) else unit_export_root
     # Seleksi aset Galeri: dipakai otomatis bila berkas ada (default tidak ada = semua diproses)
-    _sel_file = os.path.join(unit_export_root, "logs", "photo_selection.json")
-    sel_args = ["--exclude-file", _sel_file] if os.path.isfile(_sel_file) else []
+    _sel_file = _find_selection_file(unit_export_root, root_export_dir, unit_raw_dir, target_dir)
+    sel_args = ["--exclude-file", _sel_file] if _sel_file else []
+    if _sel_file:
+        add_log("info", f"✅ Filter seleksi Galeri aktif: {_sel_file}")
+    else:
+        add_log("info", "ℹ️ Filter seleksi Galeri: tidak ada photo_selection.json (semua aset diproses)")
     schedule_file = os.path.join(schedule_root_dir, "schedule.json")
     if custom_schedule_file and os.path.isfile(custom_schedule_file):
         add_log("info", f"📄 Menggunakan berkas jadwal eksternal terpilih: {custom_schedule_file}")
@@ -378,7 +410,7 @@ def _run_pipeline_unit(
         step2_args = [
             "--pdf-dir", target_dir,
             "--output-dir", unit_raw_dir,
-        ] + period_args
+        ] + period_args + sel_args
         if split_multi_asset:
             step2_args.append("--split-multi-asset")
         cmd = _make_engine_cmd("extract_pdf_dates.py", step2_args)
@@ -409,7 +441,7 @@ def _run_pipeline_unit(
                 "--mapping", time_mapping,
                 "--data-acuan", data_acuan,
                 "--output", tmp_sched_out,
-            ] + period_args
+            ] + period_args + sel_args
             if split_multi_asset:
                 step3_args.append("--split-multi-asset")
             cmd = _make_engine_cmd("scheduler.py", step3_args)
@@ -603,6 +635,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                         period_filter=pref,
                         pct_offset=(idx_u / len(unit_prefs)) * 100.0,
                         pct_span=100.0 / len(unit_prefs),
+                        root_export_dir=export_root,
                     )
                     if not ok:
                         return
@@ -622,6 +655,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                         period_filter=pref,
                         pct_offset=(idx_u / total_units) * 100.0,
                         pct_span=100.0 / total_units,
+                        root_export_dir=export_root,
                     )
                     if not ok:
                         return
@@ -637,6 +671,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                             period_filter=pref,
                             pct_offset=((len(src_prefs) + idx_t) / total_units) * 100.0,
                             pct_span=100.0 / total_units,
+                            root_export_dir=export_root,
                         )
                         if not ok:
                             return
@@ -655,6 +690,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                         period_filter=pref,
                         pct_offset=(idx_u / len(unit_prefs)) * 100.0,
                         pct_span=100.0 / len(unit_prefs),
+                        root_export_dir=export_root,
                     )
                     if not ok:
                         return
@@ -668,6 +704,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                 period_filter="",
                 pct_offset=0.0,
                 pct_span=100.0,
+                root_export_dir=export_root,
             )
             if not ok:
                 return

@@ -2,6 +2,17 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-25 - Filter Checkbox Step 5, `Proses LaMa AI` & Drag Modal (PLAN v2 lanjutan, Task 1-4 SELESAI)
+
+Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\planstep5_before_20261125_232618\` (5 file). Commit sebelumnya: `86ba623` (PLAN v2 sibling/OCR). Belum commit untuk rencana ini.
+
+**Solusi diterapkan:**
+
+1. **Task 1 — `selection_filter.py` + `merge_pdf_foto.py`:** `asset_key` menormalkan `#N` & suffix tanggal. `seen` dedupe di `split_multi_asset` memakai `asset_key`; filter `asset_entries` juga mengecek `loc_id` (`it[3]`) bila berbeda. `schedule_entries_by_file` mengindeks SEMUA entri per file (multi-aset). Helper `_pdf_matches_selection` meniru persis logika `:875-911` + `_detect_ws_bs_category`, cek `identifier`/`base_identifier`/`location_identifier`, **fail-open** bila `fitz` gagal / tanpa funcloc. `main()` pra-filter `pdf_files` + `all_period_pdfs` sebelum scan Tim 1 & thread pool; `_scan_dates_needed` kini juga aktif saat `--exclude-file` (tidak hanya `--file`).
+2. **Task 2 — `merge_pdf_foto.py` + `pipeline_runner.py`:** `_extract_btp_cat_ident_from_dir` menderivasi `(btp, kat, ident)` dari `Tim_N/BTP/KAT/IDENT`; kedua loop Deferred Stamping (clean & non-clean) melewati aset ter-exclude **sebelum** `_out.save`. `_find_selection_file` mencari `logs/photo_selection.json` berurutan di unit root → induk → `root_export_dir` → raw → target; parameter `root_export_dir` diteruskan ke 5 call-site `_run_pipeline_unit`.
+3. **Task 3 — `run_desktop_webview.py` + `GalleryPanel.jsx`:** `/manual-edit` — fast-path `bake` hanya bila `not erase_behind`, clean base dicari di `Tim_1..4`, response normal kini memuat `xPos`/`yPos`/`meta`/`cleanUrl`/`hasClean`/`outputUrl` (jalur sourceDir+targetDir juga ditambah `outputUrl`/`cleanUrl`/`hasClean`). `handleQuickProcess` dengan `eraseBehindBox` kini memanggil `/manual-edit` dengan `applyToFolder:false` & koordinat User (bukan `/process-single` yang mereset ke OCR), label tombol `🧹 Hapus & Proses LaMa AI`. Preview mengutamakan `previewUrl`, `onError` jatuh ke `rawUrl` (bukan clean lama), inisialisasi sadar `baked`. Drag modal: ukur dimensi sekali di `pointerdown`, `setPointerCapture`, `translate3d` via `requestAnimationFrame` + update `coordTagRef` langsung, reset `transform` + commit state di `pointerup`; `backdropFilter: blur(6px)` dihapus.
+4. **Task 4 — uji fungsional:** skrip `%GEMINI%\scratch\verify_step5_selection.py` dijalankan dengan `py -3.11` pada `tempfile.TemporaryDirectory()` — 5 kelompok assert lulus (asset_key `#idx`, `_pdf_matches_selection` jadwal/fail-open/scan, `_find_selection_file` 3 level, `_extract_btp_cat_ident_from_dir`, kontrak response manual-edit). Skrip scratch dihapus setelah uji. `py -3.11 -m py_compile` semua file rc 0; `npm run build` rc 0; `npm run lint` rc 0 (hanya warning existing).
+
 ## 2026-11-25 - Perbaikan Sibling Consensus Palsu & Status Gagal OCR (PLAN v2, Task 1-4 SELESAI)
 
 Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup awal: `%TEMP%\opencode\planv2_before_20261125_223426\` (5 file). Belum commit.

@@ -10,8 +10,10 @@ from pathlib import Path
 
 
 def asset_key(btp: str, category: str, identifier: str) -> str:
-    # Buang sufiks tanggal `_DD-MM[-YYYY][_partN]` agar folder galeri & entri jadwal cocok
-    ident = re.sub(r'_\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?$', '', identifier.strip())
+    # Buang sufiks tanggal `_DD-MM[-YYYY][_partN]` dan indeks multi-aset `#N`
+    # agar folder galeri & entri jadwal cocok (B2).
+    ident = re.sub(r'#\d+$', '', identifier.strip())
+    ident = re.sub(r'_\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?$', '', ident)
     return f"{btp.strip()}/{category.strip()}/{ident}".upper()
 
 

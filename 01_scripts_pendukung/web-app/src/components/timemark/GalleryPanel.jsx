@@ -240,6 +240,10 @@ function InlineTimemarkBox({
     window.addEventListener('pointercancel', onPointerUp);
   };
 
+  if (photo?.meta?.baked) {
+    return null;
+  }
+
   const displayText = photo?.meta?.dateText || (
     photoName === '50.jpg' ? helperCalculateDate(asset.dateText, '50') :
     photoName === '100.jpg' ? helperCalculateDate(asset.dateText, '100') :
@@ -623,15 +627,20 @@ function TimemarkEditorModal({
   const [yPos, setYPos] = useState(photo.meta?.yPos ?? lastTimemarkPos?.y ?? 220);
   const [xPos, setXPos] = useState(photo.meta?.xPos ?? lastTimemarkPos?.x ?? 14);
   const [dateText, setDateText] = useState(calculatedDefaultDate);
-  const [previewUrl, setPreviewUrl] = useState(photo.cleanUrl || photo.editedUrl || photo.outputUrl || null);
+  // B5: foto yang sudah baked memakai hasil edit/output, bukan clean base lama.
+  const [previewUrl, setPreviewUrl] = useState(
+    photo.meta?.baked ? (photo.editedUrl || photo.outputUrl || null) : (photo.cleanUrl || photo.editedUrl || photo.outputUrl || null));
   const [applyToFolder, setApplyToFolder] = useState(false);
+  const [eraseBehindBox, setEraseBehindBox] = useState(Boolean(photo.meta?.ocrFailed));
   const [saving, setSaving] = useState(false);
   const [processingAuto, setProcessingAuto] = useState(false);
   const [remerging, setRemerging] = useState(false);
   const [msg, setMsg] = useState(null);
   const [isModalDragging, setIsModalDragging] = useState(false);
+  const coordTagRef = useRef(null);
 
-  // Drag Pointer Handler untuk Kotak Timemark di Modal Preview
+  // Drag Pointer Handler — B6: ukur dimensi sekali, geser via translate3d dalam
+  // requestAnimationFrame (tanpa React re-render per piksel), commit state di pointerup.
   const handleModalPointerDown = (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     e.stopPropagation();
@@ -645,35 +654,51 @@ function TimemarkEditorModal({
     const startPointerY = e.clientY;
     const startLeft = boxEl.offsetLeft;
     const startTop = boxEl.offsetTop;
+    // Ukur sekali saat pointerdown, bukan di setiap pointermove.
+    const cw = containerEl.clientWidth || 1;
+    const ch = containerEl.clientHeight || 1;
+    const bw = boxEl.offsetWidth;
+    const bh = boxEl.offsetHeight;
+    const maxLeft = Math.max(0, cw - bw);
+    const maxTop = Math.max(0, ch - bh);
 
+    try { boxEl.setPointerCapture?.(e.pointerId); } catch (_) { /* noop */ }
     setIsModalDragging(true);
 
     let curNormX = xPos;
     let curNormY = yPos;
+    let pendingLeft = startLeft;
+    let pendingTop = startTop;
+    let rafId = 0;
+
+    const flush = () => {
+      rafId = 0;
+      boxEl.style.transform = `translate3d(${pendingLeft - startLeft}px, ${pendingTop - startTop}px, 0)`;
+      if (coordTagRef.current) {
+        coordTagRef.current.textContent = `x ${curNormX} · y ${curNormY}`;
+      }
+    };
 
     const onPointerMove = (ev) => {
       ev.preventDefault();
-      const dx = ev.clientX - startPointerX;
-      const dy = ev.clientY - startPointerY;
-      const maxLeft = containerEl.clientWidth - boxEl.offsetWidth;
-      const maxTop = containerEl.clientHeight - boxEl.offsetHeight;
-      const newLeft = Math.max(0, Math.min(maxLeft, startLeft + dx));
-      const newTop = Math.max(0, Math.min(maxTop, startTop + dy));
-
-      curNormX = Math.min(280, Math.max(0, Math.round((newLeft / containerEl.clientWidth) * 300)));
-      curNormY = Math.min(280, Math.max(0, Math.round((newTop / containerEl.clientHeight) * 300)));
-      setXPos(curNormX);
-      setYPos(curNormY);
+      pendingLeft = Math.max(0, Math.min(maxLeft, startLeft + (ev.clientX - startPointerX)));
+      pendingTop = Math.max(0, Math.min(maxTop, startTop + (ev.clientY - startPointerY)));
+      curNormX = Math.min(280, Math.max(0, Math.round((pendingLeft / cw) * 300)));
+      curNormY = Math.min(280, Math.max(0, Math.round((pendingTop / ch) * 300)));
+      if (!rafId) rafId = requestAnimationFrame(flush);
     };
 
     const onPointerUp = () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      // Reset transform sebelum React menggambar posisi final.
+      boxEl.style.transform = '';
       setIsModalDragging(false);
-      if (onPosChange) {
-        onPosChange({ x: curNormX, y: curNormY });
-      }
+      setXPos(curNormX);
+      setYPos(curNormY);
+      if (onPosChange) onPosChange({ x: curNormX, y: curNormY });
     };
 
     window.addEventListener('pointermove', onPointerMove);
@@ -698,16 +723,34 @@ function TimemarkEditorModal({
     setProcessingAuto(true);
     setMsg(null);
     try {
-      const res = await fetch('/api/timemark/process-single', {
+      // B7/A6: mode eraseBehindBox memakai /manual-edit (mendukung --erase-behind-box,
+      // clean base baru, baked) dan MEMPERTAHANKAN koordinat User. Tidak memakai
+      // /process-single yang mengembalikan koordinat OCR bawah dan mengubah saudara.
+      const useManual = Boolean(eraseBehindBox);
+      const endpoint = useManual ? '/api/timemark/manual-edit' : '/api/timemark/process-single';
+      const payload = useManual
+        ? {
+            baseExportDir: exportDir,
+            rawRelPath,
+            dateText: dateText.trim(),
+            xPos: Number(xPos),
+            yPos: Number(yPos),
+            detector,
+            applyToFolder: false,
+            timGroup: 'Tim_1',
+            eraseBehindBox: true
+          }
+        : {
+            baseExportDir: exportDir,
+            rawRelPath,
+            photoName: photo.name,
+            detector,
+            dateText: dateText.trim() || undefined
+          };
+      const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          baseExportDir: exportDir,
-          rawRelPath,
-          photoName: photo.name,
-          detector: detector,
-          dateText: dateText.trim() || undefined
-        })
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (!res.ok || !data.ok) {
@@ -718,19 +761,19 @@ function TimemarkEditorModal({
       let updatedY = yPos;
       if (data.xPos != null) { setXPos(data.xPos); updatedX = data.xPos; }
       if (data.yPos != null) { setYPos(data.yPos); updatedY = data.yPos; }
-      if (data.meta && photo?.name && data.meta[photo.name]) {
-        const m = data.meta[photo.name];
-        if (m.xPos != null) { setXPos(m.xPos); updatedX = m.xPos; }
-        if (m.yPos != null) { setYPos(m.yPos); updatedY = m.yPos; }
-      }
+      const respMeta = data.meta?.[photo.name] || data.meta;
+      if (respMeta?.xPos != null) { setXPos(respMeta.xPos); updatedX = respMeta.xPos; }
+      if (respMeta?.yPos != null) { setYPos(respMeta.yPos); updatedY = respMeta.yPos; }
       if (onPosChange) {
         onPosChange({ x: Number(updatedX), y: Number(updatedY) });
       }
 
-      // Perbarui preview URL dengan timestamp baru agar cache browser bypass
+      // Perbarui preview dengan hasil terbaru (outputUrl > cleanUrl > cache-bust).
       const ts = Date.now();
       if (data.outputUrl) {
         setPreviewUrl(data.outputUrl);
+      } else if (data.cleanUrl) {
+        setPreviewUrl(`${data.cleanUrl}${data.cleanUrl.includes('?') ? '&' : '?'}_v=${ts}`);
       } else {
         const baseSrc = photo.editedUrl || photo.outputUrl || photo.rawUrl || '';
         const cleanSrc = baseSrc.replace(/03_export_foto/i, '04_photos_edited').replace(/03_photos_export/i, '04_photos_edited');
@@ -740,9 +783,15 @@ function TimemarkEditorModal({
       }
       setMsg({
         type: 'success',
-        text: `✓ Foto berhasil diproses menggunakan ${detector === 'paddle_ocr' ? 'LaMa AI' : (detector === 'google_vision' ? 'Vision AI' : 'Timpa')}!`
+        text: `✓ Foto berhasil diproses menggunakan ${useManual ? 'LaMa AI (Hapus & Proses)' : (detector === 'paddle_ocr' ? 'LaMa AI' : (detector === 'google_vision' ? 'Vision AI' : 'Timpa'))}!`
       });
-      if (onSaved) onSaved({ targetKey: rawRelPath, xPos: Number(updatedX), yPos: Number(updatedY), dateText: dateText.trim(), applyToFolder, outputUrl: data.outputUrl });
+      if (onSaved) onSaved({
+        targetKey: rawRelPath,
+        xPos: Number(updatedX), yPos: Number(updatedY),
+        dateText: dateText.trim(), applyToFolder: false,
+        outputUrl: data.outputUrl, cleanUrl: data.cleanUrl,
+        baked: Boolean(respMeta?.baked), ocrFailed: Boolean(respMeta?.ocrFailed)
+      });
     } catch (err) {
       setMsg({ type: 'error', text: err.message });
     } finally {
@@ -769,7 +818,8 @@ function TimemarkEditorModal({
           xPos: Number(xPos),
           detector: detector,
           applyToFolder,
-          timGroup: 'Tim_1'
+          timGroup: 'Tim_1',
+          eraseBehindBox: Boolean(eraseBehindBox)
         })
       });
       const data = await res.json();
@@ -816,7 +866,7 @@ function TimemarkEditorModal({
         });
       }
 
-      if (onSaved) onSaved({ targetKey: rawRelPath, xPos: Number(xPos), yPos: Number(yPos), dateText: dateText.trim(), applyToFolder, outputUrl: data.outputUrl });
+      if (onSaved) onSaved({ targetKey: rawRelPath, xPos: Number(xPos), yPos: Number(yPos), dateText: dateText.trim(), applyToFolder, outputUrl: data.outputUrl, ocrFailed: eraseBehindBox ? false : photo.meta?.ocrFailed, needCorrection: false, manualEdit: true, baked: true });
     } catch (err) {
       setMsg({ type: 'error', text: err.message });
     } finally {
@@ -832,7 +882,7 @@ function TimemarkEditorModal({
         inset: 0,
         zIndex: 9999,
         background: 'rgba(0, 0, 0, 0.82)',
-        backdropFilter: 'blur(6px)',
+        // B6: backdropFilter blur(6px) dihapus — memicu repaint mahal saat drag.
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -921,7 +971,7 @@ function TimemarkEditorModal({
                   <span style={{ fontSize: '0.68rem', background: detector === 'google_vision' ? 'rgba(168, 85, 247, 0.2)' : 'rgba(2, 132, 199, 0.2)', color: detector === 'google_vision' ? '#c084fc' : '#38bdf8', padding: '1px 6px', borderRadius: '4px', fontWeight: 700, border: `1px solid ${detector === 'google_vision' ? '#a855f7' : '#0284c7'}` }}>
                     {detector === 'google_vision' ? '✨ Vision AI' : '🎯 Timpa'}
                   </span>
-                  <span style={{ fontSize: '0.7rem', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
+                  <span ref={coordTagRef} style={{ fontSize: '0.7rem', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', padding: '1px 6px', borderRadius: '4px', fontWeight: 700 }}>
                     X:{xPos}px · Y:{yPos}px
                   </span>
                 </div>
@@ -930,14 +980,15 @@ function TimemarkEditorModal({
                 {previewUrl || photo.rawUrl ? (
                   <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', maxHeight: '100%', lineHeight: 0, textAlign: 'center' }}>
                     <img
-                      src={(photo.hasClean && photo.cleanUrl) ? photo.cleanUrl : (previewUrl || photo.rawUrl)}
+                      src={previewUrl || ((photo.hasClean && photo.cleanUrl) ? photo.cleanUrl : photo.rawUrl)}
                       alt="Foto Preview Timemark"
                       draggable={false}
-                      onError={() => {
-                        // Jika URL hasil edit gagal me-load, fallback agar tidak muncul broken image icon
-                        if (previewUrl && previewUrl !== photo.rawUrl) {
-                          setPreviewUrl(null);
+                      onError={(ev) => {
+                        // B5: jangan jatuh kembali ke cleanUrl lama; pakai foto asli.
+                        if (ev.currentTarget.src !== photo.rawUrl) {
+                          ev.currentTarget.src = photo.rawUrl;
                         }
+                        setPreviewUrl(photo.rawUrl);
                       }}
                       style={{ maxWidth: '100%', maxHeight: '300px', width: 'auto', height: 'auto', objectFit: 'contain', userSelect: 'none', pointerEvents: 'none', display: 'block' }}
                     />
@@ -1181,6 +1232,22 @@ function TimemarkEditorModal({
               </div>
             </div>
 
+            {/* Checkbox Hapus Objek di Belakang Posisi Tanggal */}
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.8rem', color: 'var(--text-primary)', cursor: 'pointer', userSelect: 'none', background: eraseBehindBox ? 'rgba(239, 68, 68, 0.1)' : 'transparent', padding: '0.4rem 0.6rem', borderRadius: '6px', border: eraseBehindBox ? '1px solid rgba(239, 68, 68, 0.3)' : '1px solid transparent' }}>
+              <input
+                type="checkbox"
+                checked={eraseBehindBox}
+                onChange={e => setEraseBehindBox(e.target.checked)}
+                style={{ width: '16px', height: '16px', accentColor: '#ef4444', cursor: 'pointer' }}
+              />
+              <span>
+                <strong style={{ color: eraseBehindBox ? '#f87171' : 'inherit' }}>🧹 Hapus objek/tulisan lama di belakang posisi tanggal (LaMa AI)</strong>
+                <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                  Geser kotak tanggal di atas tepat menutupi tulisan lama. AI akan membersihkan area di belakangnya sebelum mencap tanggal baru.
+                </span>
+              </span>
+            </label>
+
             {/* Checkbox Apply to Siblings */}
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.8rem', color: 'var(--text-primary)', cursor: 'pointer', userSelect: 'none' }}>
               <input
@@ -1269,7 +1336,7 @@ function TimemarkEditorModal({
               title={`Jalankan proses deteksi otomatis dengan ${detector === 'paddle_ocr' ? 'LaMa AI' : (detector === 'google_vision' ? 'Google AI Vision' : 'Timpa Tanggal')}`}
             >
               <span>{processingAuto ? '⏳' : detector === 'google_vision' ? '✨' : '⚡'}</span>
-              <span>{processingAuto ? 'Memproses...' : `⚡ Proses ${detector === 'paddle_ocr' ? 'LaMa AI' : (detector === 'google_vision' ? 'AI Vision' : 'Timpa')}`}</span>
+              <span>{processingAuto ? 'Memproses...' : (eraseBehindBox ? '🧹 Hapus & Proses LaMa AI' : `⚡ Proses ${detector === 'paddle_ocr' ? 'LaMa AI' : (detector === 'google_vision' ? 'AI Vision' : 'Timpa')}`)}</span>
             </button>
 
             <button
@@ -2761,7 +2828,8 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                   const photoObj = (asset.photos || []).find(p => p.name === photoName);
                   const cardVer = photoCardVersions[targetKey];
                   const editedPhotoUrl = photoObj?.editedUrl ? (cardVer ? `${photoObj.editedUrl}${photoObj.editedUrl.includes('?') ? '&' : '?'}_v=${cardVer}` : photoObj.editedUrl) : null;
-                  const targetCleanUrl = (photoObj?.hasClean && photoObj?.cleanUrl) ? (cardVer ? `${photoObj.cleanUrl}${photoObj.cleanUrl.includes('?') ? '&' : '?'}_v=${cardVer}` : photoObj.cleanUrl) : null;
+                  const isBaked = Boolean(photoObj?.meta?.baked);
+                  const targetCleanUrl = (!isBaked && photoObj?.hasClean && photoObj?.cleanUrl) ? (cardVer ? `${photoObj.cleanUrl}${photoObj.cleanUrl.includes('?') ? '&' : '?'}_v=${cardVer}` : photoObj.cleanUrl) : null;
                   const labelPercent = photoName.replace('.jpg', '') + '%';
                   const isDragOver = dragOverRel === targetKey;
                   const isActionLoading = Boolean(actionLoadingKeys[targetKey]);
@@ -2827,12 +2895,26 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                               )}
 
                               {photoObj?.meta?.ocrFailed && (
-                                <span
-                                  style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(248, 113, 113, 0.2)', color: '#f87171', border: '1px solid #ef4444', fontWeight: 700 }}
-                                  title="PaddleOCR tidak menemukan teks timemark. Foto disalin apa adanya dan dilewati."
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingModal({ asset, photo: photoObj })}
+                                  style={{
+                                    fontSize: '0.7rem',
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    background: 'rgba(248, 113, 113, 0.2)',
+                                    color: '#f87171',
+                                    border: '1px solid #ef4444',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.2rem'
+                                  }}
+                                  title="PaddleOCR tidak menemukan teks timemark. Klik untuk atur posisi tanggal & hapus objek di belakangnya."
                                 >
                                   ⚠️ Gagal Ocr
-                                </span>
+                                </button>
                               )}
 
                               {viewMode === 'dual' ? (
