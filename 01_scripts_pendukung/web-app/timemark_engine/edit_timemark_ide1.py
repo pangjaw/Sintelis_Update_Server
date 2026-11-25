@@ -2381,7 +2381,9 @@ def main(override_args=None):
     cropped_collages_set = load_cropped_collages_manifest(logs_dir=str(logs_for_collages))
     if cropped_collages_set:
         print(f"[INFO] Loaded collage manifest ({len(cropped_collages_set)} cropped collage photos registered)")
-    folder_consensus = _collect_folder_consensus(input_dir, all_jpgs) if input_dir.is_dir() else {}
+    # Konsensus batch dilewati: process_image & locate_date_box sudah memiliki sibling fallback otomatis on-the-fly
+    folder_consensus = {}
+    print(f"[INFO] Pra-pemindaian konsensus folder dilewati (on-the-fly sibling fallback aktif)")
 
     ok = 0
     failed = 0
@@ -2550,50 +2552,6 @@ def main(override_args=None):
 
         fkey = _folder_key_from_path(rel, input_dir)
         consensus_gy1 = folder_consensus.get(fkey) if fkey else None
-
-        # Smart sibling consensus: jika single-file run atau folder consensus tidak ada
-        if consensus_gy1 is None:
-            # 1. Cek meta.json di folder output atau folder sumber
-            for check_dir in [meta_lookup_dir, src.parent]:
-                m_file = check_dir / "meta.json"
-                if m_file.exists():
-                    try:
-                        with open(m_file, "r", encoding="utf-8") as mf:
-                            m_data = json.load(mf)
-                        for sib_name, sib_info in m_data.items():
-                            if sib_name != photo_name and isinstance(sib_info, dict) and "yPos" in sib_info:
-                                sib_y = sib_info["yPos"]
-                                try:
-                                    with Image.open(src) as _im_check:
-                                        _chk_h = _im_check.height
-                                except Exception:
-                                    _chk_h = 300
-                                consensus_gy1 = int((sib_y / 300.0) * _chk_h)
-                                break
-                    except Exception:
-                        pass
-                if consensus_gy1 is not None:
-                    break
-
-            # 2. Cek label YOLO .txt dari sibling di folder sumber (misal 0.txt / 50.txt)
-            if consensus_gy1 is None and src.parent.exists():
-                for sib_txt in ["0.txt", "50.txt", "100.txt"]:
-                    if sib_txt != f"{Path(photo_name).stem}.txt":
-                        st_p = src.parent / sib_txt
-                        if st_p.exists():
-                            try:
-                                parts = st_p.read_text(encoding="utf-8").strip().split()
-                                if len(parts) >= 5:
-                                    cy = float(parts[2])
-                                    try:
-                                        with Image.open(src) as _im_check:
-                                            _chk_h = _im_check.height
-                                    except Exception:
-                                        _chk_h = 300
-                                    consensus_gy1 = int(cy * _chk_h)
-                                    break
-                            except Exception:
-                                pass
 
         asset_folder_key = (btp, category, identifier, tim_n)
         if asset_folder_key != current_asset_folder:

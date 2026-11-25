@@ -1,8 +1,8 @@
-# Progress: Pemulihan 3 File WS 2025
+# PROGRESS — Fix Bug Folder BTP BD Luar Tim_1 & Optimasi Konsensus Step 4
 
-Status: Selesai 100%
+Status: **Selesai 100% (Tahap B & Tahap C Selesai)**
 
-- [x] **Task 1:** Analisa koordinat geometri garis sel dan teks 2026 vs 2025
-- [x] **Task 2:** Eksekusi skrip pemulihan `fix_ws_2025_3files.py` pada 3 berkas target di folder `WS 1 TAHUNAN BOP BTT MSG 2025`
-- [x] **Task 3:** Verifikasi visual snapshot (garis tabel utuh, QR Code pulih, nama & PRP rata tengah sempurna)
-- [x] **Task 4:** Dokumentasikan ke Obsidian Vault (`03_vault_docs/Changelog_dan_Bugfix.md`)
+- [x] **Task 1:** Perbaiki fallback `out_target` tanpa `Tim_1`, prioritas `cand_out`, penulisan `date.txt`, dan hapus `""` di sinkronisasi `alt_t` pada `01_scripts_pendukung/web-app/run_desktop_webview.py`
+  - Verifikasi: `py -3.11 -m py_compile 01_scripts_pendukung/web-app/run_desktop_webview.py` (Lulus)
+- [x] **Task 2:** Hilangkan pra-pemindaian sia-sia `_collect_folder_consensus` & blok `consensus_gy1` di `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py`
+  - Verifikasi: `py -3.11 -m py_compile 01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py` (Lulus)

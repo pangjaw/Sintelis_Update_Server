@@ -2,26 +2,25 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
-## 2026-11-25 - Pemulihan Tabel Terpotong & Reposisi Teks Center pada 3 File WS 2025 (SELESAI)
+## 2026-11-25 - Fix Bug Folder Kembar BTP BD & Optimasi Konsensus Step 4 (SELESAI, Task 1-2)
 
-Status: Selesai dipulihkan 100% pada 3 berkas PDF di `D:\02. Sintelis\UPT Resor Sintelis 1.21 Bogor\Server\IMO\2025\DONE NEW\WS\WS 1 TAHUNAN BOP BTT MSG 2025`.
+Status: Task 1-2 `[x]` di `PROGRESS.md`. Verifikasi `py_compile` kedua file lulus 100%.
 
-**Gejala & Permintaan User:**
-- Pada 3 file hasil proses sebelumnya (`Batutulis`, `Bogorpaledang`, `Maseng`), tabel header dan footer sempat terpotong akibat redaction putih lama, dan posisi nama Pejabat Resor (`S. SLAMET RIYADI`) serta Nomor PRP (`PRP.070474.126088`) tercetak rata kiri.
-- User menyediakan berkas acuan utuh di `D:\...\WS 1 TAHUNAN BOP BTT MSG 2026` untuk memulihkan tabel yang rusak.
+**Akar Masalah:**
+1. `_handle_timemark_manual_edit` (`run_desktop_webview.py`) melempar `out_target` ke root `04_photos_edited\BTP BD\...` ketika `Tim_1` belum ada dan menulis `date.txt` di sana, lalu `_handle_timemark_process_single` menyinkronkan semua file ke folder yatim `alt_t == ""` tersebut.
+2. `_collect_folder_consensus` (`edit_timemark_ide1.py`) menjalankan pra-OCR ke seluruh foto untuk menghitung `consensus_gy1`, padahal `consensus_gy1` hanya dibaca oleh dead code `locate_date_box()` dan tidak dipakai oleh mode aktif `paddle_ocr` / `lama_ai` (yang sudah punya *sibling fallback* langsung via `sibling_box`).
 
-**Solusi & Langkah Pemulihan:**
-1. **Pembersihan Bersih (*Clean Redaction*):** Membersihkan nilai teks lama di dalam batas sel header (`x_left + 1.2 .. x_right - 1.2`) tanpa menyentuh garis batas sel tabel.
-2. **Rekonstruksi Garis Tabel Vektor:** Menggambar ulang seluruh garis tabel asli yang bersumber dari acuan 2026 (96 garis header dan 12 garis footer untuk Batutulis/Bogorpaledang, 87 garis header dan 12 garis footer untuk Maseng). Garis vertikal pembatas footer `470.82` tersambung utuh 100%.
-3. **Restorasi QR Code P3STE Mobile:** Memulihkan QR Code dari berkas acuan resolusi tinggi (600 DPI) sehingga strip horizontal putih yang sempat membelah QR Code hilang total.
-4. **Reposisi Teks Header Rata Tengah (*Center-Aligned*):** Menempatkan nama `S. SLAMET RIYADI` dan `PRP.070474.126088` tepat di tengah-tengah sel horizontal dan sejajar vertikal dengan tanda titik dua (`y=136.53` dan `y=166.54`).
+**Solusi Diterapkan:**
+1. **Output Resolusi & Sinkronisasi (`run_desktop_webview.py`):**
+   - Di `_handle_timemark_manual_edit`: Prioritas pencarian `cand_out` diubah mengutamakan `tim_group`, `"Tim_1"`, `"Tim_2"` sebelum root. Fallback `out_target` diarahkan selalu ke `tim_group or "Tim_1"` (tidak pernah jatuh ke root tanpa tim).
+   - Penulisan `date.txt` ke `photos_export` kini dicek ketat agar hanya ditulis jika `photos_export` ada dan bukan merupakan subpath dari `photos_edited`.
+   - Di `_handle_timemark_process_single`: Menghapus string kosong `""` dari loop sinkronisasi `alt_t`, sehingga file tidak pernah diduplikasi ke folder yatim di luar `Tim_N`.
+2. **Optimasi Konsensus Step 4 (`edit_timemark_ide1.py`):**
+   - Menghilangkan pra-pemindaian `_collect_folder_consensus(input_dir, all_jpgs)` di Step 4 sehingga fase awal konsensus menjadi 0 detik instan.
+   - Menghilangkan blok pembacaan ulang `.txt` / `meta.json` + `Image.open` di loop utama karena `process_image` sudah menangani *sibling fallback* (`sibling_box`) on-the-fly secara otomatis saat OCR gagal.
 
-**Berkas Target:**
-1. `12-03-2025_PERAWATAN PERALATAN SISTEM WAYSTATION 1 TAHUNAN_Batutulis.pdf`
-2. `12-03-2025_PERAWATAN PERALATAN SISTEM WAYSTATION 1 TAHUNAN_Bogorpaledang.pdf`
-3. `12-03-2025_PERAWATAN PERALATAN SISTEM WAYSTATION 1 TAHUNAN_Maseng.pdf`
-
----
+**Hasil Verifikasi:**
+- `py -3.11 -m py_compile "01_scripts_pendukung/web-app/run_desktop_webview.py" "01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py"` sukses (exit code 0).
 
 ## 2026-11-25 - Perbaikan Batas Sel Redaction & Alignment Center Ganti Resor (SELESAI, Task 1-2)
 

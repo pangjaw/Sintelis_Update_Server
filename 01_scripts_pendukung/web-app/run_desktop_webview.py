@@ -4452,7 +4452,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     clean_src = os.path.join(os.path.dirname(out_target), f"{stem}.clean.jpg")
                     meta_src = os.path.join(os.path.dirname(out_target), "meta.json")
                     # Hanya sinkronkan ke folder Tim lain yang SUDAH ADA secara fisik (jangan membuat folder Tim baru secara paksa)
-                    for alt_t in ["", "Tim_1", "Tim_2", "Tim_3", "Tim_4"]:
+                    for alt_t in ["Tim_1", "Tim_2", "Tim_3", "Tim_4"]:
                         target_dir = os.path.join(photos_edited, alt_t, asset_rel) if alt_t else os.path.join(photos_edited, asset_rel)
                         parent_tim_dir = os.path.join(photos_edited, alt_t) if alt_t else photos_edited
                         if os.path.isdir(parent_tim_dir) and os.path.abspath(target_dir) != os.path.abspath(os.path.dirname(out_target)):
@@ -4492,7 +4492,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if meta_saved:
                 with _PROCESS_SINGLE_LOCK:
                     meta_dirs = {os.path.join(photos_edited, tim_group, asset_rel)}
-                    for alt_t in ["", "Tim_1", "Tim_2", "Tim_3", "Tim_4"]:
+                    for alt_t in ["Tim_1", "Tim_2", "Tim_3", "Tim_4"]:
                         ad = os.path.join(photos_edited, alt_t, asset_rel) if alt_t else os.path.join(photos_edited, asset_rel)
                         if os.path.isdir(ad):
                             meta_dirs.add(ad)
@@ -4816,20 +4816,18 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 # 2. Tentukan target output di photos_edited (prioritaskan folder yang sudah ada)
                 out_target = None
                 for cand_out in [
-                    os.path.join(photos_edited, asset_rel, fname),
                     os.path.join(photos_edited, tim_group, asset_rel, fname),
                     os.path.join(photos_edited, "Tim_1", asset_rel, fname),
-                    os.path.join(photos_edited, "Tim_2", asset_rel, fname)
+                    os.path.join(photos_edited, "Tim_2", asset_rel, fname),
+                    os.path.join(photos_edited, asset_rel, fname)
                 ]:
                     if os.path.isfile(cand_out):
                         out_target = cand_out
                         break
 
                 if not out_target:
-                    if os.path.isdir(os.path.join(photos_edited, tim_group)):
-                        out_target = os.path.join(photos_edited, tim_group, asset_rel, fname)
-                    else:
-                        out_target = os.path.join(photos_edited, asset_rel, fname)
+                    target_tim = tim_group if tim_group else "Tim_1"
+                    out_target = os.path.join(photos_edited, target_tim, asset_rel, fname)
 
                 os.makedirs(os.path.dirname(out_target), exist_ok=True)
                 clean_target = os.path.join(os.path.dirname(out_target), f"{stem}.clean.jpg")
@@ -4978,7 +4976,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         pass
 
                 if date_text:
-                    for d_dir in [os.path.join(photos_export, asset_rel), os.path.dirname(out_target)]:
+                    date_dirs = [os.path.dirname(out_target)]
+                    if os.path.isdir(photos_export) and os.path.abspath(photos_export) != os.path.abspath(photos_edited):
+                        export_asset_dir = os.path.join(photos_export, asset_rel)
+                        if not os.path.abspath(export_asset_dir).startswith(os.path.abspath(photos_edited)):
+                            date_dirs.append(export_asset_dir)
+                    for d_dir in date_dirs:
                         try:
                             os.makedirs(d_dir, exist_ok=True)
                             with open(os.path.join(d_dir, "date.txt"), "w", encoding="utf-8") as df:
