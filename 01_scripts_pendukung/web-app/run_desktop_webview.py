@@ -487,6 +487,14 @@ def _canon_station_pair(ident):
     return re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _sort, (ident or "").strip().upper())
 
 
+def _canon_jpl_ident(s):
+    """Kanonikal ident JPL Galeri: suffix tanggal -> pasangan stasiun -> zero-padding.
+    JPL 02 BOO == JPL 2 BOO; CLT-BOO == BOO-CLT."""
+    v = _canon_station_pair(_strip_gallery_date_suffix(s))
+    v = re.sub(r'\s+ELEKTRIK\s+', ' ', v)
+    return re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', v).strip()
+
+
 def _resolve_target_schedule_file(target_dir="", export_root="", schedule_param="", folder=""):
     """Pilih schedule.json secara ketat dari pilihan eksplisit atau DIR PDF Target saja."""
     sp = (schedule_param or "").strip().strip('"\'')
@@ -3600,6 +3608,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     keys_to_index = []
                     for k in ["identifier", "base_identifier", "folder", "location_identifier"]:
                         ident = item.get(k)
+                        # alt_identifiers memuat nama file lama (JPL 15 CGB) saat
+                        # identifier sudah diganti funcloc (JPL 15 CCR-MSG).
+                        if ident:
+                            for alt in (item.get("alt_identifiers") or []):
+                                if alt and alt not in keys_to_index:
+                                    keys_to_index.append(alt)
                         if ident:
                             keys_to_index.append(ident)
                             stripped = re.sub(r'_\d{2}-\d{2}$', '', ident.strip())
@@ -3614,9 +3628,16 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     for ident_raw in keys_to_index:
                         norm_id = _canon_station_pair(_strip_gallery_date_suffix(ident_raw))
                         raw_id = _canon_station_pair(" ".join(ident_raw.strip().upper().split()))
-                        for idx_k in set([norm_id, raw_id]):
-                            if item_cat_u:
-                                cat_k = (item_cat_u, idx_k)
+                        canon_jpl = _canon_jpl_ident(ident_raw)
+                        for idx_k in set([norm_id, raw_id, canon_jpl]):
+                            cat_keys = {item_cat_u} if item_cat_u else set()
+                            # Cadangan lookup JPL <-> PTPP.
+                            if item_cat_u == "JPL":
+                                cat_keys.add("PTPP")
+                            elif item_cat_u == "PTPP":
+                                cat_keys.add("JPL")
+                            for cat_key in cat_keys:
+                                cat_k = (cat_key, idx_k)
                                 if fn:
                                     cat_target_files_map.setdefault(cat_k, [])
                                     if fn not in cat_target_files_map[cat_k]:
@@ -3893,15 +3914,18 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 edited_files = ainfo.get("edited_files") or set()
                 tim = ainfo["tim"]
 
-                norm_detail = " ".join(re.sub(r'_\d{2}-\d{2}$', '', detail.strip().upper()).split())
+                norm_detail = _canon_station_pair(_strip_gallery_date_suffix(detail))
                 raw_detail = detail.strip().upper()
 
-                cat_u_lookup = " ".join(category.strip().upper().split())
+                cat_u_lookup = _normalize_gallery_category(category)
+                detail_canon = _canon_jpl_ident(detail)
                 matching_targets = (
                     cat_target_files_map.get((cat_u_lookup, norm_detail))
                     or cat_target_files_map.get((cat_u_lookup, raw_detail))
+                    or cat_target_files_map.get((cat_u_lookup, detail_canon))
                     or target_files_map.get(norm_detail)
                     or target_files_map.get(raw_detail)
+                    or target_files_map.get(detail_canon)
                     or []
                 )
                 # sourceFiles sekarang berupa DAFTAR (bisa multi-PDF per aset).
@@ -3915,18 +3939,30 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 matching_source = _collect_src(
                     cat_source_files_map.get((cat_u_lookup, norm_detail)),
                     cat_source_files_map.get((cat_u_lookup, raw_detail)),
+                    cat_source_files_map.get((cat_u_lookup, detail_canon)),
                     source_files_map.get(norm_detail),
                     source_files_map.get(raw_detail),
+                    source_files_map.get(detail_canon),
                 )
 
                 sched_photo_map = {}
                 sched_asset_date = ""
-                key_cands = [norm_detail, raw_detail, f"{station.strip().upper()} {norm_detail}", f"{category.strip().upper()} {norm_detail}"]
+                key_cands = [
+                    norm_detail, raw_detail, detail_canon,
+                    f"{station.strip().upper()} {norm_detail}",
+                    f"{category.strip().upper()} {norm_detail}",
+                ]
+                cat_lookup_cands = [cat_u_lookup]
+                if cat_u_lookup == "JPL":
+                    cat_lookup_cands.append("PTPP")
+                elif cat_u_lookup == "PTPP":
+                    cat_lookup_cands.append("JPL")
                 for k_c in key_cands:
-                    if not sched_photo_map and (cat_u_lookup, k_c) in cat_schedule_photos_map:
-                        sched_photo_map = cat_schedule_photos_map[(cat_u_lookup, k_c)]
-                    if not sched_asset_date and (cat_u_lookup, k_c) in cat_schedule_date_map:
-                        sched_asset_date = cat_schedule_date_map[(cat_u_lookup, k_c)]
+                    for cat_c in cat_lookup_cands:
+                        if not sched_photo_map and (cat_c, k_c) in cat_schedule_photos_map:
+                            sched_photo_map = cat_schedule_photos_map[(cat_c, k_c)]
+                        if not sched_asset_date and (cat_c, k_c) in cat_schedule_date_map:
+                            sched_asset_date = cat_schedule_date_map[(cat_c, k_c)]
                 for k_c in key_cands:
                     if not sched_photo_map and k_c in schedule_photos_map:
                         sched_photo_map = schedule_photos_map[k_c]

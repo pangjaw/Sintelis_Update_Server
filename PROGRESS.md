@@ -1,9 +1,13 @@
-# PROGRESS — Resolusi Schedule Mode 1 Folder, Step 2–3 `scheduler.py`, Virtual `eraseBehindBox`, Filter PDF & `Simpan & Merge PDF`
+# PROGRESS — Identitas Aset Multi-Fungsi (`OTB FO`), `location_identifier`/`folder`, Ekspor Tanggal SERAT OPTIK & PTPP JPL, Pesan `[MISS]`
 
 Status: **Tahap A Selesai (Menunggu Konfirmasi User untuk Tahap B)**
 
-- [x] **Task 1:** Perbaiki `currentActiveTarget` & `FOLDER SCHEDULE` di `TimemarkModule.jsx`, teruskan `targetDir`/`schedulePath`, `baked` server, & array `sourceFiles` + `selectedFile` dropdown di `GalleryPanel.jsx` -> Verifikasi: `npm run build` & `lint`. ✅ rc 0
-- [x] **Task 2:** Pertahankan Virtual Layer (`baked: False`, output bersih `.clean.jpg`, `cleanUrl` segar) pada jalur `--erase-behind-box` di `edit_timemark_ide1.py` & `run_desktop_webview.py` -> Verifikasi: `py -3.11 -m py_compile` + dry-run `erase_behind_box`. ✅ rc 0
-- [x] **Task 3:** Perbaiki filter `a.get("btp")` di `scheduler.py:597`, resolusi `raw_photos_dir` / `use_multi_period` di `pipeline_runner.py`, & normalisasi stasiun `JPL` di `extract_pdf_dates.py` -> Verifikasi: `py -3.11 -m py_compile` + tes `scheduler.py`. ✅ rc 0 (CLT-BOO == BOO-CLT teruji)
-- [x] **Task 4:** Tambah helper alias/sufiks/`CLT-BOO↔BOO-CLT`, array `sourceFiles` CSV (`7. JULI/FOTO`), fallback `_resolve_target_schedule_file`, & `Tim_3/4` + `--schedule` di `_handle_timemark_remerge_single` (`run_desktop_webview.py`) -> Verifikasi: `py -3.11 -m py_compile`. ✅ rc 0 (helper teruji)
-- [x] **Task 5:** Jalankan skrip uji fungsional `C:\Users\dikarm\.gemini\antigravity\brain\b347ff0f-a3b2-4c97-9901-721170ffcd2d\scratch\verify_step23_gallery_erase.py` di `tempfile.TemporaryDirectory()` dan konfirmasi semua lulus. ✅ 5/5 kelompok assert lulus; skrip scratch dihapus
+- [ ] **Task 1:** `scheduler.py:376-422` — identitas per baris (`extract_identifier`, guard tabrakan, `btp` per baris), `location_identifier`/`folder` = folder aset, isi `base_identifier`/`alt_identifiers`. Verifikasi: `py -3.11 -m py_compile "01_scripts_pendukung/web-app/timemark_engine/scheduler.py"` + assert Task 5 (SERAT OPTIK JPL 01 → 3 identitas berbeda; PTPP JPL 01 → tidak ada `JPL 02 BOO` untuk baris JPL 01).
+- [ ] **Task 2:** `scheduler.py:654-671` & `:696-713` — writer `folder = a.get("folder") or ...`, salin `base_identifier`/`alt_identifiers`. Verifikasi: `py -3.11 -m py_compile` + assert WESEL `W21A BOO_01-07` tetap bersuffix, SERAT/PTPP JPL bebas suffix.
+- [ ] **Task 3:** `edit_timemark_ide1.py:1295-1323` + `run_desktop_webview.py:3619-3624` — alias `folder`/`location_identifier`/`^OTB\s+FO\s+`/`asset_location_mapping`. Verifikasi: `py -3.11 -m py_compile` kedua file + assert `build_schedule_lookup` menemukan `JPL 01 BOO`/`JPL 02 BOO` dari `aset 2\schedule.json` lama.
+- [ ] **Task 4:** `extract_pdf_dates.py:720-723` — pesan `[MISS]` jadi `folder tidak ditemukan / belum ada foto (.jpg)`. Verifikasi: `py -3.11 -m py_compile "01_scripts_pendukung/web-app/timemark_engine/extract_pdf_dates.py"` + Step 2 read-only pada 5 PDF contoh (CATUDAYA BOO, PDSE BOP, SERAT OPTIK JPL 01, PTLS BTT, SERAT OPTIK ER TELKOM MSG) tanpa traceback.
+- [ ] **Task 5:** `scratch/verify_multiasset_identity.py` — assert `_process_pdf_pass1` 4 PDF nyata (read-only), `build_schedule_lookup` schedule lama, simulasi `tempfile` writer, regresi multi-row + 2026. Verifikasi: `py -3.11 -B scratch/verify_multiasset_identity.py` exit code 0.
+
+Catatan Tahap B:
+- Jangan regenerasi `schedule.json`/`photo_target_mapping.json` di data User; itu tindakan User (Step 3).
+- Jangan jalankan `build_and_deploy.bat`, `build_release.py`, atau `pyinstaller` (AGENTS.md §3).

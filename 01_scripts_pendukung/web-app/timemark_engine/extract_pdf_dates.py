@@ -297,7 +297,7 @@ def build_folder_lookup(output_root: Path) -> dict[tuple[str, str], list[Path]]:
                     # Strip _DD-MM or _DD-MM_partN suffix if present → also map base identifier for any category
                     # e.g. "W13 BOO_02-01" → base "W13 BOO", "CLT_05-01_part2" → base "CLT"
                     name = ident_dir.name
-                    suf_m = re.match(r'^(.+?)_(\d{2}-\d{2}(?:_part\d+)?)$', name)
+                    suf_m = re.match(r'^(.+?)_(\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?)$', name)
                     if suf_m:
                         base_name = suf_m.group(1)
                         base_key = (category, base_name)
@@ -380,6 +380,13 @@ def _alternate_ids(identifier: str) -> list[str]:
          'RADIO_COS' <-> 'COS'
     """
     alts = []
+    # JPL 02 BOO <-> JPL 2 BOO: daftarkan kedua varian zero-padding.
+    m_jpl = re.match(r'^JPL\s+0+(\d+[A-Z]?)\b(.*)$', identifier.upper())
+    if m_jpl:
+        alts.append(f"JPL {m_jpl.group(1)}{m_jpl.group(2)}")
+    m_plain = re.match(r'^JPL\s+(\d+[A-Z]?)\b(.*)$', identifier.upper())
+    if m_plain and len(m_plain.group(1)) == 1:
+        alts.append(f"JPL 0{m_plain.group(1)}{m_plain.group(2)}")
     if identifier.startswith("RADIO_"):
         alts.append(identifier[len("RADIO_"):])
     elif identifier in ("BOO", "CLT", "BJD", "BOP", "BTT", "CGB", "COS", "MSG", "CCR"):
@@ -585,7 +592,7 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
 
         # Kategori multi-aset perlu semua funcloc; kategori biasa cukup dari filename.
         all_funclocs = []
-        if not parsed or split_multi_asset or base_category in {"AXC", "WESEL", "SINYAL"}:
+        if not parsed or split_multi_asset or base_category in {"AXC", "WESEL", "SINYAL", "JPL", "PINTU_PERLINTASAN"}:
             try:
                 import warnings; warnings.filterwarnings("ignore", category=FutureWarning)
                 try:
@@ -629,9 +636,14 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
                         if base_category in ("PTLS", "PDSE", "PTDS"):
                             # Strip RADIO_ prefix: "RADIO_BOO" → "BOO"
                             ident = re.sub(r'^RADIO_', '', ident)
-                    if base_category == "PINTU_PERLINTASAN":
+                    if base_category in ("PINTU_PERLINTASAN", "JPL"):
                         ident = re.sub(r'\s*ELEKTRIK\s*', ' ', ident).strip()
                         ident = ident.replace(' - ', '-')
+                        ident = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', ident)
+                        def _canon_pair_local(m):
+                            a, b = m.group(1), m.group(2)
+                            return f"{min(a, b)}-{max(a, b)}"
+                        ident = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _canon_pair_local, ident)
                     
                     norm = normalize_identifier(ident)
                     identifiers_to_process.append((base_category, norm, ident))
@@ -692,6 +704,8 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
             if not matches:
                 for alt_cat in CATEGORY_ALIASES.get(cat, []):
                     alt_matches = folder_lookup.get((alt_cat, orig_id), [])
+                    if 'suffixed_id' in locals() and suffixed_id and not alt_matches:
+                        alt_matches = folder_lookup.get((alt_cat, suffixed_id), [])
                     if not alt_matches:
                         alt_matches = folder_lookup.get((alt_cat, norm_id), [])
                     if not alt_matches:

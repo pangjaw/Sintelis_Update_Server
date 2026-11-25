@@ -14,7 +14,21 @@ def asset_key(btp: str, category: str, identifier: str) -> str:
     # agar folder galeri & entri jadwal cocok (B2).
     ident = re.sub(r'#\d+$', '', identifier.strip())
     ident = re.sub(r'_\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?$', '', ident)
-    return f"{btp.strip()}/{category.strip()}/{ident}".upper()
+    ident = ident.upper()
+    # Normalisasi kanonikal ringan khusus JPL:
+    # - buang "ELEKTRIK" (JPL ELEKTRIK NO 2 BOO -> JPL 2 BOO)
+    # - samakan zero-padding (JPL 02 BOO <-> JPL 2 BOO)
+    # - urutkan pasangan stasiun 3-huruf (CLT-BOO -> BOO-CLT)
+    ident = re.sub(r'\s+ELEKTRIK\s+', ' ', ident).strip()
+    ident = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', ident)
+    def _sort_pair(m):
+        a, b = m.group(1), m.group(2)
+        return f"{min(a, b)}-{max(a, b)}"
+    ident = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _sort_pair, ident)
+    cat = re.sub(r'\s+', ' ', category.strip().upper())
+    if cat in ("PINTU_PERLINTASAN", "PERLINTASAN", "PINTU"):
+        cat = "JPL"
+    return f"{btp.strip().upper()}/{cat}/{ident}"
 
 
 def load_excluded(path) -> set[str]:

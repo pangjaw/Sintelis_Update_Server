@@ -29,7 +29,7 @@ from export_pdf_foto import (
     determine_btp, _detect_ws_bs_category, _build_batch_date_info,
     resolve_pdf_period_map, split_export_base_and_subdir,
 )
-from extract_pdf_dates import extract_date_from_pdf, format_date_target
+from extract_pdf_dates import extract_date_from_pdf, format_date_target, IDENTIFIER_EXCEPTIONS
 try:
     from correct_serat_optik_cores import get_target_core_for_asset, is_serat_optik_file
 except ImportError:
@@ -423,7 +423,22 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
 
         if not asset_items:
             fl_ident = extract_identifier(all_funclocs[0], category) if all_funclocs else None
+            filename_identifier = identifier
             if fl_ident:
+                # Terapkan exceptions lebih dulu (mis. JPL 26 -> JPL 26N).
+                for old, new in IDENTIFIER_EXCEPTIONS.items():
+                    tok, ot = fl_ident.split(), old.split()
+                    if len(tok) >= len(ot) and tok[:len(ot)] == ot:
+                        rest = ' '.join(tok[len(ot):])
+                        fl_ident = f"{new} {rest}".strip() if rest else new
+                # Samakan ELEKTRIK / zero-padding / pasangan stasiun pada funcloc.
+                if category in ("JPL", "PINTU_PERLINTASAN"):
+                    fl_ident = re.sub(r'\s*ELEKTRIK\s*', ' ', fl_ident).strip().replace(' - ', '-')
+                    fl_ident = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', fl_ident)
+                    def _fl_pair(m):
+                        a, b = m.group(1), m.group(2)
+                        return f"{min(a, b)}-{max(a, b)}"
+                    fl_ident = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _fl_pair, fl_ident)
                 if not identifier or fl_ident.startswith("RADIO_"):
                     identifier = fl_ident
                 elif photos_dir:
@@ -431,6 +446,10 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                     btp_fl = _determine_btp(fl_ident, pdf_path)
                     if not (photos_dir / btp_id / category / identifier).is_dir() and (photos_dir / btp_fl / category / fl_ident).is_dir():
                         identifier = fl_ident
+                elif category in ("JPL", "PINTU_PERLINTASAN") and fl_ident and fl_ident != identifier:
+                    # Funcloc halaman 1 lebih lengkap dari nama file:
+                    # JPL 15 CGB -> JPL 15 CCR-MSG, JPL 02 BOO -> JPL 2 BOO.
+                    identifier = fl_ident
             if not identifier:
                 station = extract_station_from_filename(pdf_path.name)
                 identifier = station if station else sanitize_segment(pdf_path.stem)
@@ -448,9 +467,15 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
             btp = _determine_btp(identifier, pdf_path)
             target_ident = _apply_sched_date_suffix(identifier, btp)
 
+            alt_ids = []
+            if filename_identifier and filename_identifier != identifier:
+                alt_ids.append(filename_identifier)
+            if fl_ident and fl_ident not in alt_ids and fl_ident != identifier:
+                alt_ids.append(fl_ident)
             asset_items.append({
                 "identifier": target_ident,
                 "base_identifier": identifier,
+                "alt_identifiers": alt_ids,
                 "btp": btp,
                 "waktu_menit": w,
                 "funcloc": all_funclocs[0].strip() if all_funclocs else ""
