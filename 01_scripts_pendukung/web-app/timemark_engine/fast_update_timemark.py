@@ -67,7 +67,9 @@ def _strip_date_suffix(ident: str) -> str:
 
 
 def _norm_key(text: str) -> str:
-    return re.sub(r'\s+', '', text.strip().upper())
+    v = re.sub(r'\s+', '', text.strip().upper())
+    # JPL 01 BOO <-> JPL 1 BOO: samakan zero-padding untuk cache & pencarian.
+    return re.sub(r'^JPL0+(\d+)', r'JPL\1', v)
 
 
 def find_source_photo(export_dir: Path, temp_dir: Path, btp: str, category: str, identifier: str, pname: str) -> Path | None:
@@ -76,6 +78,13 @@ def find_source_photo(export_dir: Path, temp_dir: Path, btp: str, category: str,
     candidates_ident = [identifier]
     if base_ident and base_ident != identifier:
         candidates_ident.append(base_ident)
+    # Varian zero-padding JPL (JPL 1 BOO <-> JPL 01 BOO).
+    for cand in list(candidates_ident):
+        unpad = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', cand, flags=re.I)
+        pad = re.sub(r'\bJPL\s+(\d+[A-Z]?)\b', r'JPL 0\1', cand, flags=re.I)
+        for extra in (unpad, pad):
+            if extra and extra not in candidates_ident:
+                candidates_ident.append(extra)
 
     # 1. Check temp (cropped collage)
     for ident_cand in candidates_ident:

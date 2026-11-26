@@ -1341,10 +1341,33 @@ def build_schedule_lookup(schedule_data: dict, tim_filter: int | None = None, in
                 v = (sched.get(field) or "").strip()
                 if v and alias_counts.get(v, 0) == 1 and v not in alias_ids:
                     alias_ids.append(v)
+            def _jpl_variants(s):
+                sv = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', (s or '').upper())
+                padded = re.sub(r'\bJPL\s+(\d+[A-Z]?)\b', r'JPL 0\1', sv)
+                def _sort_pair(m):
+                    a, b = m.group(1), m.group(2)
+                    return f"{min(a, b)}-{max(a, b)}"
+                canon = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _sort_pair, sv)
+                return {sv, padded, canon}
+
             for alias in alias_ids:
                 akey = (btp, category, alias, pname)
                 if akey not in lookup:
                     lookup[akey] = new_val
+            # Zero-padding & pasangan stasiun: schedule menulis JPL 1 BOO,
+            # folder foto memakai JPL 01 BOO (dan sebaliknya).
+            for v in sorted(_jpl_variants(base_id)):
+                if v and v != base_id:
+                    k = (btp, category, v, pname)
+                    if k not in lookup:
+                        lookup[k] = new_val
+            # Cadangan lintas kategori JPL <-> PTPP (fail-open, tidak menimpa).
+            if category in ("JPL", "PTPP"):
+                alt_cat = "PTPP" if category == "JPL" else "JPL"
+                for ident_key in [identifier, base_id] + sorted(_jpl_variants(base_id)):
+                    k = (btp, alt_cat, ident_key, pname)
+                    if k not in lookup:
+                        lookup[k] = new_val
     return lookup
 
 

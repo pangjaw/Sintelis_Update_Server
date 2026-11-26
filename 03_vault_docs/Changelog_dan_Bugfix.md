@@ -2,6 +2,14 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-26 - Analisa: 4 PDF `PTPP` Gagal Update di Step 5 (Mode Uncheck Split), Suffix `Fast Update`, & Foto Polos `Step 2+3 → Step 5` (Tahap A)
+
+Status: **Tahap A selesai — rencana gabungan (6 Task `[ ]`) ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
+
+**Temuan dari log app berjalan (`127.0.0.1:18725/api/timemark/status`, `10:43:27–10:43:47`):**
+1. **`PERAWATAN PTPP JPL 01 BOO`, `JPL 02 BOO`, `JPL 02 BOO (2)` gagal di Step 5:** Step 1 mengekspor ke `03_export_foto\BTP JAK\PTPP\JPL 01 BOO` & `JPL 02 BOO`, sementara `schedule.json` (`10:39:08`) menyimpan `JPL 1 BOO` & `JPL 2 BOO` (`scheduler.py:455`). Karena `edit_timemark_ide1.py:build_schedule_lookup` belum menormalkan zero-padding `JPL 01 ↔ JPL 1`, Step 4 (`10:43:30`) mencetak `⚠️ [WARN] Dilewati (BTP JAK\PTPP\JPL 01/02 BOO): tidak ada jadwal & tanggal tidak ditemukan` → `04_photos_edited` kosong → Step 5 gagal (`failed: no matching edited photos found in 04_photos_edited`).
+2. **`PERAWATAN PTPP JPL 28 CLT-BOO 07-07-2025.pdf` gagal di Step 5 (mode uncheck `split_multi_asset=False`):** Pada PDF sumber 2026 `PERAWATAN PTPP JPL 28 CLT-BOO 25-07-2026.pdf`, funcloc pertama halaman 1 adalah `JPL 27 BOO-CLT`. Karena `export_pdf_foto.py:1738-1739` langsung memakai `all_funclocs[0]` tanpa mencocokkan nama berkas PDF (`JPL 28 CLT-BOO`), Step 1 (`10:32:51`, `pdf_photo_export_log.csv`) mengekspor foto `JPL 28` ke folder `JPL 27 BOO-CLT` sehingga folder `JPL 28 BOO-CLT` tidak pernah terbentuk (serupa `JPL BNR` menimpa `JPL 07 BOP-BTT`).
+
 ## 2026-11-26 - Analisa: Suffix `_23-07` di `Fast Update Timemark`, Foto Polos Saat `Step 2+3 → Step 5`, & Bug Non-AXC (Tahap A)
 
 Status: **Tahap A selesai — rencana gabungan (6 Task `[ ]`) ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
@@ -25,6 +33,21 @@ Status: **Tahap A selesai — rencana gabungan ditulis ke `PLAN.md` & `PROGRESS.
 4. **Gap 2025 vs 2026 `SERAT OPTIK` (`72/79` folder disk tak cocok):** `03_export_foto` berisi 67 folder `OTB <N> ER <NAMA STASIUN>` (ekspor 2026), sedangkan PDF target 2025 memakai identitas agregat (`ER SINYAL BOO`, `RUANG RADIO BOO`, `ER TELKOM CIOMAS`, dll.). Peta `SERAT_OPTIK_IDENT_MAP_2026_TO_2025` belum dipakai balik di Step 2, Step 3 (`alt_identifiers`), Galeri (`run_desktop_webview.py`), dan Step 4 (`edit_timemark_ide1.py`), termasuk alias `CIOMAS <-> COS`.
 
 **Rencana perbaikan:** 4 Task di `PLAN.md` (paritas `selKey` & `Pilih semua` penuh di `GalleryPanel.jsx` + `TimemarkModule.jsx`, perbaikan Step 2 `extract_pdf_dates.py` split-asset/`PTPP`/`PTLS`, perbaikan Step 3 `scheduler.py` single-funcloc + guard `pipeline_runner.py`, serta skrip uji assert-based read-only). *(Kasus folder `OTB 1..12` non-2025 dikeluarkan dari cakupan sesuai konfirmasi User.)*
+
+## 2026-11-26 - Step 1–5 `PTPP`/`JPL`: Zero-Padding & Mode Non-Split (Task 1-6 SELESAI)
+
+Status: **Task 1-6 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_step15_zero_before_20261126_105153\` (8 file). Commit terakhir: `1009ed2`. Rencana ini **belum di-commit**. Task 1 (parsial), 2 (parsial), 3, 4 (parsial), 5 (parsial) sudah ada di commit sebelumnya; di bawah hanya perubahan **baru**.
+
+**Akar masalah baru:** (2) Step 4 melewati `PTPP\JPL 01 BOO`/`JPL 02 BOO` karena Step 1 membuat folder dengan nol sedangkan `scheduler.py` menulis `JPL 1 BOO`/`JPL 2 BOO` dan `build_schedule_lookup` tidak mengindeks varian zero-padding. (3) Mode non-split (`split_multi_asset=False`) memakai `all_funclocs[0]` (JPL 27) walaupun berkas untuk JPL 28 → foto ditulis ke folder JPL 27. (1) User sengaja meng-uncheck "Bagi Foto & Jam per Aset"; default UI tidak boleh dipaksa `true`.
+
+**Solusi diterapkan:**
+1. **Task 1 (`TimemarkModule.jsx`):** default `splitMultiAssetRows` dikembalikan ke `false` — menghormati pilihan User. `selKey` paritas & `Pilih semua` reset penuh sudah ada dari `ea33a1d`. `build` rc 0.
+2. **Task 2 (`export_pdf_foto.py`):** untuk `JPL`/`PTPP`/`SERAT OPTIK` saat `not force_per_row`, identifier dari **nama berkas** (`JPL 28 CLT-BOO`, `JPL BNR BOP-BTT`) diprioritaskan bila memang cocok dengan salah satu funcloc; helper `_strip_zero_pad` ditambahkan. `py_compile` rc 0.
+3. **Task 4 (`edit_timemark_ide1.py`, `fast_update_timemark.py`):** `build_schedule_lookup` mengindeks varian zero-padding (`JPL 1↔01`), pasangan stasiun kanonikal, dan alias lintas kategori `JPL↔PTPP` (fail-open, tidak menimpa). `fast_update` `_norm_key` & `find_source_photo` mengenali zero-padding; folder asli & lazy `mkdir` sudah ada dari `1009ed2`. `py_compile` rc 0.
+4. **Task 5 (`merge_pdf_foto.py`):** `get_identifier_candidates` menambah varian zero-padding & pasangan stasiun; `_sched_date_for` memakai kandidat tersebut + cross-category saat mengisi `dateText` kosong. Guard `timpa_tanggal`/`ocrFailed`/`.unedited`/`bad_stages` tetap. `py_compile` rc 0.
+5. **Task 6:** skrip `%GEMINI%\scratch\verify_non_axc_pipeline.py` — assert lulus: paritas `selKey` & default `split=false`, Step 1 prioritas nama file, `build_schedule_lookup` menemukan `JPL 01 BOO`/`JPL 02 BOO` (juga lewat kategori JPL), `_norm_key` fast-update, `get_identifier_candidates` zero-padding + `CLT-BOO→BOO-CLT`, dan **Step 5 nyata** pada `tempfile`: jadwal `JPL 1 BOO` mengisi `dateText` folder `PTPP\JPL 01 BOO` menjadi `Rabu, Jul 23 2025 08:54` serta `0.jpg` tercetak. Skrip dihapus setelah uji.
+
+**Catatan:** mode uncheck tidak dipaksa; perbaikan memastikan `JPL 28` tidak lagi salah menulis ke `JPL 27`. Folder `OTB 1..12` non-2025 tetap tidak disentuh.
 
 ## 2026-11-26 - Suffix `Fast Update`, Stempel Step 5 dari `schedule.json` & `dates_map` (Task 1-6 SELESAI)
 

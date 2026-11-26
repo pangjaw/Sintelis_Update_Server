@@ -845,6 +845,11 @@ def extract_station_from_filename(pdf_name: str) -> str | None:
     return None
 
 
+def _strip_zero_pad(s: str) -> str:
+    """Samakan JPL 01 / JPL 1 untuk perbandingan identifier."""
+    return re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', (s or '').upper())
+
+
 def normalize_jpl_identifier(ident: str) -> str:
     """Normalize JPL identifier: convert full station names to codes, sort multi-station order.
     
@@ -1392,20 +1397,7 @@ def _export_collage_to_assets(collage_src: dict, category: str, all_funclocs: li
             })
             _record_collage_source(output_root, out_file)
 
-        # date.txt fallback dari tanggal di nama PDF (pola sama jalur multi-aset)
-        d_match = re.search(r'(\d{2})[-_](\d{2})[-_](\d{4})', pdf_name)
-        if d_match:
-            d_day, d_m, d_y = int(d_match.group(1)), int(d_match.group(2)), int(d_match.group(3))
-            months_short = {1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr", 5: "Mei", 6: "Jun",
-                            7: "Jul", 8: "Agt", 9: "Sep", 10: "Okt", 11: "Nov", 12: "Des"}
-            dt_file = row_out_dir / "date.txt"
-            if not dt_file.exists():
-                try:
-                    dt_file.write_text(f"{d_day:02d} {months_short.get(d_m, 'Mei')} {d_y}",
-                                       encoding="utf-8")
-                except Exception:
-                    pass
-
+        # Path output baris aset selesai dicatat
         print(f"  │   ├── [{category}] {funcloc_line} -> {dated} (kolase: 0/50/100)", flush=True)
 
     if log_rows:
@@ -1757,6 +1749,25 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
         fn_match = re.search(r'\b(JPL\s+(?:BNR|\d+[A-Z]?)\s+[A-Za-z]{2,3}(?:-[A-Za-z]{2,3})?)\b', pdf_path.name, re.I)
         if fn_match:
             identifier = normalize_jpl_identifier(fn_match.group(1))
+    # Mode non-split: halaman 1 bisa diawali aset lain (JPL 27) padahal berkas
+    # ini untuk JPL 28. Prioritaskan identifier dari NAMA BERKAS bila ia memang
+    # ada di daftar funcloc, agar foto tidak ditulis ke folder aset sebelumnya.
+    if not force_per_row and category in ("JPL", "PTPP", "SERAT OPTIK"):
+        fn_id = None
+        m = re.search(r'\b(JPL\s+(?:BNR|\d+[A-Z]?)\s+[A-Za-z]{2,3}(?:-[A-Za-z]{2,3})?)\b', pdf_path.name, re.I)
+        if m:
+            fn_id = normalize_jpl_identifier(m.group(1))
+        if not fn_id:
+            m2 = re.search(r'\bJPL\s+(\d+[A-Z]?)\b', pdf_path.name, re.I)
+            if m2:
+                fn_id = f"JPL {m2.group(1).upper()}"
+        if fn_id:
+            for fl in all_funclocs:
+                fl_id = extract_identifier(fl, category)
+                if fl_id and (fl_id == fn_id
+                              or _strip_zero_pad(fl_id) == _strip_zero_pad(fn_id)):
+                    identifier = normalize_jpl_identifier(fl_id)
+                    break
     if not identifier:
         # Fallback: use station from filename
         station = extract_station_from_filename(pdf_path.name)
@@ -2063,17 +2074,7 @@ def export_pdf(pdf_path: Path, output_root: Path, log_dir: Path,
                                     "output_file": str(out_file), "status": "ok",
                                 })
 
-                            # Date file fallback if date string available from filename
-                            d_match = re.search(r'(\d{2})[-_](\d{2})[-_](\d{4})', pdf_path.name)
-                            if d_match:
-                                d_day, d_m, d_y = int(d_match.group(1)), int(d_match.group(2)), int(d_match.group(3))
-                                months_short = {1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr", 5: "Mei", 6: "Jun", 7: "Jul", 8: "Agt", 9: "Sep", 10: "Okt", 11: "Nov", 12: "Des"}
-                                dt_file = row_out_dir / "date.txt"
-                                if not dt_file.exists():
-                                    try:
-                                        dt_file.write_text(f"{d_day:02d} {months_short.get(d_m, 'Mei')} {d_y}", encoding="utf-8")
-                                    except Exception:
-                                        pass
+                            # Single asset export selesai
         else:
             # Old-format / multi-funcloc: per-page per-asset export
             # Each asset row gets its own folder with 0.jpg, 50.jpg, 100.jpg

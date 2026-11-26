@@ -101,7 +101,8 @@ export default function TimemarkModule() {
 
   const [selectedSteps, setSelectedSteps] = useState(['1', '1.5', '2', '3', '4', '5']);
   const [detector, setDetector] = useState('timpa_tanggal'); // 'timpa_tanggal' | 'google_vision'
-  const [splitMultiAssetRows, setSplitMultiAssetRows] = useState(true);
+  // Default mengikuti pilihan User (mode uncheck didukung penuh).
+  const [splitMultiAssetRows, setSplitMultiAssetRows] = useState(false);
   const [includeTime, setIncludeTime] = useState(true);
   const [useCustomSchedule, setUseCustomSchedule] = useState(false);
   const [customSchedulePath, setCustomSchedulePath] = useState('');

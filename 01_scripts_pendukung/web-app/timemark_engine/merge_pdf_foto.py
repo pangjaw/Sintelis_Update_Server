@@ -571,6 +571,17 @@ def load_asset_location_mapping(photos_dir: Path = None, logs_dir: Path = Path("
 def get_identifier_candidates(identifier: str) -> list[str]:
     """Expand identifier to account for compound stations, aliases, spacing variants, and known exceptions."""
     cands = [identifier]
+    # Zero-padding JPL: schedule menulis JPL 1/2 BOO, folder foto JPL 01/02 BOO.
+    for cand in list(cands):
+        unpad = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', cand, flags=re.I)
+        pad = re.sub(r'\bJPL\s+(\d+[A-Z]?)\b', r'JPL 0\1', cand, flags=re.I)
+        def _sort_pair(m, _c=cand):
+            a, b = m.group(1), m.group(2)
+            return f"{min(a, b)}-{max(a, b)}"
+        canon = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _sort_pair, cand)
+        for extra in (unpad, pad, canon):
+            if extra and extra not in cands:
+                cands.append(extra)
     # Check asset_location_mapping
     a_map = ASSET_LOCATION_MAP.get("asset_to_location", {})
     if identifier in a_map:
@@ -1777,10 +1788,13 @@ def main(override_args=None):
         if not key:
             return ""
         btp, cat, ident = key
-        for ident_key in (ident, _strip_date_suffix_local(ident)):
-            hit = sched_stamp_lookup.get((btp, cat, ident_key, pname))
-            if hit:
-                return hit[0]
+        keys = [ident, _strip_date_suffix_local(ident)]
+        keys.extend(get_identifier_candidates(ident))
+        for cat_key in (cat, "JPL" if cat == "PTPP" else "PTPP"):
+            for ident_key in keys:
+                hit = sched_stamp_lookup.get((btp, cat_key, ident_key, pname))
+                if hit:
+                    return hit[0]
         return ""
 
     def _strip_date_suffix_local(s):
