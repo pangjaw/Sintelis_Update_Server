@@ -1302,7 +1302,16 @@ def build_schedule_lookup(schedule_data: dict, tim_filter: int | None = None, in
     match 2025 schedule entries (e.g. MJ20 CLT_13-05).
     """
     lookup = {}
-    for sched in schedule_data.get("schedules", []):
+    all_scheds = schedule_data.get("schedules", [])
+    # Alias `folder`/`location_identifier` hanya aman bila nilainya unik di schedule;
+    # bila dipakai >1 aset (CATUDAYA BOO/BOP) jangan diindeks agar jam tidak tertukar.
+    alias_counts = {}
+    for s in all_scheds:
+        for field in ("folder", "location_identifier"):
+            v = (s.get(field) or "").strip()
+            if v:
+                alias_counts[v] = alias_counts.get(v, 0) + 1
+    for sched in all_scheds:
         tim_n = sched.get("tim", 1)
         if tim_filter is not None and tim_n != tim_filter:
             continue
@@ -1320,6 +1329,18 @@ def build_schedule_lookup(schedule_data: dict, tim_filter: int | None = None, in
                 base_key = (btp, category, base_id, pname)
                 if base_key not in lookup:
                     lookup[base_key] = new_val
+            alias_ids = []
+            stripped_otb = re.sub(r'^OTB\s+FO\s+', '', base_id, flags=re.I).strip()
+            if stripped_otb and stripped_otb != base_id:
+                alias_ids.append(stripped_otb)
+            for field in ("folder", "location_identifier"):
+                v = (sched.get(field) or "").strip()
+                if v and alias_counts.get(v, 0) == 1 and v not in alias_ids:
+                    alias_ids.append(v)
+            for alias in alias_ids:
+                akey = (btp, category, alias, pname)
+                if akey not in lookup:
+                    lookup[akey] = new_val
     return lookup
 
 

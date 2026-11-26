@@ -2,6 +2,53 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-26 - Analisa: Step 2 `[MISS]` Non-AXC, 75/75 Ghost Exclusions `photo_selection.json`, & Gap `SERAT OPTIK` OTB 2025↔2026 (Tahap A)
+
+Status: **Tahap A selesai — rencana gabungan ditulis ke `PLAN.md` & `PROGRESS.md` (5 Task `[ ]`), belum ada kode produksi diubah.**
+
+**Gejala dilaporkan User:**
+- Log Step 2 `[02:15:29][MISS]` pada `CATUDAYA`, `PDSE`, `PTDS`, `PTLS`, `PTPP`, dan `SERAT OPTIK` (`-> folder tidak ditemukan / belum ada foto (.jpg)`).
+- Beberapa aset non-AXC pada `IMO\2025\DONE NEW\7. JULI\SIAP DI OCR\aset 2` tidak terisi tanggal/jamnya di `schedule.json`/Galeri meski checkbox di Galeri & Edit Foto sudah dicentang semua.
+
+**Akar masalah terverifikasi (2 sub-agent + pemeriksaan langsung disk `7. JULI\FOTO` & `aset 2`):**
+1. **75/75 Ghost Exclusions di `photo_selection.json` (`GalleryPanel.jsx:1407, 1426` vs `selection_filter.py:12-31`):** `7. JULI\FOTO\logs\photo_selection.json` memuat 75 kunci ter-normalisasi backend (`ELEKTRIK` dihapus, `JPL 04 -> JPL 4`, pasangan stasiun terurut `BOO-BOP`, `CCR-MSG`), dan **75/75** tidak cocok dengan `selKey(a)` di React. Akibatnya aset seperti `INTERLOCKING ELEKTRIK SIL-02 (HIMA) *`, `PERALATAN BLOK BOP-BOO/MSG-BTT/MSG-CCR`, `JPL 04/07`, dan `GENTANIK/PESAWAT TELEPON JPL 01 BOO` **tampak tercentang** di UI dan tombol `Pilih semua` gagal menghapusnya, sehingga Step 3 (`scheduler.py:638-641`) terus men-drop aset tersebut.
+2. **Step 2 `[MISS]` pada `extract_pdf_dates.py:595, 619`:** `03_export_foto` berisi folder split-asset (`GENSET ER RADIO BOO`, `DATA LOGGER BOP`, `PESAWAT TOKA BOO`, `MULTIPLEX BTT`, `PESAWAT TELEPON JPL 01 BOO`), sementara folder gabungan (`RADIO_BOO`, `BOP`, `BOO`, `BTT`, `JPL 01 BOO`) kosong. `extract_pdf_dates.py:595` melewati pembacaan funcloc halaman 1 untuk kategori non-AXC saat `split_multi_asset=False` (default `TimemarkModule.jsx:104` masih `false`), dan bahkan saat `--split-multi-asset` aktif hanya memanggil `extract_identifier()` (`split_multi_asset` tidak terpakai) tanpa fallback `asset_name`; `"PTPP"` juga absen dari `:595` dan normalisasi JPL.
+3. **PDF 1-funcloc Split-Asset (`scheduler.py:376`):** `PERAWATAN PTDS CLT 03-07-2025.pdf` (`1` funcloc: `PESAWAT TELEPON WARTA KA CLT`) melewati `len(all_funclocs) > 1` sehingga menghasilkan `CLT_03-07` dan tidak cocok dengan folder foto.
+4. **Gap 2025 vs 2026 `SERAT OPTIK` (`72/79` folder disk tak cocok):** `03_export_foto` berisi 67 folder `OTB <N> ER <NAMA STASIUN>` (ekspor 2026), sedangkan PDF target 2025 memakai identitas agregat (`ER SINYAL BOO`, `RUANG RADIO BOO`, `ER TELKOM CIOMAS`, dll.). Peta `SERAT_OPTIK_IDENT_MAP_2026_TO_2025` belum dipakai balik di Step 2, Step 3 (`alt_identifiers`), Galeri (`run_desktop_webview.py`), dan Step 4 (`edit_timemark_ide1.py`), termasuk alias `CIOMAS <-> COS`.
+
+**Rencana perbaikan:** 4 Task di `PLAN.md` (paritas `selKey` & `Pilih semua` penuh di `GalleryPanel.jsx` + `TimemarkModule.jsx`, perbaikan Step 2 `extract_pdf_dates.py` split-asset/`PTPP`/`PTLS`, perbaikan Step 3 `scheduler.py` single-funcloc + guard `pipeline_runner.py`, serta skrip uji assert-based read-only). *(Kasus folder `OTB 1..12` non-2025 dikeluarkan dari cakupan sesuai konfirmasi User.)*
+
+## 2026-11-26 - Identitas Aset Multi-Fungsi (`OTB FO`), Writer `folder`, Alias Jadwal & Pesan `[MISS]` (Task 1-5 SELESAI)
+
+Status: **Task 1-5 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_multiasset_before_20261126_020718\` (4 file). Commit terakhir: `86e7881`. Rencana ini **belum di-commit**.
+
+**Akar masalah:** (A1) `scheduler.py` cabang `split_multi_asset` menghitung `loc_ident` sekali dari funcloc baris pertama lalu ditempel ke semua aset, dan `identifier` memakai teks mentah `OTB FO ...`; writer memaksa `folder = location_identifier`, menimpa folder per-aset. Dampak: `PERAWATAN SERAT OPTIK JPL 01 BOO` menghasilkan 3 entri ber-`folder=ER SINYAL BOO`. (A2) `build_schedule_lookup` hanya meng-index `identifier`, sehingga `OTB FO JPL 01 BOO_23-07` tidak cocok dengan folder `JPL 01 BOO`; indeks Galeri juga belum menghapus prefix `OTB FO `. (A3) Pesan `[MISS] folder tidak ditemukan` menyesatkan — 30/39 kasus sebenarnya folder ada tapi 0 `.jpg`.
+
+**Solusi diterapkan:**
+1. **Task 1 (`scheduler.py:376-422`):** identitas dihitung **per baris** (`extract_identifier(fl_clean, category)`), dengan guard tabrakan (`row_id` dipakai >1 atau folder tidak ada → pakai `asset_name` bila foldernya ada, fail-open bila keduanya absen); `btp` per baris; `identifier`/`location_identifier`/`folder` = `asset_loc`; `base_identifier` + `alt_identifiers` diisi. Cabang multi-row & single-aset tidak diubah.
+2. **Task 2 (`scheduler.py` dua writer):** `folder = a.get("folder") or a.get("location_identifier") or a["identifier"]`; `base_identifier`/`alt_identifiers` ikut disalin. WESEL tetap bersuffix `_DD-MM`.
+3. **Task 3 (`edit_timemark_ide1.py:1295-1323`, `run_desktop_webview.py:3619-3624`):** `build_schedule_lookup` menambah alias dari strip `^OTB\s+FO\s+`, `folder`, dan `location_identifier` — alias folder hanya diindeks bila unik di schedule (`count == 1`) agar jam tidak tertukar; indeks Galeri menambah varian strip `OTB FO ` ke `keys_to_index` sebelum kanonisasi.
+4. **Task 4 (`extract_pdf_dates.py:721`):** pesan `[MISS]` menjadi `-> folder tidak ditemukan / belum ada foto (.jpg)`; alur/counter tidak diubah.
+5. **Task 5:** skrip `%GEMINI%\scratch\verify_multiasset_identity.py` (read-only pada 4 PDF nyata `aset 2` + `tempfile`) — semua assert lulus: SERAT OPTIK JPL 01 → 3 identitas & folder tanpa prefix `OTB FO `/suffix tanggal; PTPP JPL 01 tidak memakai `JPL 02 BOO` untuk baris JPL 01; `build_schedule_lookup` pada **schedule lama** menemukan `JPL 01 BOO` (08:54) & `JPL 02 BOO` (10:42); writer mempertahankan `folder`/`base`/`alt` & suffix WESEL; regresi 2026 & normalisasi JPL tetap benar. Skrip dihapus setelah uji. `py_compile` rc 0.
+
+**Catatan User:** regenerasi `schedule.json` tetap tindakan User (Step 3) — kode tidak menimpa data lapangan.
+
+## 2026-11-26 - Analisa: `location_identifier` JPL Jadi `ER SINYAL BOO`, Tanggal SERAT OPTIK/PTPP JPL Kosong & `[MISS] folder tidak ditemukan` (Tahap A)
+
+Status: **Tahap A selesai — belum ada kode diubah.** Rencana di `PLAN.md`/`PROGRESS.md` (5 Task `[ ]`).
+
+**Gejala dilaporkan User:**
+1. `IMO\2025\DONE NEW\7. JULI\SIAP DI OCR\aset 2\schedule.json` — `location_identifier` JPL 01 dan beberapa aset = `ER SINYAL BOO`, bukan asetnya.
+2. Tanggal SERAT OPTIK JPL tidak terekspor.
+3. Log Step 2 `[MISS] PERAWATAN CATU DAYA ER RADIO BOO 30-07-2025.pdf: CATUDAYA/RADIO_BOO -> folder tidak ditemukan` (dan puluhan lain).
+
+**Akar masalah (3 sub-agent read-only + verifikasi `fitz`/artefak):**
+1. **`scheduler.py:376-422`** (cabang `split_multi_asset`): `location_identifier` dihitung sekali dari `all_funclocs[0]` (`:379`) lalu dipakai semua baris (`:416`); `identifier` memakai teks mentah `parts[1]` (`:389`, mis. `OTB FO JPL 01 BOO`). Writer `:661-662`/`:703-704` menimpa `folder` dengan `location_identifier` → JPL 01 **dan** JPL 02 BOO sama-sama `ER SINYAL BOO`. Skala: 9 PDF / 20 entri. Writer juga membuang `base_identifier`/`alt_identifiers`.
+2. **Tanggal kosong:** `edit_timemark_ide1.py:1299-1323` (`build_schedule_lookup`) hanya meng-index `identifier`; `_strip_date_suffix` (`:1295-1296`) tidak membuang prefix `OTB FO ` → folder `JPL 01 BOO` tak cocok. `run_desktop_webview.py:3619-3624` punya alias `OTB \d+` tapi bukan `OTB FO `. `date.txt` bukan fallback (dihapus, `edit_timemark_ide1.py:138-139`). Bukti: 8 folder / 24 foto `dateText: ""` (SERAT OPTIK JPL 01/02 BOO, PTPP GENTANIK/PESAWAT TELEPON JPL 01 BOO, JPL 26N); pembanding `SERAT OPTIK JPL 27 BOO-CLT` terisi karena normalisasi pasangan stasiun. `asset_location_mapping.json` sudah benar (`OTB FO JPL 01 BOO => JPL 01 BOO`) tapi hanya dipakai `merge_pdf_foto.get_identifier_candidates:571-580`.
+3. **`[MISS]` menyesatkan:** `extract_pdf_dates.py:232-240,293` hanya mendaftarkan folder ber-`.jpg`. Dari 39 MISS: **30** folder ada tapi 0 `.jpg`, **9** folder benar-benar tidak ada. Step 2 stateless (`:534` `return 0`) — MISS diagnostik, bukan penyebab tanggal hilang.
+
+**Rencana perbaikan:** 5 Task di `PLAN.md` — identitas per aset + `folder` per aset (`scheduler.py`), writer mempertahankan `folder`, alias konsumen (`edit_timemark_ide1.py` + `run_desktop_webview.py`), pesan `[MISS]` jujur, dan skrip assert `scratch/verify_multiasset_identity.py`.
+
 ## 2026-11-26 - Schedule Mode 1 Folder, Filter `scheduler.py`, Virtual `eraseBehindBox`, Filter PDF Galeri & `Simpan & Merge PDF` (Task 1-5 SELESAI)
 
 Status: **Task 1-5 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_gallery_erase_before_20261126_002924\` (7 file target). Commit terakhir: `87541d4`. Rencana ini **belum di-commit** (menunggu instruksi User).
@@ -38,6 +85,30 @@ Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup awal: `%TEMP%\opencode\planv
 4. **Task 4 — audit UI & uji:** kontrak `GalleryPanel.jsx` sudah benar — `refreshSinglePhotoCard` menyebar `ocrFailed`/`needCorrection`/`stage`/`baked` dari backend; badge `⚠️ Gagal Ocr` memakai `meta.ocrFailed`; `FolderTreePanel.jsx` tidak menyimpan status foto. **Tidak ada perubahan UI.** Dua skrip assert-based di `%TEMP%\opencode\`: `planv2_test_engine.py` (helper validasi, abaikan `.txt` saudara gagal, 3 foto → `stage_fallback_skipped` + `.unedited` + tanpa `.txt`/`.clean`) dan `planv2_test_guards.py` (signature `(ok, stage)`, 6 kasus guard, `draw_textbox` kasus valid) — semua lulus. `npm run build` rc 0; `py -3.11 -m py_compile` seluruh file rc 0.
 
 Catatan: daemon resident port 58253 masih memuat modul lama, sehingga uji engine memanggil `process_image()` langsung agar kode Task 1 benar-benar ter-execute (bukan lewat daemon). Perlu restart daemon setelah kode ini dijalankan di produksi.
+
+## 2026-11-26 - Penggabungan Seluruh Rencana Aktif ke PLAN.md & PROGRESS.md (Tahap A)
+
+Seluruh perbaikan yang masih tertunda telah digabungkan menjadi satu rencana terpadu (Task 1–5) di `PLAN.md` & `PROGRESS.md`:
+- **Task 1:** Sinkronisasi identitas JPL (`JPL 0*N↔N`, `CGB↔CCR-MSG`, `CLT-BOO↔BOO-CLT`) di `selection_filter.py`, `extract_pdf_dates.py`, dan `scheduler.py` (terisolasi khusus kategori `JPL`).
+- **Task 2:** Perbaikan `TimemarkModule.jsx` (`currentActiveTarget` Mode 1 Folder ke `srcPath()`, `FOLDER SCHEDULE`) dan `GalleryPanel.jsx` (props `Simpan & Merge PDF`, Virtual `baked` dari server, `sourceFiles` array, & dropdown `selectedFile`).
+- **Task 3:** Virtual Layer (`baked: False`) pada `--erase-behind-box` di `edit_timemark_ide1.py` & `run_desktop_webview.py`.
+- **Task 4:** Lookup simetris Galeri (`targetFiles`, `sourceFiles` CSV `7. JULI/FOTO`, alias kategori, `JPL`) & `_handle_timemark_remerge_single`.
+- **Task 5:** Skrip uji assert-based (`tempfile` + 10 PDF JPL `aset 2` read-only).
+
+Status: Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
+
+## 2026-11-26 - Analisa Kegagalan Ekstraksi & Pencocokan Beberapa JPL di `aset 2` (Tahap A)
+
+Data Aktual Lapangan (`aset 2` — 10 PDF `PERAWATAN PINTU PERLINTASAN` & `7. JULI\FOTO`) via Sub-Agent `fd91cea3`:
+- `aset 2\schedule.json` (`mtime 00:44:43`, `23` entri) memuat `JPL 27 BOO-CLT`, `PTPP JPL 01/02 BOO`, `SERAT OPTIK JPL 01/02 BOO`, sedangkan `JPL 26N CLT` hilang hanya karena baru dicentang di `photo_selection.json` 36 detik setelah `schedule.json` dibuat (`00:45:19`) tanpa run Step 3 ulang.
+- Seluruh 10 PDF `PERAWATAN PINTU PERLINTASAN` valid terbaca `fitz` dan `parse_target_filename` (catatan: `JPL 02/04/26N/28` punya selisih tanggal 1 hari antara filename vs cetak halaman 1).
+
+Akar Masalah Kode via Sub-Agent `13142636` & Pencocokan Data:
+1. **`JPL 02 BOO` (Filename) vs `JPL 2 BOO` (Funcloc `NO 2 BOO` & Folder Foto):** Belum ada normalisasi zero-padding (`JPL 02` ↔ `JPL 2`) di `selection_filter.py`, `extract_pdf_dates.py`, `scheduler.py`, maupun `run_desktop_webview.py`.
+2. **`JPL 15/16 CGB` (Filename) vs `JPL 15/16 CCR-MSG` (Funcloc `MSG - CCR` & Folder Foto):** `extract_pdf_dates.py:588` tidak membaca funcloc untuk `"JPL"`, sedangkan `scheduler.py:425–433` hanya memakai `fl_ident` jika folder fisik sudah ada di `photos_dir`.
+3. **Asimetri Lookup Galeri (`run_desktop_webview.py:3896–3935` vs `3613–3616`):** Sisi `schedule.json` sudah memakai `_normalize_gallery_category`, `_strip_gallery_date_suffix`, dan `_canon_station_pair` (`CLT-BOO`→`BOO-CLT`), tetapi sisi folder foto (`3896–3899`) masih memakai regex `_\d{2}-\d{2}$` tanpa `_canon_station_pair` dan tanpa `_normalize_gallery_category`.
+
+Rencana Aksi: Tertuang di `PLAN.md` & `PROGRESS.md` (Task 1–3). Menunggu konfirmasi User untuk mulai eksekusi Tahap B.
 
 ## 2026-11-26 - Analisa Pipeline Step 2–3 Schedule & Kartu `JPL 27` "Belum ada tanggal" (Tahap A)
 

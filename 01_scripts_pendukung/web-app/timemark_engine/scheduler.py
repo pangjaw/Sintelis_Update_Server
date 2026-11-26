@@ -376,13 +376,9 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
         if split_multi_asset and len(all_funclocs) > 1:
             total_w = get_waktu(category, mapping, acuan)
             per_asset_w = max(15, round(total_w / len(all_funclocs)))
-            loc_ident = extract_identifier(all_funclocs[0], category) if all_funclocs else None
-            if not loc_ident:
-                st = extract_station_from_filename(pdf_path.name)
-                loc_ident = st if st else sanitize_segment(pdf_path.stem)
-            btp_cur = _determine_btp(loc_ident, pdf_path)
-
             seen_fl = set()
+            # Kumpulkan row_id per baris lebih dulu untuk guard tabrakan identitas.
+            rows_raw = []
             for fl in all_funclocs:
                 fl_clean = fl.strip()
                 parts = fl_clean.split(":", 1)
@@ -391,6 +387,13 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                 if not asset_name or asset_name in seen_fl:
                     continue
                 seen_fl.add(asset_name)
+                row_id = extract_identifier(fl_clean, category) or asset_name
+                rows_raw.append((fl_clean, asset_name, row_id))
+            row_id_counts = Counter(r[2] for r in rows_raw)
+            photo_dirs = existing_photo_dirs or set()
+            cat_up = (category or "").upper()
+
+            for row_seq, (fl_clean, asset_name, row_id) in enumerate(rows_raw):
 
                 # Aturan waktu dinas spesifik kategori:
                 # - SERAT OPTIK: 6 menit per core (diambil dari master otb_core_database.json)
@@ -400,7 +403,7 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                     core_val = get_target_core_for_asset(fl_clean, asset_name)
                     asset_w = core_val * 6
                 elif category == "PDSE":
-                    seq = len(seen_fl) - 1
+                    seq = row_seq
                     if pdse_alloc and seq < len(pdse_alloc):
                         asset_w = pdse_alloc[seq]
                     else:
@@ -410,13 +413,28 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                 else:
                     asset_w = per_asset_w
 
-                dated_asset_name = _apply_sched_date_suffix(asset_name, btp_cur)
+                # Identitas per aset: `OTB FO JPL 01 BOO` harus menjadi `JPL 01 BOO`.
+                # Guard tabrakan: bila row_id dipakai >1 baris ATAU folder row_id tidak
+                # ada, pakai asset_name bila foldernya ada; jika keduanya tidak ada,
+                # pertahankan row_id (fail-open, jangan buang aset dari jadwal).
+                asset_loc = row_id
+                if row_id_counts.get(row_id, 0) > 1 or (cat_up, row_id.upper()) not in photo_dirs:
+                    if (cat_up, asset_name.upper()) in photo_dirs:
+                        asset_loc = asset_name
+                btp_row = _determine_btp(asset_loc, pdf_path)
+
+                dated_asset_name = _apply_sched_date_suffix(asset_loc, btp_row)
+                alts = []
+                for cand in (asset_name, row_id):
+                    if cand and cand != asset_loc and cand not in alts:
+                        alts.append(cand)
                 asset_items.append({
                     "identifier": dated_asset_name,
-                    "location_identifier": loc_ident,
-                    "folder": dated_asset_name,
-                    "base_identifier": asset_name,
-                    "btp": btp_cur,
+                    "location_identifier": asset_loc,
+                    "folder": asset_loc,
+                    "base_identifier": asset_loc,
+                    "alt_identifiers": alts,
+                    "btp": btp_row,
                     "waktu_menit": asset_w,
                     "funcloc": fl_clean
                 })
@@ -659,7 +677,9 @@ def build_schedule(pdf_dir: Path, photos_dir: Path,
                         "pdf_stem": pdf_info["pdf_stem"],
                         "identifier": a["identifier"],
                         "location_identifier": a.get("location_identifier", a["identifier"]),
-                        "folder": a.get("location_identifier", a["identifier"]),
+                        "folder": a.get("folder") or a.get("location_identifier") or a["identifier"],
+                        "base_identifier": a.get("base_identifier"),
+                        "alt_identifiers": a.get("alt_identifiers", []),
                         "funcloc": a["funcloc"],
                         "date": pdf_info["date_str"],
                         "iso_date": cur_date.isoformat(),
@@ -701,7 +721,9 @@ def build_schedule(pdf_dir: Path, photos_dir: Path,
                         "pdf_stem": pdf_info["pdf_stem"],
                         "identifier": a["identifier"],
                         "location_identifier": a.get("location_identifier", a["identifier"]),
-                        "folder": a.get("location_identifier", a["identifier"]),
+                        "folder": a.get("folder") or a.get("location_identifier") or a["identifier"],
+                        "base_identifier": a.get("base_identifier"),
+                        "alt_identifiers": a.get("alt_identifiers", []),
                         "funcloc": a["funcloc"],
                         "date": pdf_info["date_str"],
                         "iso_date": cur_date.isoformat(),

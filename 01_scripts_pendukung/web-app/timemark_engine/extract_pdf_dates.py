@@ -718,7 +718,7 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
                         break
 
             if not matches:
-                print(f"[MISS] {fname}: {cat}/{orig_id} -> folder tidak ditemukan", flush=True)
+                print(f"[MISS] {fname}: {cat}/{orig_id} -> folder tidak ditemukan / belum ada foto (.jpg)", flush=True)
                 missed += 1
                 continue
 

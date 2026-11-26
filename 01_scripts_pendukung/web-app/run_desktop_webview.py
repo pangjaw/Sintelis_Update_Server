@@ -3622,6 +3622,10 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             m_otb = re.match(r'^(OTB\s+\d+)', ident.strip(), re.IGNORECASE)
                             if m_otb and m_otb.group(1) not in keys_to_index:
                                 keys_to_index.append(m_otb.group(1))
+                            # Alias `OTB FO ` (schedule lama) -> nama folder asli.
+                            otb_fo = re.sub(r'^OTB\s+FO\s+', '', ident.strip(), flags=re.I)
+                            if otb_fo and otb_fo not in keys_to_index:
+                                keys_to_index.append(otb_fo)
 
                     item_cat_u = _normalize_gallery_category(item.get("category"))
                     allow_bare_fallback = item_cat_u in ("", "UNKNOWN", "PTLS")
