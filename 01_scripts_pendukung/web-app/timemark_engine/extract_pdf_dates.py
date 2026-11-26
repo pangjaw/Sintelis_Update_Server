@@ -27,7 +27,8 @@ from export_pdf_foto import (
     normalize_jpl_identifier, 
     STATION_TO_BTP,
     detect_category_from_filename,
-    extract_station_from_filename
+    extract_station_from_filename,
+    _detect_ws_bs_category,
 )
 
 DEFAULT_PDF_DIR = "./02_pdf_target"
@@ -226,6 +227,15 @@ def parse_target_filename(filename: str) -> tuple[str, str, str] | None:
             return f"{min(a, b)}-{max(a, b)}"
         identifier = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _canon_pair, identifier)
 
+    if category == "PTPP":
+        identifier = re.sub(r'\s*ELEKTRIK\s*', ' ', identifier).strip()
+        identifier = identifier.replace(' - ', '-')
+        def _ptpp_pair(m):
+            a, b = m.group(1), m.group(2)
+            return f"{min(a, b)}-{max(a, b)}"
+        identifier = re.sub(r'\b([A-Z]{3})-([A-Z]{3})\b', _ptpp_pair, identifier)
+        identifier = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', identifier)
+
     return (category, identifier, date_str)
 
 
@@ -330,8 +340,10 @@ def build_folder_lookup(output_root: Path) -> dict[tuple[str, str], list[Path]]:
 
                     # Add alias variants (COS <-> CIOMAS etc)
                     for alias_from, alias_to in STATION_ALIASES.items():
-                        if alias_from in name:
-                            alias_name = name.replace(alias_from, alias_to)
+                        if re.search(rf'\b{re.escape(alias_from)}\b', name, re.IGNORECASE):
+                            alias_name = re.sub(
+                                rf'\b{re.escape(alias_from)}\b', alias_to, name, flags=re.IGNORECASE
+                            )
                             alt_key = (category, alias_name)
                             if alt_key not in lookup:
                                 lookup[alt_key] = []
@@ -592,7 +604,10 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
 
         # Kategori multi-aset perlu semua funcloc; kategori biasa cukup dari filename.
         all_funclocs = []
-        if not parsed or split_multi_asset or base_category in {"AXC", "WESEL", "SINYAL", "JPL", "PINTU_PERLINTASAN"}:
+        if (not parsed or split_multi_asset or base_category in {
+            "AXC", "WESEL", "SINYAL", "JPL", "PINTU_PERLINTASAN",
+            "PTPP", "PDSE", "PTDS", "PTLS", "CATUDAYA", "SERAT OPTIK",
+        }):
             try:
                 import warnings; warnings.filterwarnings("ignore", category=FutureWarning)
                 try:
@@ -615,8 +630,21 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
 
         identifiers_to_process = []
         if all_funclocs and base_category:
+            cat_lookup = base_category
+            if cat_lookup in ("PTLS", "PDSE", "PTDS") or cat_lookup == "UNKNOWN":
+                ws_bs = _detect_ws_bs_category(" ".join(all_funclocs))
+                if ws_bs:
+                    cat_lookup = ws_bs
             for fl in all_funclocs:
                 ident = extract_identifier(fl, base_category, split_multi_asset=split_multi_asset)
+                # Fallback nama aset per baris: folder foto memakai teks setelah ':'
+                # (PESAWAT TELEPON JPL 01 BOO, DATA LOGGER BOP, GENSET ER RADIO BOO).
+                asset_name = fl.split(":", 1)[1].strip() if ":" in fl else fl.strip()
+                asset_name = " ".join(asset_name.split())
+                if (not ident or (folder_lookup and (cat_lookup, asset_name) not in folder_lookup
+                                  and (cat_lookup, ident) not in folder_lookup)):
+                    if asset_name:
+                        ident = asset_name
                 if ident:
                     # Apply exceptions
                     for old, new in IDENTIFIER_EXCEPTIONS.items():
@@ -636,7 +664,7 @@ def _extract_dates_for_batch(pdf_files: list[Path], pdf_dir: Path, output_root: 
                         if base_category in ("PTLS", "PDSE", "PTDS"):
                             # Strip RADIO_ prefix: "RADIO_BOO" → "BOO"
                             ident = re.sub(r'^RADIO_', '', ident)
-                    if base_category in ("PINTU_PERLINTASAN", "JPL"):
+                    if base_category in ("PINTU_PERLINTASAN", "JPL", "PTPP"):
                         ident = re.sub(r'\s*ELEKTRIK\s*', ' ', ident).strip()
                         ident = ident.replace(' - ', '-')
                         ident = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', ident)

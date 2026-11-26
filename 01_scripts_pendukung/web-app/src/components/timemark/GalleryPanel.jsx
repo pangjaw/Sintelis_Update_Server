@@ -1404,7 +1404,19 @@ function TimemarkEditorModal({
 // =============================================================================
 export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, schedulePath = '', onPickSchedule, onScheduleChange, syncVersion = 0 }) {
   const [excludedAssets, setExcludedAssets] = useState(() => new Set());
-  const selKey = (a) => `${a.station}/${a.category || a.asset_type}/${String(a.detail || '').trim().replace(/_\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?$/, '')}`.toUpperCase();
+  // Paritas penuh dengan selection_filter.asset_key() (Python) agar tidak ada
+  // "ghost exclusion": kunci lama (ELEKTRIK, JPL 02, CLT-BOO) tetap cocok.
+  const selKey = (a) => {
+    let ident = String(a.detail || '').trim().toUpperCase();
+    ident = ident.replace(/#\d+$/, '');
+    ident = ident.replace(/_\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?$/, '');
+    ident = ident.replace(/\s+ELEKTRIK\s+/, ' ').trim();
+    ident = ident.replace(/\bJPL\s+0+(\d+[A-Z]?)\b/g, 'JPL $1');
+    ident = ident.replace(/\b([A-Z]{3})-([A-Z]{3})\b/g, (_m, x, y) => `${x < y ? x : y}-${x < y ? y : x}`);
+    let cat = String(a.category || a.asset_type || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    if (cat === 'PINTU_PERLINTASAN' || cat === 'PERLINTASAN' || cat === 'PINTU') cat = 'JPL';
+    return `${String(a.station || '').trim().toUpperCase()}/${cat}/${ident}`;
+  };
   const saveExcluded = async (next) => {
     setExcludedAssets(next);
     try {
@@ -1424,6 +1436,12 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     saveExcluded(next);
   };
   const setAllVisible = (checked) => {
+    // Tanpa filter, "Pilih semua" harus membersihkan SEMUA kunci ghost usang,
+    // bukan hanya kunci yang sedang terlihat di daftar ter-filter.
+    if (checked && !isFilterActive) {
+      saveExcluded(new Set());
+      return;
+    }
     const next = new Set(excludedAssets);
     filteredAssets.forEach((a) => (checked ? next.delete(selKey(a)) : next.add(selKey(a))));
     saveExcluded(next);

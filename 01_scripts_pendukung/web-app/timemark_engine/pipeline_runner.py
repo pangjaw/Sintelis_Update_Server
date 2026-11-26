@@ -626,6 +626,11 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
         # akan membuat scheduler menulis schedules: [] kosong.
         if has_direct_btp and not src_multi and not tgt_multi and not pdf_only_periods:
             use_multi_period = False
+        # Bulk 1 periode tanpa PDF multi-bulan: jangan tag --period-filter dari
+        # existing_workspaces (jadwal ditulis ke root, bukan ke subfolder periode).
+        if (not src_multi and not tgt_multi and not has_direct_btp
+                and len(existing_workspaces) <= 1 and not custom_schedule_file):
+            use_multi_period = False
 
         if use_multi_period and (pdf_only_periods or existing_workspaces):
             src_prefs = sorted({pr for pr in src_map.values() if pr})

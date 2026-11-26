@@ -450,7 +450,7 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                         rest = ' '.join(tok[len(ot):])
                         fl_ident = f"{new} {rest}".strip() if rest else new
                 # Samakan ELEKTRIK / zero-padding / pasangan stasiun pada funcloc.
-                if category in ("JPL", "PINTU_PERLINTASAN"):
+                if category in ("JPL", "PINTU_PERLINTASAN", "PTPP"):
                     fl_ident = re.sub(r'\s*ELEKTRIK\s*', ' ', fl_ident).strip().replace(' - ', '-')
                     fl_ident = re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', fl_ident)
                     def _fl_pair(m):
@@ -464,10 +464,30 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
                     btp_fl = _determine_btp(fl_ident, pdf_path)
                     if not (photos_dir / btp_id / category / identifier).is_dir() and (photos_dir / btp_fl / category / fl_ident).is_dir():
                         identifier = fl_ident
-                elif category in ("JPL", "PINTU_PERLINTASAN") and fl_ident and fl_ident != identifier:
+                elif category in ("JPL", "PINTU_PERLINTASAN", "PTPP") and fl_ident and fl_ident != identifier:
                     # Funcloc halaman 1 lebih lengkap dari nama file:
                     # JPL 15 CGB -> JPL 15 CCR-MSG, JPL 02 BOO -> JPL 2 BOO.
                     identifier = fl_ident
+                # PDF 1-funcloc split-asset: folder foto memakai nama aset per baris
+                # (PTDS CLT -> PESAWAT TELEPON WARTA KA CLT), bukan `CLT_03-07`.
+                if (category not in MULTI_ROW_CATEGORIES and all_funclocs
+                        and identifier and photos_dir):
+                    fl0 = all_funclocs[0]
+                    asset_name = fl0.split(":", 1)[1].strip() if ":" in fl0 else fl0.strip()
+                    asset_name = " ".join(asset_name.split())
+                    cat_up = (category or "").upper()
+                    # Struktur: photos_dir/BTP/KATEGORI/IDENT. Cari di semua BTP.
+                    def _find_ident_dir(name):
+                        for btp_dir in photos_dir.iterdir() if photos_dir.is_dir() else []:
+                            cand = btp_dir / cat_up / name
+                            if cand.is_dir():
+                                return cand
+                        return None
+                    ident_dir = _find_ident_dir(str(identifier))
+                    name_dir = _find_ident_dir(asset_name)
+                    ident_has_jpg = bool(ident_dir and any(ident_dir.glob("*.jpg")))
+                    if asset_name and name_dir and not ident_has_jpg:
+                        identifier = asset_name
             if not identifier:
                 station = extract_station_from_filename(pdf_path.name)
                 identifier = station if station else sanitize_segment(pdf_path.stem)
@@ -635,9 +655,15 @@ def build_schedule(pdf_dir: Path, photos_dir: Path,
             # Filter aset yang dikecualikan dari photo_selection.json bila ada
             if excluded:
                 from selection_filter import is_selected
+                def _sel_cands(a):
+                    btp_a = a.get("btp") or pdf_info.get("btp", "UNKNOWN")
+                    cat_a = pdf_info.get("category", "UNKNOWN")
+                    cands = [a.get("identifier", ""), a.get("base_identifier", ""),
+                             a.get("location_identifier", "")]
+                    cands.extend(a.get("alt_identifiers") or [])
+                    return any(is_selected(excluded, btp_a, cat_a, c) for c in cands if c)
                 pdf_info["asset_items"] = [
-                    a for a in pdf_info.get("asset_items", [])
-                    if is_selected(excluded, a.get("btp") or pdf_info.get("btp", "UNKNOWN"), pdf_info.get("category", "UNKNOWN"), a.get("identifier", ""))
+                    a for a in pdf_info.get("asset_items", []) if _sel_cands(a)
                 ]
             if not pdf_info.get("asset_items"):
                 continue

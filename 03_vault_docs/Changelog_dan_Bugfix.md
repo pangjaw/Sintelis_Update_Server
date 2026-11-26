@@ -2,6 +2,14 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-26 - Analisa: Suffix `_23-07` di `Fast Update Timemark`, Foto Polos Saat `Step 2+3 → Step 5`, & Bug Non-AXC (Tahap A)
+
+Status: **Tahap A selesai — rencana gabungan (6 Task `[ ]`) ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
+
+**Temuan tambahan:**
+1. **Suffix `_23-07` & folder kosong (`fast_update_timemark.py` & `scheduler.py`):** `scheduler.py:322-334` hanya memeriksa `counts > 1` tanpa `dates_map` (`len(dates_for_key) <= 1`, berbeda dari `export_pdf_foto.py:457-460`), sehingga `JPL 01 BOO` & `JPL 02 BOO` (1 tanggal `23-07-2025`) diberi suffix `_23-07`; `fast_update_timemark.py:292, 332` lalu memakai `sched["identifier"]` dan memanggil `mkdir` sebelum cek foto sumber.
+2. **Foto polos masuk PDF saat `Step 2 + Step 3 → langsung Step 5` (`merge_pdf_foto.py:1762-1853`):** Step 3 hanya memperbarui `schedule.json`, tidak menyentuh `meta.json` di `04_photos_edited` (terverifikasi **15 entri** di `04_photos_edited` memiliki `dateText: ""` + `baked: False` + `0.clean.jpg`, mis. `PTPP\GENTANIK JPL 01 BOO`). *Deferred Stamping* di `merge_pdf_foto.py:1781, 1831` hanya membaca `meta.json["dateText"]` dan tidak pernah fallback ke `schedule.json`, sehingga foto bersih tanpa tanggal dilewati lalu masuk langsung ke PDF final.
+
 ## 2026-11-26 - Analisa: Step 2 `[MISS]` Non-AXC, 75/75 Ghost Exclusions `photo_selection.json`, & Gap `SERAT OPTIK` OTB 2025↔2026 (Tahap A)
 
 Status: **Tahap A selesai — rencana gabungan ditulis ke `PLAN.md` & `PROGRESS.md` (5 Task `[ ]`), belum ada kode produksi diubah.**
@@ -17,6 +25,20 @@ Status: **Tahap A selesai — rencana gabungan ditulis ke `PLAN.md` & `PROGRESS.
 4. **Gap 2025 vs 2026 `SERAT OPTIK` (`72/79` folder disk tak cocok):** `03_export_foto` berisi 67 folder `OTB <N> ER <NAMA STASIUN>` (ekspor 2026), sedangkan PDF target 2025 memakai identitas agregat (`ER SINYAL BOO`, `RUANG RADIO BOO`, `ER TELKOM CIOMAS`, dll.). Peta `SERAT_OPTIK_IDENT_MAP_2026_TO_2025` belum dipakai balik di Step 2, Step 3 (`alt_identifiers`), Galeri (`run_desktop_webview.py`), dan Step 4 (`edit_timemark_ide1.py`), termasuk alias `CIOMAS <-> COS`.
 
 **Rencana perbaikan:** 4 Task di `PLAN.md` (paritas `selKey` & `Pilih semua` penuh di `GalleryPanel.jsx` + `TimemarkModule.jsx`, perbaikan Step 2 `extract_pdf_dates.py` split-asset/`PTPP`/`PTLS`, perbaikan Step 3 `scheduler.py` single-funcloc + guard `pipeline_runner.py`, serta skrip uji assert-based read-only). *(Kasus folder `OTB 1..12` non-2025 dikeluarkan dari cakupan sesuai konfirmasi User.)*
+
+## 2026-11-26 - Ghost Filter `photo_selection.json`, Step 2 `[MISS]` Split-Asset/`PTPP` & Single-Funcloc `scheduler.py` (Task 1-4 SELESAI)
+
+Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_ghostfilter_before_20261126_072250\` (5 file). Commit terakhir: `86f2285`. Rencana ini **belum di-commit**.
+
+**Akar masalah:** (1) 75/75 entri `excluded` di `photo_selection.json` adalah ghost — `selKey(a)` di React hanya memotong suffix tanggal, sedangkan `selection_filter.asset_key()` juga membuang `ELEKTRIK`, zero-padding `JPL 02→2`, dan mengurutkan pasangan stasiun;checkbox "Pilih semua" gagal membersihkannya. (2) Step 2 tidak membaca funcloc halaman 1 untuk `PTPP`/`PDSE`/`PTDS`/`PTLS`/`CATUDAYA`/`SERAT OPTIK` dan tidak punya fallback `asset_name` saat folder lokasi gabungan kosong → `[MISS]` palsu. (3) PDF 1-funcloc seperti `PTDS CLT` menghasilkan `CLT_03-07`, bukan nama aset per baris.
+
+**Solusi diterapkan:**
+1. **Task 1 (`GalleryPanel.jsx`, `TimemarkModule.jsx`):** `selKey` paritas penuh dengan `asset_key()` (termasuk `#N`, `ELEKTRIK`, zero-padding, pasangan stasiun, alias kategori). `Pilih semua` tanpa filter mengosongkan seluruh `excludedAssets`. Default `splitMultiAssetRows = true` (selaras `ScheduleSheetPanel`). `build`/`lint` rc 0.
+2. **Task 2 (`extract_pdf_dates.py`):** funcloc halaman 1 dibaca untuk kategori split-asset + `PTPP`; fallback `asset_name` per baris bila folder lokasi kosong; normalisasi `PTPP`; `_detect_ws_bs_category` untuk `PTLS`; `STATION_ALIASES` dicocokkan per-kata. `py_compile` rc 0.
+3. **Task 3 (`scheduler.py`, `pipeline_runner.py`):** single-funcloc split-asset memakai `asset_name` bila folder aset ada dan folder identitas tanpa `.jpg`; `PTPP` masuk upgrade `fl_ident`; filter seleksi cek `identifier`/`base_identifier`/`location_identifier`/`alt_identifiers`; batch 1 bulan tidak memakai `--period-filter` usang. `py_compile` rc 0.
+4. **Task 4:** skrip `%GEMINI%\scratch\verify_non_axc_pipeline.py` (read-only `aset 2` + `7. JULI\FOTO`, `tempfile`) — semua assert lulus: paritas `selKey` terhadap 75 kunci & 5 folder JPL; Step 2 pada 6 PDF contoh tanpa traceback (2 `[MISS]` legit: `SENTRANIK PAP BOO`, `OTB FO RUANG RADIO BOO` — folder memang tidak ada, sesuai arahan User tidak ditebak); `PTDS CLT` → `PESAWAT TOKA CLT` / `PESAWAT TELEPON ER SINYAL CLT` / `VOICE LOGGER WARTA KA CLT` (tanpa suffix tanggal); regresi multi-row/2026/pasangan stasiun aman. Skrip dihapus setelah uji.
+
+**Catatan User:** klik **"Pilih semua"** di Galeri tanpa filter untuk membersihkan `photo_selection.json`, lalu jalankan ulang Step 2 & 3. Folder `OTB 1..12 ER ...` sengaja tidak disentuh.
 
 ## 2026-11-26 - Identitas Aset Multi-Fungsi (`OTB FO`), Writer `folder`, Alias Jadwal & Pesan `[MISS]` (Task 1-5 SELESAI)
 
