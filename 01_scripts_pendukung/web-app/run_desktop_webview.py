@@ -5450,7 +5450,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 stats = {"chosen_quadrant": "ORIGINAL"}
             else:
                 # Import helper deteksi & crop kolase
-                sys.path.insert(0, os.path.join(APP_DIR, "timemark_engine"))
+                if ENGINE_DIR not in sys.path:
+                    sys.path.insert(0, ENGINE_DIR)
                 from auto_crop_collages import detect_white_seam_collage, TARGET_PX
                 from PIL import Image
 

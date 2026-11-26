@@ -2,6 +2,22 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-11-26 - Analisa: PDF Multi-Aset `WESEL W25 BOP` (`2. FEBRUARI`) Hanya Masuk 1 Aset di Step 5 (`merge_pdf_foto.py:984-996`) (Tahap A)
+
+Status: **Tahap A selesai — digabung ke `PLAN.md` & `PROGRESS.md` (Task 5), belum ada kode produksi diubah.**
+
+- **Gejala:** Pada `2. FEBRUARI\Siap di OCR\Tim_1\BTP BD\WESEL\PERAWATAN WESEL W25 BOP 04-02-2025.pdf` & `18-02-2025.pdf`, halaman 1 memuat 4 funcloc (`W25 BOP`, `W67 BOP`, `W27A BOP`, `W27B BOP` / `W47A`, `W47C`), tetapi Step 5 (`14:12:16`) menghasilkan `PDF Baru ... (1 aset)` (hanya 3 foto).
+- **Akar masalah:** User hanya mencentang `W25 BOP` di Galeri (`photo_selection.json` mengecualikan `W67`, `W27A`, `W27B`, `W47A`, `W47C`, total 582 aset). Di `merge_pdf_foto.py:994` (`process_pdf`), `asset_entries = [it for it in asset_entries if _asset_selected(it)]` membuang 3 aset pendamping **sesudah** `_delete_photo_pages(doc)` menghapus halaman foto lama, padahal foto keempat aset sudah tersedia di `04_photos_edited\Tim_1\BTP BD\WESEL\`.
+- **Solusi direncanakan:** Ubah filter `_EXCLUDED` di `process_pdf:984-996` menjadi gerbang level-dokumen (`if not any(_asset_selected(it) ...): return "skipped: ..."`), tanpa memangkas baris sibling pada dokumen multi-aset yang lolos seleksi PDF (Task 5).
+
+## 2026-11-26 - Analisa: Error `name 'APP_DIR' is not defined` Saat Simpan Crop Kolase Manual (`run_desktop_webview.py:5453`) (Tahap A)
+
+Status: **Tahap A selesai — digabung ke `PLAN.md` & `PROGRESS.md` (Task 1), belum ada kode produksi diubah.**
+
+- **Gejala:** Modal *Pemotong Kolase Manual* menampilkan `Gagal menyimpan crop: name 'APP_DIR' is not defined` saat klik `Terapkan Crop`.
+- **Akar masalah:** Pada `_handle_timemark_crop_collage_single` (`01_scripts_pendukung/web-app/run_desktop_webview.py:5453`), terdapat `sys.path.insert(0, os.path.join(APP_DIR, "timemark_engine"))`, padahal `run_desktop_webview.py` tidak pernah mendefinisikan `APP_DIR` — melainkan `BASE_DIR` (`:39`) dan `ENGINE_DIR` (`:43-45`).
+- **Solusi direncanakan:** Ganti dengan `ENGINE_DIR` pada Task 1 (`PLAN.md`).
+
 ## 2026-11-26 - Analisa: 4 PDF `PTPP` Gagal Update di Step 5 (Mode Uncheck Split), Suffix `Fast Update`, & Foto Polos `Step 2+3 → Step 5` (Tahap A)
 
 Status: **Tahap A selesai — rencana gabungan (6 Task `[ ]`) ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
@@ -33,6 +49,16 @@ Status: **Tahap A selesai — rencana gabungan ditulis ke `PLAN.md` & `PROGRESS.
 4. **Gap 2025 vs 2026 `SERAT OPTIK` (`72/79` folder disk tak cocok):** `03_export_foto` berisi 67 folder `OTB <N> ER <NAMA STASIUN>` (ekspor 2026), sedangkan PDF target 2025 memakai identitas agregat (`ER SINYAL BOO`, `RUANG RADIO BOO`, `ER TELKOM CIOMAS`, dll.). Peta `SERAT_OPTIK_IDENT_MAP_2026_TO_2025` belum dipakai balik di Step 2, Step 3 (`alt_identifiers`), Galeri (`run_desktop_webview.py`), dan Step 4 (`edit_timemark_ide1.py`), termasuk alias `CIOMAS <-> COS`.
 
 **Rencana perbaikan:** 4 Task di `PLAN.md` (paritas `selKey` & `Pilih semua` penuh di `GalleryPanel.jsx` + `TimemarkModule.jsx`, perbaikan Step 2 `extract_pdf_dates.py` split-asset/`PTPP`/`PTLS`, perbaikan Step 3 `scheduler.py` single-funcloc + guard `pipeline_runner.py`, serta skrip uji assert-based read-only). *(Kasus folder `OTB 1..12` non-2025 dikeluarkan dari cakupan sesuai konfirmasi User.)*
+
+## 2026-11-26 - Bug Crop `APP_DIR` (NameError) & Konsistensi Step 1–5 (Task 1-6 SELESAI)
+
+Status: **Task 1-6 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_crop_appdir_before_20261126_131655\` (1 file). Commit terakhir: `ac7fd77`. Rencana ini **belum di-commit**. Task 1 (selKey), 2–5 sudah ada di `ac7fd77`; perubahan **baru** hanya bug crop.
+
+**Akar masalah:** `_handle_timemark_crop_collage_single` (`run_desktop_webview.py:5453`) memanggil `sys.path.insert(0, os.path.join(APP_DIR, "timemark_engine"))`, padahal `APP_DIR` tidak pernah didefinisikan — hanya `BASE_DIR` dan `ENGINE_DIR`. Klik **Terapkan Crop** selalu melempar `NameError: name 'APP_DIR' is not defined`.
+
+**Solusi:** baris 5453 diganti menjadi `if ENGINE_DIR not in sys.path: sys.path.insert(0, ENGINE_DIR)` — aman di mode dev maupun *frozen bundle* (`ENGINE_DIR` sudah otomatis menunjuk `BUNDLE_DIR/timemark_engine`). Verifikasi: `py_compile` rc 0, `build` rc 0, skrip uji `%GEMINI%\scratch\verify_non_axc_pipeline.py` assert lulus — tidak ada lagi `APP_DIR`, import `auto_crop_collages` lewat `ENGINE_DIR` berhasil, selKey paritas, Step 1 `JPL 28` tidak menimpa `JPL 27`, `build_schedule_lookup` menemukan `JPL 01/02 BOO`, `fast_update` zero-padding, dan Step 5 nyata: jadwal `JPL 1 BOO` mengisi `dateText` folder `PTPP\JPL 01 BOO` = `Rabu, Jul 23 2025 08:54`. Skrip dihapus setelah uji.
+
+Folder `OTB 1..12` non-2025 tetap tidak disentuh.
 
 ## 2026-11-26 - Step 1–5 `PTPP`/`JPL`: Zero-Padding & Mode Non-Split (Task 1-6 SELESAI)
 
