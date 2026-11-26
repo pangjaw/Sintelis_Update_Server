@@ -1279,7 +1279,11 @@ def load_schedule(path: Path):
 
 def iso_to_timemark(iso_str: str, include_time: bool = True) -> str:
     """2026-07-11T09:30:00 -> Rabu, Jul 11 2026 09:30"""
-    dt = datetime.fromisoformat(iso_str)
+    try:
+        dt = datetime.fromisoformat(iso_str)
+    except (ValueError, TypeError):
+        # schedule.json lawas memakai "MM/DD/YYYY HH:MM:SS" (bukan ISO).
+        dt = datetime.strptime(str(iso_str).strip(), "%m/%d/%Y %H:%M:%S")
     days = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
     months = ["", "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
     if not include_time:

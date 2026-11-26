@@ -1759,6 +1759,33 @@ def main(override_args=None):
 
     ensure_dir(output_dir)
 
+    # Fallback tanggal dari schedule.json: Step 2+3 langsung ke Step 5 tidak
+    # menulis meta.json, jadi dateText kosong harus diisi dari jadwal.
+    sched_stamp_lookup = {}
+    if 's_data' in locals() and s_data:
+        try:
+            from edit_timemark_ide1 import build_schedule_lookup
+            sched_stamp_lookup = build_schedule_lookup(s_data)
+        except Exception:
+            sched_stamp_lookup = {}
+
+    def _sched_date_for(meta_dir, pname):
+        """Cari (dateText, koordinat) di schedule berdasarkan folder aset & foto."""
+        if not sched_stamp_lookup:
+            return ""
+        key = _extract_btp_cat_ident_from_dir(meta_dir, photos_dir)
+        if not key:
+            return ""
+        btp, cat, ident = key
+        for ident_key in (ident, _strip_date_suffix_local(ident)):
+            hit = sched_stamp_lookup.get((btp, cat, ident_key, pname))
+            if hit:
+                return hit[0]
+        return ""
+
+    def _strip_date_suffix_local(s):
+        return re.sub(r'_\d{2}-\d{2}(?:-\d{4})?(?:_part\d+)?$', '', (s or '').strip())
+
     # Deferred Stamping: Pastikan seluruh foto clean base ter-stamp ke foto target sesuai koordinat meta.json
     try:
         from edit_timemark_ide1 import draw_textbox, BOX_HEIGHT_RATIO, BOX_WIDTH_RATIO
@@ -1779,6 +1806,16 @@ def main(override_args=None):
                     if p_info.get("detector") == "timpa_tanggal":
                         continue
                     d_text = p_info.get("dateText", "")
+                    if (not d_text or not p_info.get("manualEdit")) and not p_info.get("ocrFailed"):
+                        sched_text = _sched_date_for(clean_p.parent, f"{stem}.jpg")
+                        if sched_text and sched_text != d_text:
+                            d_text = sched_text
+                            p_info["dateText"] = sched_text
+                            p_info["baked"] = True
+                            try:
+                                meta_p.write_text(json.dumps(m_data, indent=2, ensure_ascii=False), encoding="utf-8")
+                            except Exception:
+                                pass
                     if d_text:
                         yp = p_info.get("yPos", 220)
                         xp = p_info.get("xPos", 14)
@@ -1829,6 +1866,16 @@ def main(override_args=None):
                 if failed and not (p_info.get("manualEdit") and clean_sibling.is_file()):
                     continue
                 d_text = p_info.get("dateText", "")
+                if (not d_text or not p_info.get("manualEdit")) and not failed:
+                    sched_text = _sched_date_for(meta_p.parent, fname)
+                    if sched_text and sched_text != d_text:
+                        d_text = sched_text
+                        p_info["dateText"] = sched_text
+                        p_info["baked"] = True
+                        try:
+                            meta_p.write_text(json.dumps(m_data, indent=2, ensure_ascii=False), encoding="utf-8")
+                        except Exception:
+                            pass
                 if not d_text:
                     continue
                 forced = bool(p_info.get("needCorrection"))

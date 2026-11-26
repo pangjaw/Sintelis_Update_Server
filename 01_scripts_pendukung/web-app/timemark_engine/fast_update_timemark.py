@@ -289,7 +289,15 @@ def fast_update(
             norm_base_key = (btp, cat, _norm_key(_strip_date_suffix(ident)), pname)
             cached_meta = meta_cache.get(norm_key) or base_meta_cache.get(norm_base_key) or {}
 
-            target_dir = edited_dir / tim_n / btp / cat / ident
+            # Folder hasil memakai nama folder aset asli (tanpa suffix _DD-MM):
+            # sched["folder"] atau nama folder foto sumber. Jangan pakai `ident`
+            # yang bisa bersuffix -> menciptakan folder kosong baru.
+            folder_name = (sched.get("folder") or "").strip() or None
+            src_probe = find_source_photo(export_dir, temp_dir, btp, cat, ident, pname)
+            if not folder_name and src_probe and src_probe.is_file():
+                folder_name = src_probe.parent.name
+            folder_name = folder_name or str(ident)
+            target_dir = edited_dir / tim_n / btp / cat / folder_name
             dest_file = target_dir / pname
             meta_file = target_dir / "meta.json"
 
@@ -329,7 +337,10 @@ def fast_update(
                 old_tim = cached_meta.get("_tim")
                 old_ident = cached_meta.get("_ident", ident)
 
-                target_dir.mkdir(parents=True, exist_ok=True)
+                # Lazy mkdir: hanya buat folder hasil bila foto sumber / clean base
+                # benar-benar tersedia (mencegah folder kosong bersuffix).
+                if (found_clean and found_clean.is_file()) or (src_photo and src_photo.is_file()):
+                    target_dir.mkdir(parents=True, exist_ok=True)
 
                 if is_lama_mode:
                     # Mode LaMa AI (Virtual Layer): foto tetap bersih tanpa box HSV, hanya perbarui tanggal di meta.json

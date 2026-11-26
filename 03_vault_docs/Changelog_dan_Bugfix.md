@@ -26,6 +26,21 @@ Status: **Tahap A selesai — rencana gabungan ditulis ke `PLAN.md` & `PROGRESS.
 
 **Rencana perbaikan:** 4 Task di `PLAN.md` (paritas `selKey` & `Pilih semua` penuh di `GalleryPanel.jsx` + `TimemarkModule.jsx`, perbaikan Step 2 `extract_pdf_dates.py` split-asset/`PTPP`/`PTLS`, perbaikan Step 3 `scheduler.py` single-funcloc + guard `pipeline_runner.py`, serta skrip uji assert-based read-only). *(Kasus folder `OTB 1..12` non-2025 dikeluarkan dari cakupan sesuai konfirmasi User.)*
 
+## 2026-11-26 - Suffix `Fast Update`, Stempel Step 5 dari `schedule.json` & `dates_map` (Task 1-6 SELESAI)
+
+Status: **Task 1-6 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_step5stamp_before_20261126_082844\` (3 file). Commit terakhir: `ea33a1d`. Rencana ini **belum di-commit**. Task 1-2 & sebagian Task 3 sudah masuk `ea33a1d`; rencana ini menambah hal baru di bawah.
+
+**Akar masalah baru:** (4) `_apply_sched_date_suffix` hanya memakai `counts > 1`, sehingga aset dengan 1 tanggal unik (`JPL 01/02 BOO`, `23-07-2025`) tetap bersuffix `_23-07`; `fast_update_timemark.py` lalu menulis ke `identifier` bersuffix dan `mkdir` sebelum cek foto sumber → folder kosong. (5) Step 3 hanya menulis `schedule.json`, tidak `meta.json`; *Deferred Stamping* di `merge_pdf_foto.py` hanya membaca `meta.json["dateText"]`, sehingga alur Step 2+3→Step 5 menghasilkan foto polos tanpa tanggal. (Bonus) `iso_to_timemark` gagal pada format lawas `MM/DD/YYYY HH:MM:SS`.
+
+**Solusi diterapkan:**
+1. **Task 3 (tambahan, `scheduler.py`):** `_apply_sched_date_suffix` kini mengecek `dates_map` — bila jumlah tanggal unik `(category, base_ident) <= 1`, kembalikan `base_ident` tanpa suffix (WESEL tetap bersuffix).
+2. **Task 4 (`fast_update_timemark.py`):** `target_dir` memakai `sched["folder"]` atau `src_photo.parent.name` (bukan `ident` bersuffix); `mkdir` ditunda sampai foto sumber / `.clean.jpg` terkonfirmasi ada.
+3. **Task 5 (`merge_pdf_foto.py`):** bangun `sched_stamp_lookup` via `build_schedule_lookup(s_data)`; kedua loop *Deferred Stamping* mengisi `d_text` kosong dari jadwal bila bukan `manualEdit`, kemudian menuliskan `dateText` & `baked: True` ke `meta.json`. Guard `detector == "timpa_tanggal"`, `ocrFailed`/`needCorrection`/`.unedited`, dan filter seleksi tetap dipertahankan.
+4. **Bonus (`edit_timemark_ide1.py`):** `iso_to_timemark` kini menerima format `MM/DD/YYYY HH:MM:SS` dari `schedule.json` lawas.
+5. **Task 6:** skrip `%GEMINI%\scratch\verify_non_axc_pipeline.py` — assert lulus: paritas `selKey`, guard `dates_map`, folder asli & lazy mkdir, `build_schedule_lookup` alias `OTB FO` → `JPL 01 BOO`, dan **Step 5 deferred stamping nyata** pada `tempfile`: `meta.json` dengan `dateText: ""` terisi `Rabu, Jul 23 2025 08:54` dari `schedule.json` serta `0.jpg` tercetak; regresi zero-padding/2026 aman. Skrip dihapus setelah uji. `py_compile` rc 0.
+
+**Catatan:** alur Step 2 + Step 3 → langsung Step 5 kini menstempel tanggal tanpa perlu Fast Update. Folder `OTB 1..12` non-2025 tetap tidak disentuh.
+
 ## 2026-11-26 - Ghost Filter `photo_selection.json`, Step 2 `[MISS]` Split-Asset/`PTPP` & Single-Funcloc `scheduler.py` (Task 1-4 SELESAI)
 
 Status: **Task 1-4 `[x]`** di `PROGRESS.md`. Backup: `%TEMP%\opencode\plan_ghostfilter_before_20261126_072250\` (5 file). Commit terakhir: `86f2285`. Rencana ini **belum di-commit**.

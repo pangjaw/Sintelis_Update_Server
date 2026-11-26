@@ -323,6 +323,12 @@ def _process_pdf_pass1(pdf_path: Path, mapping: dict, acuan: dict, k_map: dict, 
             if isinstance(multi_date_lookup, dict) and "counts" in multi_date_lookup:
                 counts = multi_date_lookup.get("counts") or {}
                 years_map = multi_date_lookup.get("years") or {}
+                dates_map = multi_date_lookup.get("dates") or {}
+                # Satu tanggal unik untuk aset ini -> jangan beri suffix _DD-MM
+                # (folder foto nyata tidak memakai suffix bila hanya 1 tanggal).
+                n_dates = len(dates_map.get((category, base_ident), ()) or ())
+                if n_dates <= 1:
+                    return base_ident
                 if counts.get((category, base_ident), 0) > 1:
                     yrs = years_map.get((category, base_ident), set())
                     return f"{base_ident}{date_suffix_full}" if len(yrs) > 1 else f"{base_ident}{date_suffix}"
