@@ -2,6 +2,47 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-02 - Analisa Step 4 (Performa + Skip Edited), Tata Ulang UI/Font Folder, & Sinkronisasi Timpa PDF (Tahap A)
+
+Status: **Tahap A selesai — rencana gabungan (8 Task `[ ]`) ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
+
+**Profil terukur saat ini (`sintelis_utility.log` 687 sampel, `resident_daemon.log`, disk hardware, & kode UI):**
+- Median **2.51s/foto**, Mean **4.20s/foto**, Max **21.06s/foto**. Breakdown steady-state (`~3.0s/foto`): **PaddleOCR CPU 2.15–2.27s (74%)** + **LaMa CUDA 0.75s (25%)**.
+- **Pengecekan SSD vs HDD:** Model `lama_fp32.onnx` (`%LOCALAPPDATA%\Sintelis\models`) & model PaddleOCR (`%USERPROFILE%\.paddleocr`) sudah dimuat dari **SSD `C:`** (`NVMe ADATA SX8200PNP`); beban **HDD `D:`** (`WDC WD20SPZX-00UA7T0`) berasal dari I/O foto, rewrite berulang `meta.json`, reset folder penuh, serta penulisan `logs/`.
+
+**Akar masalah yang ditemukan:**
+1. **PaddleOCR CPU (`paddle_worker.py` & `timemark_resident_service.py`):** `MKL_NUM_THREADS=1`, `enable_mkldnn=False`, dan scan penuh seluruh gambar. *(`scale = 4.0/2.0/1.0` + `INTER_LANCZOS4` **wajib dipertahankan** karena `2.0× INTER_LINEAR` gagal pada `ZP 10A BTT-BOP/0.jpg`; `enable_mkldnn=True, cpu_threads=4` + ROI separuh bawah tetap akurat dan memangkas waktu OCR.)*
+2. **Eksekusi Sekuensial, Lock Kasar, & Startup Race (`edit_timemark_ide1.py`, `timemark_resident_service.py`, `fast_update_timemark.py`, `run_desktop_webview.py`):** Loop tanpa `ThreadPoolExecutor`/keep-alive; `_INFERENCE_LOCK` membungkus I/O + OCR + LaMa; port `58253` baru di-bind setelah `36–63s` warm-up; `_reset_asset_rels` menghapus folder sebelum filter; encode JPEG 2× di mode LaMa; `meta.json` rewrite tiap foto; kurang `import io` di Google Vision.
+3. **Belum Ada Tombol Skip Foto Teredit Step 4 (`TimemarkModule.jsx:418-497`, `edit_timemark_ide1.py:2526-2553`):** Tidak ada opsi melewati foto valid di `04_photos_edited`; `edit_timemark_ide1.py` selalu melakukan `shutil.rmtree` per aset.
+4. **Menu Folder `Timemark & Berkas` Font Terlalu Kecil & Posisi Schedule (`FolderTreePanel.jsx`, `TimemarkModule.jsx`):** `TREE_PX = 300`, ukuran font `0.58rem–0.72rem` (`8.4–10.4px`) dan `10–11px` membuat teks sulit dibaca; grup `FOLDER SCHEDULE` di sidebar kiri perlu dipindah tepat ke bawah Opsi Step 4 dengan status default `OFF` (klik memunculkan tombol Pilih Schedule).
+5. **Timpa Langsung PDF Belum Mengunci `FOLDER SIMPAN PDF` ke `FOLDER SUMBER PDF` (`TimemarkModule.jsx:69-74,286,327-344,648-666`):** `dirOf('simpan')` tetap mengarah ke `${anchor}\05_pdf_merged` dan tombol pemilihan folder simpan tetap aktif saat checkbox *Timpa Langsung* dicentang.
+
+**Rencana perbaikan:** 8 Task terintegrasi di `PLAN.md` (percepatan Step 4 Tasks 1-4, tombol & flag `--skip-edited` Task 5, sinkronisasi *Timpa Langsung* Task 6, tata ulang UI & font Task 7, serta verifikasi Python + Vite build Task 8).
+
+### 2026-12-02 - Tahap B/C: 8/8 Task selesai & terverifikasi
+
+Status: **selesai, belum commit.** `py -3.11 -m py_compile` (6 file Python) rc 0; `npm run build` rc 0; uji Python scratch **25/25 PASS**.
+
+**File diubah:** `timemark_engine/paddle_worker.py`, `timemark_engine/timemark_resident_service.py`, `timemark_engine/edit_timemark_ide1.py`, `timemark_engine/pipeline_runner.py`, `timemark_engine/fast_update_timemark.py`, `run_desktop_webview.py`, `src/components/TimemarkModule.jsx`, `src/components/FolderTreePanel.jsx`.
+
+**Solusi yang diterapkan:**
+- **OCR:** `enable_mkldnn=True, cpu_threads=4` (fallback `TypeError`), ROI bawah `y>=0.45h` + fallback gambar penuh, OCR dari `ndarray` in-memory; `scale 4.0/2.0/1.0` + `INTER_LANCZOS4` **tidak diubah**. Percobaan fallback "area atas saja" (agar tidak OCR ulang area bawah) **dibatalkan** karena menurunkan akurasi (1/3 vs 2/3 foto dapat `full_box`).
+- **Daemon `58253`:** bind `ThreadingHTTPServer` + `HTTP/1.1` di awal, warm-up di thread background, `/health` melaporkan `warming_up`/`ready`, endpoint mengembalikan 503 saat warm; lock dipisah `_OCR_LOCK`/`_LAMA_EXEC_LOCK`/`_META_LOCK`.
+- **Step 4:** keep-alive + retry 6s saat `warming_up` (circuit breaker 3 gagal), `ThreadPoolExecutor(max_workers=2)` per grup folder aset (satu folder tetap sekuensial agar `meta.json` tidak balapan), cache `meta.json` per `(path, mtime_ns, size)`, reset pre-filter menghormati `--tim-filter` & `photo_selection.json`, `*.clean.jpg` dikecualikan dari `rglob`/reset, satu encode JPEG (`.clean.jpg` → `copy2`).
+- **`--skip-edited`:** dipilih di UI (default OFF, muncul saat Step 4 dicentang) → `skipEdited` → `pipeline_runner` → `edit_timemark_ide1 --skip-edited`. Foto dilewati hanya bila output ada, tanpa `.unedited`, `meta.json` tanpa `ocrFailed`/`needCorrection`/`stage_fallback*`, `dateText` sama, dan `.clean.jpg` ada.
+- **Timpa Langsung:** `dirOf('simpan')`/`pathOf('simpan')` mengunci ke folder sumber, chip `timpa SUMBER`, tombol ganti folder diganti `🔒` (`lockedReason`), `mergedDir` dikirim = folder sumber; checkbox dinonaktifkan di mode 2 Folder.
+- **UI Folder:** `TREE_PX 345`, `RAIL_PX 46`, font 11.5–13px, tinggi baris grup 34px; `FOLDER SCHEDULE` keluar dari sidebar dan pindah ke bawah opsi Step 4 (ON memunculkan input + tombol `Pilih Schedule…`).
+- **Fast update:** 1× `find_source_photo` per foto, keep-alive + circuit breaker; `_find_gpu_python()` memverifikasi `import onnxruntime, cv2, numpy`; `process-single` paralel 2.
+
+**Hasil uji (12 foto nyata, daemon warm, via subprocess Step 4):**
+- `timpa_tanggal`: 18.5s wall / 12 foto ≈ **1.54s/foto** (termasuk startup Python 2.1s → marginal ≈1.4s).
+- `paddle_ocr` + LaMa: 13.3s wall / 12 foto ≈ **1.11s/foto** (marginal ≈0.93s).
+- 12/12 foto lewat daemon GPU warm, **0 fallback lokal**.
+- `detect()` warm 0.40–1.02s/foto; foto tanpa tanggal terbaca 1.18–2.32s (dua pass ROI + gambar penuh) — batas wajar, bukan regresi.
+- `meta.json` tetap valid dengan 4 kunci setelah 4 request paralel; `--skip-edited` melewati 2/2 foto valid dan memproses ulang saat `dateText` basi atau `needCorrection=true`.
+
+**Catatan operasional:** daemon `58253` sudah di-restart dengan kode baru (pid baru). Belum ada commit; build biner tetap wewenang User.
+
 ## 2026-11-26 - Analisa: PDF Multi-Aset `WESEL W25 BOP` (`2. FEBRUARI`) Hanya Masuk 1 Aset di Step 5 (`merge_pdf_foto.py:984-996`) (Tahap A)
 
 Status: **Tahap A selesai — digabung ke `PLAN.md` & `PROGRESS.md` (Task 5), belum ada kode produksi diubah.**
