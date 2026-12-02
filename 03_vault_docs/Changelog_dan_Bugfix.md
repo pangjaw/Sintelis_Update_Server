@@ -2,6 +2,21 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-02 - Selesai: Fix Filter `top_entries` (`171 -> 57`), Lookup `Tim_1..4` Baris 2, & Hapus Output `03_export_foto_updated` (Tahap C)
+
+Status: **Selesai & Terverifikasi (2/2 Task `[x]` di `PROGRESS.md`).**
+
+- **Solusi diterapkan:**
+  1. `run_desktop_webview.py` (`scan_deep_photo_subfolders`): Terapkan penyaring `skip_wrappers` & `norm_target` pada `top_entries` sebelum eksekusi paralel sehingga cabang `03_export_foto_updated` dan `04_photos_edited` diabaikan saat root `Foto/` memiliki `03_export_foto`; tambahkan pengecekan subfolder `Tim_1..Tim_4` pada `cand_list` untuk mendeteksi hasil Step 4 di Baris 2.
+  2. `BatchDateEditorPanel.jsx`: Menghapus sisa pola regex `03_export_foto_updated` pada `useEffect` `targetDir` dan menampilkan `asset.dstFolder` (`04_photos_edited\Tim_N\...`) pada header Baris 2.
+- **Verifikasi:** `py -3.11 -m py_compile run_desktop_webview.py` (rc 0) & `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` (`816ms`, rc 0).
+
+## 2026-12-02 - Analisa: Penyatuan "Ganti Tanggal Foto" ke Engine Step 4 (`edit_timemark_ide1.py` + `schedule.json` Manual) (Tahap A)
+
+Status: **Tahap A selesai — `PLAN.md` & `PROGRESS.md` (4 Task `[ ]`) ditulis, belum ada kode produksi diubah.**
+
+- **Keputusan Arsitektur (*Single Engine*):** Menu **`🗓️ Ganti Tanggal Foto`** memiliki fungsi identik dengan **Step 4**, hanya berbeda di sumber tanggal (diatur manual di UI, bukan dari PDF target). Menyatukannya ke [`edit_timemark_ide1.py`](file:///d:/02.%20Sintelis/UPT%20Resor Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py) lewat pembangkitan `schedule.json` sementara/manual memakai [`scheduler.py`](file:///d:/02.%20Sintelis/UPT%20Resor Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/scheduler.py) (`06:00–18:00`, `Tim_1..Tim_3`, `get_waktu()`, `0/50/100.jpg`) + `--only-scheduled --bake-stamp` memastikan seluruh fitur & akurasi Step 4 otomatis terpakai, serta memblokir total `03_export_foto_updated` (hanya output ke `04_photos_edited`).
+
 ## 2026-12-02 - Selesai: Perbaikan Akurasi LaMa GPU "Ganti Tanggal Foto" & Default Output `04_photos_edited` (Tahap C)
 
 Status: **Selesai & Terverifikasi (4/4 Task `[x]` di `PROGRESS.md`).**

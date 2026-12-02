@@ -2889,6 +2889,13 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
             norm_target = os.path.normpath(res_target)
 
     ignored_dirs = {".git", "node_modules", "__pycache__", "backups", "_temp_merged", ".obsidian"}
+    has_export_root = any(
+        os.path.isdir(os.path.join(norm_folder, d))
+        for d in ("03_export_foto", "03_photos_export")
+    )
+    skip_wrappers = {"03_export_foto_updated", "03_photos_cropped_temp"}
+    if has_export_root:
+        skip_wrappers.update({"04_photos_edited", "04_foto_edited"})
 
     def _scan_single_branch(branch_root):
         local_assets = []
@@ -2896,6 +2903,7 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
             dirs[:] = [
                 d for d in dirs
                 if d.lower() not in ignored_dirs
+                and d.lower() not in skip_wrappers
                 and not (norm_target and os.path.normpath(os.path.join(root, d)).lower() == norm_target.lower())
             ]
             img_files = [
@@ -2927,7 +2935,7 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                 elif p.lower() in ("04_photos_edited", "04_foto_edited", "04_time", "04_koordinat"):
                     source_type = "timemark"
                     seen_photo_root = True
-                elif p.lower() in ("03_export_foto", "03_photos_export", "03_photos_cropped_temp"):
+                elif p.lower() in ("03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp"):
                     source_type = "export"
                     seen_photo_root = True
                 elif not seen_photo_root and (month_dir_re.match(p) or year_dir_re.match(p)):
@@ -2969,19 +2977,24 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                 parts_f3 = [
                     p for p in clean_rel.split("/")
                     if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
-                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "04_time", "04_koordinat")
+                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp", "04_time", "04_koordinat")
                 ]
                 f3_rel = "/".join(parts_f3) if parts_f3 else clean_rel
-                cand_dst1 = os.path.normpath(os.path.join(norm_target, f3_rel))
-                cand_dst2 = os.path.normpath(os.path.join(norm_target, clean_rel))
-                cand_dst3 = os.path.normpath(os.path.join(norm_target, rel_path))
-
-                if os.path.isdir(cand_dst1):
-                    dst_folder = cand_dst1
-                elif os.path.isdir(cand_dst2):
-                    dst_folder = cand_dst2
-                elif os.path.isdir(cand_dst3):
-                    dst_folder = cand_dst3
+                cand_list = [
+                    ("", os.path.normpath(os.path.join(norm_target, f3_rel))),
+                    ("Tim 1", os.path.normpath(os.path.join(norm_target, "Tim_1", f3_rel))),
+                    ("Tim 2", os.path.normpath(os.path.join(norm_target, "Tim_2", f3_rel))),
+                    ("Tim 3", os.path.normpath(os.path.join(norm_target, "Tim_3", f3_rel))),
+                    ("Tim 4", os.path.normpath(os.path.join(norm_target, "Tim_4", f3_rel))),
+                    ("", os.path.normpath(os.path.join(norm_target, clean_rel))),
+                    ("", os.path.normpath(os.path.join(norm_target, rel_path))),
+                ]
+                for c_tim, c_path in cand_list:
+                    if os.path.isdir(c_path):
+                        dst_folder = c_path
+                        if c_tim and not tim:
+                            tim = c_tim
+                        break
 
                 if dst_folder and os.path.isdir(dst_folder):
                     try:
@@ -3113,7 +3126,10 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
     try:
         top_entries = [
             os.path.join(norm_folder, d) for d in os.listdir(norm_folder)
-            if os.path.isdir(os.path.join(norm_folder, d)) and d.lower() not in ignored_dirs
+            if os.path.isdir(os.path.join(norm_folder, d))
+            and d.lower() not in ignored_dirs
+            and d.lower() not in skip_wrappers
+            and not (norm_target and os.path.normpath(os.path.join(norm_folder, d)).lower() == norm_target.lower())
         ]
     except Exception:
         top_entries = []
@@ -4853,10 +4869,17 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 parts_f3 = [
                     p for p in norm_clean.split("/")
                     if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
-                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "04_time", "04_koordinat")
+                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp", "04_time", "04_koordinat")
                 ]
                 dst_rel = "/".join(parts_f3) if parts_f3 else norm_clean
-                dst_folder = os.path.normpath(os.path.join(target_dir, dst_rel))
+                tim_norm = str(tim_group or "").strip().replace(" ", "_")
+                if tim_norm and re.match(r"^Tim_\d+$", tim_norm, re.IGNORECASE) and (
+                    os.path.isdir(os.path.join(target_dir, tim_norm))
+                    or os.path.basename(os.path.normpath(target_dir)).lower() in ("04_photos_edited", "04_foto_edited")
+                ):
+                    dst_folder = os.path.normpath(os.path.join(target_dir, tim_norm, dst_rel))
+                else:
+                    dst_folder = os.path.normpath(os.path.join(target_dir, dst_rel))
                 os.makedirs(dst_folder, exist_ok=True)
 
                 src_folder = None
@@ -5779,11 +5802,11 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             source_dir = data.get("sourceDir") or ""
             target_dir = data.get("targetDir") or ""
             date_text = (data.get("dateText") or "").strip()
+            input_date_iso = (data.get("inputDate") or "").strip()
             detector = data.get("detector") or "paddle_ocr"
             folders = data.get("folders") or []
-            time_mode = (data.get("timeMode") or "none").strip().lower()
-            start_time = (data.get("startTime") or "07:00").strip()
-            interval_min = int(data.get("intervalMinutes") or 10)
+            time_mode = (data.get("timeMode") or "auto").strip().lower()
+            start_time = (data.get("startTime") or "06:00").strip()
             include_time = data.get("includeTime", time_mode != "none")
 
             if not source_dir or not os.path.isdir(source_dir):
@@ -5792,7 +5815,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if not target_dir:
                 self._json({"ok": False, "error": "Folder tujuan penyimpanan hasil wajib dipilih."}, 400)
                 return
-            if not date_text:
+            if not date_text and not input_date_iso:
                 self._json({"ok": False, "error": "Tanggal watermark baru wajib diisi."}, 400)
                 return
             if not folders:
@@ -5807,62 +5830,126 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if not os.path.isdir(src_raw) and os.path.isdir(source_dir):
                 src_raw = source_dir
 
-            # Kumpulkan seluruh job foto lebih dulu agar total akurat untuk progress bar UI
+            # Parse tanggal target ke datetime.date untuk builder schedule.json Step 4
+            from datetime import date as _date_cls
+            try:
+                target_d = _date_cls.fromisoformat(input_date_iso[:10]) if input_date_iso else _date_cls.today()
+            except Exception:
+                target_d = _date_cls.today()
+
             try:
                 hh0, mm0 = [int(x) for x in start_time.split(":")[:2]]
             except Exception:
-                hh0, mm0 = 7, 0
-            cur_min_total = hh0 * 60 + mm0
+                hh0, mm0 = 6, 0
+            jam_mulai = max(0, min(23 * 60 + 59, hh0 * 60 + mm0))
+            jam_selesai = 18 * 60  # Maksimal jam 18:00 seperti Step 4
+            tim_max = 3
 
-            folder_tasks = []
+            # Muat mapping durasi & data acuan Step 4 dari scheduler.py
+            time_mapping = os.path.join(APP_DATA_DIR, "asset_waktu_mapping.json")
+            if not os.path.isfile(time_mapping):
+                time_mapping = os.path.join(ENGINE_DIR, "asset_waktu_mapping.json")
+            if not os.path.isfile(time_mapping):
+                time_mapping = os.path.join(ENGINE_DIR, "mapping.json")
+            data_acuan = os.path.join(APP_DATA_DIR, "data_acuan_tenaga_gabungan.json")
+            if not os.path.isfile(data_acuan):
+                data_acuan = os.path.join(ENGINE_DIR, "data_acuan_tenaga_gabungan.json")
+            if not os.path.isfile(data_acuan):
+                data_acuan = os.path.join(ENGINE_DIR, "data_acuan.json")
+            try:
+                from timemark_engine.scheduler import load_mapping, load_data_acuan, get_waktu, m2iso
+            except ImportError:
+                from scheduler import load_mapping, load_data_acuan, get_waktu, m2iso
+            mapping = load_mapping(Path(time_mapping)) if os.path.isfile(time_mapping) else {}
+            acuan = load_data_acuan(Path(data_acuan)) if os.path.isfile(data_acuan) else {}
+
+            # Bangun entri schedule.json standar Step 4 dari folder tercentang
+            team_clocks = {t: jam_mulai for t in range(1, tim_max + 1)}
+            cur_tim = 1
+            new_scheds = []
             total_photos = 0
             for f_item in folders:
                 rel_dir = f_item.get("relDir") or f_item.get("relPath") or ""
                 clean_rel = f_item.get("cleanRel") or rel_dir
-                abs_path = f_item.get("absPath") or ""
-
-                src_folder = None
-                if abs_path and os.path.isdir(abs_path):
-                    src_folder = abs_path
-                else:
-                    norm_rel = rel_dir.replace("\\", "/").strip("/")
-                    for cand in (os.path.normpath(os.path.join(source_dir, norm_rel)), os.path.normpath(os.path.join(src_raw, norm_rel))):
-                        if os.path.isdir(cand):
-                            src_folder = cand
-                            break
-                if not src_folder or not os.path.isdir(src_folder):
-                    continue
-
                 norm_clean = clean_rel.replace("\\", "/").strip("/")
                 parts_f3 = [
                     p for p in norm_clean.split("/")
                     if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
-                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "04_time", "04_koordinat")
+                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp", "04_time", "04_koordinat")
                 ]
-                folder3_rel = "/".join(parts_f3) if parts_f3 else norm_clean
-                dst_folder = os.path.normpath(os.path.join(target_dir, folder3_rel))
-
-                photo_names = f_item.get("photos") or [
-                    f for f in os.listdir(src_folder)
-                    if f.lower().endswith((".jpg", ".jpeg", ".png")) and not f.lower().endswith((".orig.jpg", ".clean.jpg"))
-                ]
-                clean_pnames = [p if isinstance(p, str) else p.get("name", "0.jpg") for p in photo_names]
-                clean_pnames = [fn for fn in clean_pnames if os.path.isfile(os.path.join(src_folder, fn))]
-                if not clean_pnames:
-                    continue
-
-                if time_mode == "auto":
-                    hh_f = (cur_min_total // 60) % 24
-                    mm_f = cur_min_total % 60
-                    eff_date_text = f"{date_text} {hh_f:02d}:{mm_f:02d}"
-                    cur_min_total += max(1, interval_min)
-                elif time_mode == "fixed":
-                    eff_date_text = f"{date_text} {hh0:02d}:{mm0:02d}"
+                if len(parts_f3) >= 3:
+                    btp = parts_f3[0]
+                    category = parts_f3[1]
+                    identifier = "/".join(parts_f3[2:])
+                elif len(parts_f3) == 2:
+                    btp = f_item.get("station") or "BTP JAK"
+                    category = parts_f3[0]
+                    identifier = parts_f3[1]
                 else:
-                    eff_date_text = date_text
+                    btp = f_item.get("station") or "BTP JAK"
+                    category = f_item.get("category") or "ASET"
+                    identifier = f_item.get("identifier") or (parts_f3[0] if parts_f3 else "ASET")
 
-                total_photos += len(clean_pnames)
-                folder_tasks.append((rel_dir, src_folder, dst_folder, clean_pnames, eff_date_text))
+                w = get_waktu(category, mapping, acuan) if time_mode == "auto" else 0
+                if time_mode == "auto":
+                    if (team_clocks[cur_tim] > jam_selesai) or (team_clocks[cur_tim] > jam_mulai and team_clocks[cur_tim] + w > jam_selesai):
+                        if cur_tim < tim_max:
+                            cur_tim += 1
+                        else:
+                            # Semua tim penuh -> reset ke jam_mulai (06:00) tim paling awal
+                            cur_tim = 1
+                            team_clocks = {t: jam_mulai for t in range(1, tim_max + 1)}
+                    t0 = team_clocks[cur_tim]
+                    t50 = round(t0 + w / 2.0)
+                    t100 = min(jam_selesai, t0 + w)
+                    team_clocks[cur_tim] = t0 + w
+                    file_tim = cur_tim
+                else:
+                    t0 = t50 = t100 = jam_mulai
+                    file_tim = 1
+
+                p_names = f_item.get("photos") or ["0.jpg", "50.jpg", "100.jpg"]
+                photos_map = {}
+                for pn in p_names:
+                    fn = pn if isinstance(pn, str) else pn.get("name", "0.jpg")
+                    st_l = os.path.splitext(fn)[0].lower()
+                    tm = t50 if st_l == "50" else (t100 if st_l == "100" else t0)
+                    photos_map[fn] = m2iso(target_d, tm)
+                total_photos += len(photos_map)
+
+                new_scheds.append({
+                    "file": f"{identifier}.pdf",
+                    "pdf_path": "",
+                    "btp": btp,
+                    "category": category,
+                    "pdf_stem": identifier,
+                    "identifier": identifier,
+                    "location_identifier": identifier,
+                    "folder": identifier,
+                    "date": target_d.strftime("%d-%m-%Y"),
+                    "iso_date": target_d.isoformat(),
+                    "tim": file_tim,
+                    "waktu_menit": w,
+                    "photos": photos_map,
+                })
+
+            # Simpan schedule.json ke induk target_dir (non-destruktif terhadap aset lain)
+            sched_path = os.path.join(os.path.dirname(os.path.normpath(target_dir)), "schedule.json")
+            merged_scheds = []
+            new_keys = {(s["btp"], s["category"], s["identifier"]): s for s in new_scheds}
+            if os.path.isfile(sched_path):
+                try:
+                    with open(sched_path, "r", encoding="utf-8") as sf:
+                        old_data = json.load(sf)
+                    for os_item in old_data.get("schedules", []):
+                        k = (os_item.get("btp"), os_item.get("category"), os_item.get("identifier"))
+                        if k not in new_keys:
+                            merged_scheds.append(os_item)
+                except Exception:
+                    pass
+            merged_scheds.extend(new_scheds)
+            with open(sched_path, "w", encoding="utf-8") as sf:
+                json.dump({"version": 3, "schedules": merged_scheds}, sf, indent=2, ensure_ascii=False)
 
             with _BATCH_DATE_LOCK:
                 _BATCH_DATE_STATE.update({
@@ -5874,26 +5961,24 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "processedFolders": 0,
                     "processedPhotos": 0,
                     "errors": [],
-                    "message": f"Menyiapkan LaMa GPU untuk {total_photos} foto...",
+                    "message": f"Menyiapkan engine Step 4 (LaMa GPU) untuk {total_photos} foto...",
                     "error": None,
                 })
 
             def _worker():
-                from concurrent.futures import ThreadPoolExecutor
                 try:
                     _start_timemark_resident_daemon()
-                    # Tunggu hingga Resident Daemon siap (/health ready) maksimal 25s
                     import urllib.request as _ureq
                     _w_deadline = time.time() + 25.0
                     while time.time() < _w_deadline:
                         try:
                             with _ureq.urlopen(f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/health", timeout=1.0) as _hr:
-                                _hdata = json.loads(_hr.read().decode("utf-8"))
-                                if _hdata.get("ready"):
+                                if json.loads(_hr.read().decode("utf-8")).get("ready"):
                                     break
                         except Exception:
                             pass
                         time.sleep(0.5)
+
                     with _BATCH_DATE_LOCK:
                         _BATCH_DATE_STATE["phase"] = "processing"
 
@@ -5901,144 +5986,75 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     sub_env["PYTHONUNBUFFERED"] = "1"
                     sub_env["PYTHONIOENCODING"] = "utf-8"
 
-                    def _process_one_folder(ft):
-                        rel_dir, src_folder, dst_folder, clean_pnames, eff_date_text = ft
-                        os.makedirs(dst_folder, exist_ok=True)
-                        src_meta = {}
-                        src_meta_path = os.path.join(src_folder, "meta.json")
-                        if os.path.isfile(src_meta_path):
+                    cmd_args = [
+                        "--input", src_raw,
+                        "--output", target_dir,
+                        "--schedule", sched_path,
+                        "--detector", detector,
+                        "--only-scheduled",
+                        "--bake-stamp",
+                    ]
+                    if not include_time:
+                        cmd_args.append("--no-time")
+
+                    proc = subprocess.Popen(
+                        make_script_cmd("edit_timemark_ide1.py", cmd_args),
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        env=sub_env,
+                        cwd=BASE_DIR,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                    )
+                    for raw_line in proc.stdout:
+                        line = raw_line.strip()
+                        if not line:
+                            continue
+                        if line.startswith("{"):
                             try:
-                                with open(src_meta_path, "r", encoding="utf-8") as smf:
-                                    src_meta = json.load(smf)
+                                ev = json.loads(line)
+                                if ev.get("type") == "ocr_progress":
+                                    with _BATCH_DATE_LOCK:
+                                        _BATCH_DATE_STATE["phase"] = "ocr"
+                                        _BATCH_DATE_STATE["done"] = int(ev.get("done", 0))
+                                        _BATCH_DATE_STATE["total"] = int(ev.get("total", total_photos))
+                                elif ev.get("type") == "stage":
+                                    with _BATCH_DATE_LOCK:
+                                        _BATCH_DATE_STATE["phase"] = "lama"
+                                        _BATCH_DATE_STATE["currentFolder"] = f"{ev.get('asset_type', '')}/{ev.get('detail', '')}"
+                                        _BATCH_DATE_STATE["processedPhotos"] += 1
                             except Exception:
                                 pass
-
-                        folder_ok = False
-                        failed_for_sibling = []
-
-                        for fname in clean_pnames:
-                            with _BATCH_DATE_LOCK:
-                                _BATCH_DATE_STATE["currentFolder"] = rel_dir
-                            in_photo = os.path.join(src_folder, fname)
-                            out_photo = os.path.join(dst_folder, fname)
-                            stem = os.path.splitext(fname)[0]
-
-                            # Hanya pakai override jika src_meta[fname] secara eksplisit manualEdit=True
-                            photo_x, photo_y = None, None
-                            if fname in src_meta and isinstance(src_meta[fname], dict):
-                                p_info = src_meta[fname]
-                                if p_info.get("manualEdit") is True and p_info.get("xPos") is not None and p_info.get("yPos") is not None:
-                                    photo_x, photo_y = p_info["xPos"], p_info["yPos"]
-
-                            # Fast-path: hanya jika sumber sendiri sudah punya .clean.jpg (mis. 04_photos_edited)
-                            s_clean = os.path.join(src_folder, f"{stem}.clean.jpg")
-                            ok_photo = False
-                            if detector != "timpa_tanggal" and os.path.isfile(s_clean) and photo_y is not None:
-                                ok_photo = _stamp_clean_photo_direct(s_clean, out_photo, eff_date_text, photo_x, photo_y)
-
-                            if not ok_photo:
-                                used_daemon = _try_daemon_process_image({
-                                    "image_path": in_photo,
-                                    "output_path": out_photo,
-                                    "timemark_text": eff_date_text,
-                                    "y_override": int(photo_y) if photo_y is not None else None,
-                                    "x_override": int(photo_x) if photo_x is not None else None,
-                                    "detector": detector,
-                                    "bake_stamp": True,
-                                }, timeout=90.0)
-                                if used_daemon and os.path.isfile(out_photo):
-                                    ok_photo = True
-                                else:
-                                    cmd_args = [
-                                        "--input", in_photo, "--single-out", out_photo,
-                                        "--date", eff_date_text, "--detector", detector, "--bake-stamp"
-                                    ]
-                                    if not include_time:
-                                        cmd_args.append("--no-time")
-                                    if photo_x is not None and photo_y is not None:
-                                        cmd_args.extend(["--x-override", str(photo_x), "--y-override", str(photo_y)])
-                                    res = subprocess.run(
-                                        make_script_cmd("edit_timemark_ide1.py", cmd_args),
-                                        capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                        env=sub_env, cwd=BASE_DIR,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                                    )
-                                    ok_photo = (res.returncode == 0 and os.path.isfile(out_photo))
-                                    if not ok_photo:
-                                        err_msg = res.stderr.strip() or res.stdout.strip() or f"Proses gagal untuk {fname}"
-                                        with _BATCH_DATE_LOCK:
-                                            _BATCH_DATE_STATE["errors"].append(f"{rel_dir}/{fname}: {err_msg[:120]}")
-
-                            if ok_photo:
-                                folder_ok = True
+                        elif line.startswith("[LaMa "):
+                            m_lm = re.match(r"^\[LaMa\s+(\d+)/(\d+)\]", line)
+                            if m_lm:
                                 with _BATCH_DATE_LOCK:
-                                    _BATCH_DATE_STATE["processedPhotos"] += 1
-                            with _BATCH_DATE_LOCK:
-                                _BATCH_DATE_STATE["done"] += 1
+                                    _BATCH_DATE_STATE["phase"] = "lama"
+                                    _BATCH_DATE_STATE["done"] = int(m_lm.group(1))
+                                    _BATCH_DATE_STATE["total"] = int(m_lm.group(2))
 
-                        # Pass 2 (Sibling Consensus): jika ada foto berstatus stage_fallback di dst_folder/meta.json,
-                        # pinjam koordinat saudara yang sukses OCR di folder yang sama (sama seperti Step 4 Pipeline).
-                        dst_meta_path = os.path.join(dst_folder, "meta.json")
-                        if os.path.isfile(dst_meta_path):
-                            try:
-                                with open(dst_meta_path, "r", encoding="utf-8") as dmf:
-                                    cur_meta = json.load(dmf)
-                                failed_fns = [
-                                    fn for fn in clean_pnames
-                                    if isinstance(cur_meta.get(fn), dict) and cur_meta[fn].get("stage") in ("stage_fallback", "stage_fallback_skipped")
-                                ]
-                                if failed_fns:
-                                    sib_x, sib_y = get_folder_consensus_coordinates(src_folder, dst_folder, clean_pnames)
-                                    if sib_y is not None:
-                                        for f_fn in failed_fns:
-                                            in_p = os.path.join(src_folder, f_fn)
-                                            out_p = os.path.join(dst_folder, f_fn)
-                                            _try_daemon_process_image({
-                                                "image_path": in_p,
-                                                "output_path": out_p,
-                                                "timemark_text": eff_date_text,
-                                                "y_override": int(sib_y),
-                                                "x_override": int(sib_x if sib_x is not None else 14),
-                                                "detector": detector,
-                                                "bake_stamp": True,
-                                            }, timeout=90.0)
-                            except Exception:
-                                pass
-
-                        if folder_ok:
-                            with _BATCH_DATE_LOCK:
-                                _BATCH_DATE_STATE["processedFolders"] += 1
-                            # Perbarui dateText pada meta.json tanpa menutupi status ocrFailed/needCorrection
-                            try:
-                                dst_meta_path = os.path.join(dst_folder, "meta.json")
-                                dst_meta = {}
-                                if os.path.isfile(dst_meta_path):
-                                    with open(dst_meta_path, "r", encoding="utf-8") as dmf:
-                                        dst_meta = json.load(dmf)
-                                for fn in clean_pnames:
-                                    if fn not in dst_meta or not isinstance(dst_meta[fn], dict):
-                                        dst_meta[fn] = {}
-                                    dst_meta[fn]["dateText"] = eff_date_text
-                                    dst_meta[fn]["baked"] = True
-                                    dst_meta[fn]["updatedAt"] = datetime.now().isoformat()
-                                with open(dst_meta_path, "w", encoding="utf-8") as dmf:
-                                    json.dump(dst_meta, dmf, indent=2, ensure_ascii=False)
-                            except Exception as e_dm:
-                                _log(f"Notice saving dst meta.json: {e_dm}")
-
-                    with ThreadPoolExecutor(max_workers=2) as pool:
-                        list(pool.map(_process_one_folder, folder_tasks))
-
+                    rc = proc.wait()
                     _invalidate_timemark_photos_cache()
                     with _BATCH_DATE_LOCK:
-                        pf = _BATCH_DATE_STATE["processedFolders"]
                         pp = _BATCH_DATE_STATE["processedPhotos"]
-                        _BATCH_DATE_STATE.update({
-                            "running": False,
-                            "phase": "done",
-                            "message": f"Berhasil memperbarui tanggal pada {pf} folder ({pp} foto)!"
-                        })
-                    _log(f"Batch update date (GPU) completed: {pf} folders, {pp} photos")
+                        if rc == 0:
+                            _BATCH_DATE_STATE.update({
+                                "running": False,
+                                "phase": "done",
+                                "done": _BATCH_DATE_STATE["total"],
+                                "processedFolders": len(new_scheds),
+                                "message": f"Selesai (Step 4 Engine): {len(new_scheds)} folder ({pp} foto) diproses ke 04_photos_edited & schedule.json disimpan!",
+                            })
+                        else:
+                            _BATCH_DATE_STATE.update({
+                                "running": False,
+                                "phase": "error",
+                                "error": f"Engine Step 4 keluar dengan kode {rc}",
+                                "message": f"Proses berhenti dengan kode {rc}",
+                            })
+                    _log(f"Batch update date (Step 4 Engine) finished: rc={rc}, folders={len(new_scheds)}, photos={pp}")
                 except Exception as e_bg:
                     _log(f"Batch update date background error: {e_bg}")
                     with _BATCH_DATE_LOCK:
@@ -6046,7 +6062,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             "running": False,
                             "phase": "error",
                             "error": str(e_bg),
-                            "message": f"Galat proses: {e_bg}"
+                            "message": f"Galat proses: {e_bg}",
                         })
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -6054,7 +6070,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 "ok": True,
                 "started": True,
                 "total": total_photos,
-                "message": f"Memproses {len(folder_tasks)} folder ({total_photos} foto) lewat LaMa GPU..."
+                "schedulePath": sched_path,
+                "message": f"Memproses {len(new_scheds)} folder ({total_photos} foto) lewat engine Step 4..."
             })
         except Exception as e:
             _log(f"Batch update date fatal error: {e}")

@@ -2646,6 +2646,7 @@ def main(override_args=None):
         parser.add_argument("--erase-behind-box", action="store_true", help="Hapus objek pas di belakang kotak posisi tanggal baru via LaMa AI")
         parser.add_argument("--skip-edited", action="store_true", help="Lewati foto yang sudah diedit Step 4 dan masih valid (tidak reset/OCR ulang)")
         parser.add_argument("--bake-stamp", action="store_true", help="Bakar langsung teks tanggal baru ke output JPG (mode Ganti Tanggal Foto)")
+        parser.add_argument("--only-scheduled", action="store_true", help="Hanya proses & reset aset yang terdaftar pada --schedule")
         args = parser.parse_args()
 
         if not args.single_out and args.input.is_dir():
@@ -2714,7 +2715,7 @@ def main(override_args=None):
                     continue
                 # Filter period/tim & aset dikecualikan SEBELUM reset agar folder yang
                 # tidak ikut diproses tidak terhapus sia-sia.
-                if args.tim_filter is not None and (not schedule_lookup or _akey not in schedule_lookup):
+                if (args.tim_filter is not None or getattr(args, "only_scheduled", False)) and (not schedule_lookup or _akey not in schedule_lookup):
                     continue
                 if _excluded and not is_selected(_excluded, _sel[0], _sel[1], _sel[2]):
                     continue
@@ -2826,7 +2827,7 @@ def main(override_args=None):
             identifier = normalize_schedule_identifier(parts[1 + btp_shift])
             photo_name = parts[2 + btp_shift]
             asset_key = (btp, category, identifier, photo_name)
-        if args.tim_filter is not None and (not schedule_lookup or asset_key not in schedule_lookup):
+        if (args.tim_filter is not None or getattr(args, "only_scheduled", False)) and (not schedule_lookup or asset_key not in schedule_lookup):
             continue
         if _excluded and not is_selected(_excluded, btp, category, identifier):
             continue

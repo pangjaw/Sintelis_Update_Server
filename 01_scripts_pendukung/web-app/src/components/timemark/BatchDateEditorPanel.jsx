@@ -123,6 +123,7 @@ function BatchTimemarkEditorModal({
         detector,
         eraseBehindBox,
         bakeStamp: true,
+        timGroup: asset.tim || 'Tim_1',
         applyToFolder
       };
 
@@ -762,8 +763,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   const todayStr = new Date().toISOString().split('T')[0];
   const [inputDate, setInputDate] = useState(todayStr);
   const [dateText, setDateText] = useState(() => formatDateIndo(todayStr));
-  const [timeMode, setTimeMode] = useState('none'); // 'none' | 'fixed' | 'auto'
-  const [startTime, setStartTime] = useState('07:00');
+  const [timeMode, setTimeMode] = useState('auto'); // 'auto' (Step 4 06:00-18:00) | 'fixed' | 'none'
+  const [startTime, setStartTime] = useState('06:00');
   const [intervalMinutes, setIntervalMinutes] = useState(10);
   const [detector, setDetector] = useState('paddle_ocr'); // 'paddle_ocr' (LaMa GPU) | 'timpa_tanggal' | 'google_vision'
 
@@ -829,9 +830,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     setDateText(formatDateIndo(val));
   };
 
-  // Sync default target folder when sourceDir changes (langsung ke 04_photos_edited)
+  // Sync default target folder when sourceDir changes (selalu ke 04_photos_edited)
   useEffect(() => {
-    if (sourceDir && (!targetDir || /[\\/](03_export_foto_updated|04_photos_edited)$/i.test(targetDir))) {
+    if (sourceDir && (!targetDir || /[\\/]04_photos_edited$/i.test(targetDir))) {
       const baseRoot = sourceDir.replace(/[\\/](03_export_foto|03_photos_export|04_photos_edited|04_foto_edited).*$/i, '');
       setTargetDir(baseRoot + '\\04_photos_edited');
     }
@@ -1028,9 +1029,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         sourceDir,
         targetDir,
         dateText,
+        inputDate,
         timeMode,
         startTime,
-        intervalMinutes,
         includeTime: timeMode !== 'none',
         detector,
         folders: selectedFoldersList.map(a => ({
@@ -1125,6 +1126,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           detector: 'paddle_ocr',
           eraseBehindBox: true,
           bakeStamp: true,
+          timGroup: asset.tim || 'Tim_1',
         })
       });
       const data = await res.json();
@@ -1902,7 +1904,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                             color: hasAllOutput ? '#a7f3d0' : '#fde68a',
                             fontFamily: 'monospace'
                           }}>
-                            {targetDir}\{asset.cleanRel || asset.relDir}
+                            {asset.dstFolder || `${targetDir}\\${asset.tim ? asset.tim.replace(/\s+/g, '_') + '\\' : ''}${asset.cleanRel || asset.relDir}`}
                           </span>
                         </div>
                         <span style={{
@@ -2209,9 +2211,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                   marginBottom: timeMode !== 'none' ? '0.45rem' : 0
                 }}
               >
-                <option value="none">Tanpa Jam (Tanggal Saja)</option>
+                <option value="auto">Jam Step 4 (06:00–18:00 + Tim_1..3)</option>
                 <option value="fixed">Jam Tetap (Sama Semua)</option>
-                <option value="auto">Jam Berurutan Otomatis per Aset</option>
+                <option value="none">Tanpa Jam (Tanggal Saja)</option>
               </select>
               {timeMode !== 'none' && (
                 <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
@@ -2230,26 +2232,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                     }}
                   />
                   {timeMode === 'auto' && (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                      <span>+</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={120}
-                        value={intervalMinutes}
-                        onChange={e => setIntervalMinutes(Math.max(1, Number(e.target.value) || 10))}
-                        style={{
-                          width: '52px',
-                          padding: '0.35rem 0.4rem',
-                          fontSize: '0.8rem',
-                          background: 'var(--bg-secondary)',
-                          color: 'var(--text-primary)',
-                          border: '1px solid var(--border-color)',
-                          borderRadius: '4px'
-                        }}
-                      />
-                      <span>mnt</span>
-                    </div>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
+                      Maks 18:00
+                    </span>
                   )}
                 </div>
               )}
@@ -2318,7 +2303,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
             </button>
 
             <span style={{ fontSize: '0.72rem', color: '#10b981', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-              ✓ Output disimpan langsung mengikuti format Folder 3 (tanpa folder Tim)
+              ✓ Output disimpan ke 04_photos_edited (Format Step 4 Tim_1–Tim_3 + schedule.json)
             </span>
             {progressMsg && (
               <span style={{ fontSize: '0.75rem', color: 'var(--accent)', textAlign: 'center' }}>
