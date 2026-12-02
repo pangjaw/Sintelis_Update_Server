@@ -13,8 +13,8 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
  * error tampil di baris (bukan alert), tidak pernah menulis ke disk.
  */
 
-const RAIL_PX = 44;
-const TREE_PX = 300;
+const RAIL_PX = 46;
+const TREE_PX = 345;
 
 const norm = (p) => String(p || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 
@@ -229,7 +229,7 @@ export const TreeBody = memo(function TreeBody({
           padding: `4px 8px 4px ${6 + row.depth * 14}px`,
           background: isSelected ? 'rgba(59,130,246,.18)' : (idx === focusIndex ? 'rgba(148,163,184,.12)' : 'transparent'),
           borderLeft: isSelected ? '2px solid var(--accent, #3b82f6)' : '2px solid transparent',
-          color: isDir ? '#e2e8f0' : '#94a3b8', fontSize: 12, lineHeight: '18px',
+          color: isDir ? '#e2e8f0' : '#94a3b8', fontSize: 13, lineHeight: '21px',
           whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
         }}
       >
@@ -265,9 +265,9 @@ export const TreeBody = memo(function TreeBody({
             title={rootPath}
             onClick={() => choose(rootNode)}
             style={{
-              display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', padding: '4px 8px',
-              background: 'rgba(148,163,184,.10)', color: '#f8fafc', fontSize: 12, fontWeight: 600,
-              lineHeight: '18px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+              display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer', padding: '5px 8px',
+              background: 'rgba(148,163,184,.10)', color: '#f8fafc', fontSize: 13, fontWeight: 600,
+              lineHeight: '21px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
               borderBottom: '1px solid var(--border-color)',
             }}
           >
@@ -458,7 +458,7 @@ export function FolderGroupsPanel({
       style={{ flex: `0 0 ${TREE_PX}px`, width: TREE_PX, minWidth: TREE_PX, maxWidth: TREE_PX, background: 'rgba(15,23,42,.55)', borderRight: '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', transition: 'flex-basis .22s', outline: 'none', minHeight: 0 }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '7px 8px', borderBottom: '1px solid var(--border-color)' }}>
-        <span style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title="Folder Timemark">FOLDER</span>
+        <span style={{ fontSize: 12.5, fontWeight: 700, color: '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title="Folder Timemark">FOLDER</span>
         <button type="button" title="Muat ulang root aktif" onClick={() => setReloadToken((t) => t + 1)}
           style={{ marginLeft: 'auto', background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 13 }}>⟳</button>
         <button type="button" title="Ciutkan panel (Ctrl+B)" onClick={() => setCollapsedBoth(true)}
@@ -475,7 +475,7 @@ export function FolderGroupsPanel({
             title={running ? 'Hentikan proses dulu' : `Pakai mode ${label}`}
             onClick={() => { if (!running && typeof onModeChange === 'function') onModeChange(key); }}
             style={{
-              flex: 1, fontSize: 11, padding: '4px 6px', borderRadius: 5,
+              flex: 1, fontSize: 12.5, padding: '5px 6px', borderRadius: 5,
               background: mode === key ? 'var(--accent)' : 'var(--bg-secondary)',
               color: mode === key ? '#ffffff' : 'var(--text-secondary)',
               border: `1px solid ${mode === key ? 'var(--accent)' : 'var(--border-color)'}`,
@@ -500,13 +500,13 @@ export function FolderGroupsPanel({
                 title={`${g.label}${g.rootPath ? ` — ${g.rootPath}` : ''}`}
                 onClick={() => setOpenKey(isOpen ? '' : g.key)}
                 onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setOpenKey(isOpen ? '' : g.key); } }}
-                style={{ display: 'flex', alignItems: 'center', gap: 5, height: 26, padding: '0 7px', cursor: 'pointer', color: '#e2e8f0' }}
+                style={{ display: 'flex', alignItems: 'center', gap: 5, height: 34, padding: '0 8px', cursor: 'pointer', color: '#e2e8f0' }}
               >
                 <span style={{ width: 9, flex: '0 0 9px', fontSize: 8, color: '#94a3b8' }}>{isOpen ? '▼' : '▶'}</span>
-                <span style={{ width: 13, flex: '0 0 13px', fontSize: 13 }}>{g.icon || '📁'}</span>
-                <span style={{ fontSize: '0.72rem', letterSpacing: '.04em', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.label}</span>
-                <span title={isMissing ? (g.rootPath || '') : (g.chip || '')} style={{ marginLeft: 'auto', flex: '0 0 auto', fontSize: '0.6rem', fontWeight: 600, color: chipColor(isMissing ? 'tidak ditemukan' : g.chip) }}>{isMissing ? 'tidak ditemukan' : (g.chip || 'belum')}</span>
-                {count > 0 && <span style={{ flex: '0 0 auto', fontSize: '0.58rem', color: '#64748b' }}>{count}</span>}
+                <span style={{ width: 14, flex: '0 0 14px', fontSize: 14 }}>{g.icon || '📁'}</span>
+                <span style={{ fontSize: 12.5, letterSpacing: '.03em', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.label}</span>
+                <span title={isMissing ? (g.rootPath || '') : (g.chip || '')} style={{ marginLeft: 'auto', flex: '0 0 auto', fontSize: 11, fontWeight: 600, color: chipColor(isMissing ? 'tidak ditemukan' : g.chip) }}>{isMissing ? 'tidak ditemukan' : (g.chip || 'belum')}</span>
+                {count > 0 && <span style={{ flex: '0 0 auto', fontSize: 11.5, color: '#64748b' }}>{count}</span>}
               </div>
 
               {isOpen && (
@@ -537,28 +537,36 @@ export function FolderGroupsPanel({
                     </div>
                   )}
 
+                  {g.lockedReason && (
+                    <div style={{ padding: '5px 8px', borderTop: '1px solid var(--border-color)', fontSize: 10.5, color: '#34d399', lineHeight: 1.45 }}>
+                      🔒 {g.lockedReason}
+                    </div>
+                  )}
+
+                  {!g.lockedReason && (
                   <div style={{ display: 'flex', gap: 4, padding: '4px 7px', borderTop: '1px solid var(--border-color)' }}>
                     <button
                       type="button"
                       disabled={running}
                       title={running ? 'Hentikan proses dulu' : 'Ganti root folder grup ini'}
                       onClick={() => { if (!running && typeof onChangeRoot === 'function') onChangeRoot(g.key); }}
-                      style={{ flex: 1, fontSize: 10, padding: '3px 4px', background: 'rgba(255,115,0,.12)', border: '1px solid rgba(255,115,0,.35)', color: '#FFB27A', borderRadius: 4, cursor: running ? 'not-allowed' : 'pointer', opacity: running ? 0.5 : 1 }}
+                      style={{ flex: 1, fontSize: 12, padding: '4px 5px', background: 'rgba(255,115,0,.12)', border: '1px solid rgba(255,115,0,.35)', color: '#FFB27A', borderRadius: 4, cursor: running ? 'not-allowed' : 'pointer', opacity: running ? 0.5 : 1 }}
                     >Ganti folder…</button>
                     <button
                       type="button"
                       title="Kosongkan slot grup ini"
                       onClick={() => { if (typeof onClearGroup === 'function') onClearGroup(g.key); }}
-                      style={{ fontSize: 10, padding: '3px 5px', background: 'transparent', border: '1px solid var(--border-color)', color: '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
+                      style={{ fontSize: 12, padding: '4px 6px', background: 'transparent', border: '1px solid var(--border-color)', color: '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
                     >✕ Kosongkan</button>
                   </div>
-                  {canFollow && (
+                  )}
+                  {canFollow && !g.lockedReason && (
                     <div style={{ padding: '0 7px 2px' }}>
                       <button
                         type="button"
                         title={g.followOf ? 'Lepas ikut folder anchor' : 'Ikut lagi folder anchor'}
                         onClick={() => { if (typeof onToggleFollow === 'function') onToggleFollow(g.key); }}
-                        style={{ width: '100%', fontSize: 10, padding: '3px 4px', background: 'transparent', border: '1px dashed var(--border-color)', color: g.followOf ? '#93C5FD' : '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
+                        style={{ width: '100%', fontSize: 11.5, padding: '4px 4px', background: 'transparent', border: '1px dashed var(--border-color)', color: g.followOf ? '#93C5FD' : '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
                       >{g.followOf ? 'Pilih folder sendiri…' : `↺ Ikut ${mode === 'dual' ? 'TARGET' : 'SUMBER'}`}</button>
                     </div>
                   )}
@@ -569,7 +577,7 @@ export function FolderGroupsPanel({
         })}
       </div>
 
-      <div style={{ padding: '4px 8px', borderTop: '1px solid var(--border-color)', fontSize: 10, color: '#64748b' }}>
+      <div style={{ padding: '5px 8px', borderTop: '1px solid var(--border-color)', fontSize: 11.5, color: '#64748b' }}>
         klik pilih · ▸ buka · Ganti folder = root · Ctrl+B ciutkan
       </div>
 
@@ -581,10 +589,10 @@ export function FolderGroupsPanel({
           title="Tampilkan/sembunyikan daftar tahapan"
           onClick={toggleSteps}
           onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSteps(); } }}
-          style={{ display: 'flex', alignItems: 'center', gap: 6, height: 24, padding: '0 7px', cursor: 'pointer', color: '#cbd5e1' }}
+          style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, padding: '0 8px', cursor: 'pointer', color: '#cbd5e1' }}
         >
-          <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.04em' }}>TAHAPAN</span>
-          <span style={{ fontSize: 10, color: '#FFB27A', fontWeight: 700 }}>{selectedSteps.length}/{steps.length}</span>
+          <span style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: '.03em' }}>TAHAPAN</span>
+          <span style={{ fontSize: 11.5, color: '#FFB27A', fontWeight: 700 }}>{selectedSteps.length}/{steps.length}</span>
           <span style={{ marginLeft: 'auto', fontSize: 9, color: '#94a3b8' }}>{stepsCollapsed ? '▶' : '▼'}</span>
         </div>
         {!stepsCollapsed && (
@@ -598,14 +606,14 @@ export function FolderGroupsPanel({
                   title={s.name}
                   onClick={() => { if (!running && typeof onToggleStep === 'function') onToggleStep(s.id); }}
                   style={{
-                    display: 'flex', alignItems: 'center', gap: 5, height: 22, padding: '0 7px',
+                    display: 'flex', alignItems: 'center', gap: 6, height: 26, padding: '0 8px',
                     cursor: running ? 'not-allowed' : 'pointer', opacity: checked ? 1 : 0.6,
                   }}
                 >
-                  <input type="checkbox" checked={checked} disabled={running} readOnly style={{ width: 13, height: 13, margin: 0, flex: '0 0 13px' }} />
-                  <span style={{ fontSize: '0.7rem', color: checked ? '#e2e8f0' : '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.short || s.name}</span>
+                  <input type="checkbox" checked={checked} disabled={running} readOnly style={{ width: 15, height: 15, margin: 0, flex: '0 0 15px' }} />
+                  <span style={{ fontSize: 12.5, color: checked ? '#e2e8f0' : '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.short || s.name}</span>
                   {(stepStatus[s.key] === 'running' && progress) && (
-                    <span style={{ marginLeft: 'auto', fontSize: '0.6rem', color: '#94a3b8', flex: '0 0 auto' }}>{progress}</span>
+                    <span style={{ marginLeft: 'auto', fontSize: 11, color: '#94a3b8', flex: '0 0 auto' }}>{progress}</span>
                   )}
                   <span title={dot.title} style={{
                     marginLeft: (stepStatus[s.key] === 'running' && progress) ? 2 : 'auto',

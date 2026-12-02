@@ -66,13 +66,20 @@ export default function TimemarkModule() {
 
   // X13: foto/simpan mengikuti TARGET saat dual, SUMBER saat single
   const anchorKey = folderMode === 'dual' ? 'target' : 'source';
+  // Timpa Langsung (1 Folder): hasil merge = folder sumber, tanpa input simpan terpisah.
+  const isOverwriteActive = folderMode === 'single' && overwriteOriginal;
   const dirOf = useCallback((key) => {
     const anchor = groups[anchorKey] || '';
+    if (key === 'simpan' && isOverwriteActive) return anchor;
     if (key === 'foto' && follow.foto && anchor) return `${anchor}\\03_export_foto`;
     if (key === 'simpan' && follow.simpan && anchor) return `${anchor}\\05_pdf_merged`;
     return groups[key] || '';
-  }, [groups, follow, anchorKey]);
-  const pathOf = useCallback((key) => selectedPaths[key] || dirOf(key), [selectedPaths, dirOf]);
+  }, [groups, follow, anchorKey, isOverwriteActive]);
+  const pathOf = useCallback((key) => {
+    // Saat timpa langsung, folder simpan dikunci ke sumber (abaikan pilihan manual lama).
+    if (key === 'simpan' && isOverwriteActive) return dirOf(key);
+    return selectedPaths[key] || dirOf(key);
+  }, [selectedPaths, dirOf, isOverwriteActive]);
   const srcPath = useCallback(() => pathOf('source'), [pathOf]);
   const fotoPath = useCallback(() => pathOf('foto'), [pathOf]);
   const simpanPath = useCallback(() => pathOf('simpan'), [pathOf]);
@@ -104,6 +111,8 @@ export default function TimemarkModule() {
   // Default mengikuti pilihan User (mode uncheck didukung penuh).
   const [splitMultiAssetRows, setSplitMultiAssetRows] = useState(false);
   const [includeTime, setIncludeTime] = useState(true);
+  // Step 4: lewati foto yang sudah diedit & masih valid (default OFF).
+  const [skipEdited, setSkipEdited] = useState(false);
   const [useCustomSchedule, setUseCustomSchedule] = useState(false);
   const [customSchedulePath, setCustomSchedulePath] = useState('');
   const [scheduleInfo, setScheduleInfo] = useState(null);
@@ -282,12 +291,13 @@ export default function TimemarkModule() {
           sourceDir: effectiveSource || effectiveTarget || efoto,
           targetDir: effectiveTarget || effectiveSource || efoto,
           exportDir: efoto || undefined,
-          mergedDir: esimpan || undefined,
+          mergedDir: isOverwriteActive ? effectiveSource : (esimpan || undefined),
           overwriteOriginal: isSingle && overwriteOriginal,
           steps: selectedSteps,
           detector: detector,
           splitMultiAssetRows: splitMultiAssetRows,
           includeTime: includeTime,
+          skipEdited: skipEdited,
           customScheduleFile: useCustomSchedule ? customSchedulePath : undefined
         })
       });
@@ -325,6 +335,9 @@ export default function TimemarkModule() {
     : (folderMode === 'single' ? (fotoPath() || srcPath() || '') : (fotoPath() || ''));
 
   const chipOf = useCallback((key) => {
+    if (key === 'simpan' && isOverwriteActive) {
+      return groups[anchorKey] ? 'timpa SUMBER' : 'menunggu sumber';
+    }
     if ((key === 'foto' && follow.foto) || (key === 'simpan' && follow.simpan)) {
       if (!groups[anchorKey]) return anchorKey === 'target' ? 'menunggu target' : 'menunggu sumber';
       return anchorKey === 'target' ? 'ikut TARGET' : 'ikut SUMBER';
@@ -332,16 +345,15 @@ export default function TimemarkModule() {
     if (key === 'schedule' && !groups.schedule) return anchorKey === 'target' ? 'ikut TARGET' : 'ikut SUMBER';
     if (key === 'target' && !groups.target) return 'menunggu target';
     return groups[key] ? 'terisi' : 'belum';
-  }, [groups, follow, anchorKey]);
+  }, [groups, follow, anchorKey, isOverwriteActive]);
   const groupList = useMemo(() => [
     { key: 'source', label: 'FOLDER SUMBER PDF', icon: '📄', rootPath: groups.source, selectedPath: pathOf('source'), chip: chipOf('source'), dim: !RELEVANT.includes('source') },
     ...(folderMode === 'dual' ? [{
       key: 'target', label: 'FOLDER TARGET PDF', icon: '🎯', rootPath: pathOf('target'), selectedPath: pathOf('target'), chip: chipOf('target'), dim: !RELEVANT.includes('target'),
     }] : []),
     { key: 'foto', label: 'FOLDER FOTO', icon: '🖼️', rootPath: dirOf('foto'), selectedPath: pathOf('foto'), chip: chipOf('foto'), followOf: follow.foto ? anchorKey : null, dim: !RELEVANT.includes('foto') },
-    { key: 'simpan', label: 'FOLDER SIMPAN PDF', icon: '📦', rootPath: dirOf('simpan'), selectedPath: pathOf('simpan'), chip: chipOf('simpan'), followOf: follow.simpan ? anchorKey : null, dim: !RELEVANT.includes('simpan') },
-    { key: 'schedule', label: 'FOLDER SCHEDULE', icon: '📅', rootPath: groups.schedule || groups[anchorKey] || '', selectedPath: groups.schedule || groups[anchorKey] || '', chip: chipOf('schedule'), dim: !RELEVANT.includes('schedule') },
-  ], [groups, follow, folderMode, anchorKey, RELEVANT, chipOf, dirOf, pathOf]);
+    { key: 'simpan', label: 'FOLDER SIMPAN PDF', icon: '📦', rootPath: dirOf('simpan'), selectedPath: pathOf('simpan'), chip: chipOf('simpan'), followOf: follow.simpan ? anchorKey : null, dim: !RELEVANT.includes('simpan'), lockedReason: isOverwriteActive ? 'Otomatis mengikuti FOLDER SUMBER PDF (Mode Timpa Langsung aktif)' : '' },
+  ], [groups, follow, folderMode, anchorKey, RELEVANT, chipOf, dirOf, pathOf, isOverwriteActive]);
 
   // X17: handler panel stabil — memo TreeBody tidak terpicu oleh arrow baru
   const onSelectNode = useCallback((key, path, node) => {
@@ -496,6 +508,126 @@ export default function TimemarkModule() {
               </div>
             )}
 
+            {/* Opsi Lewati Foto yang Sudah Diedit (khusus Step 4) */}
+            {selectedSteps.includes('4') && (
+              <div style={{ marginTop: '0.85rem' }}>
+                <div style={{
+                  background: skipEdited ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-secondary)',
+                  border: skipEdited ? '1px solid #10b981' : '1px solid var(--border-color)',
+                  borderRadius: '8px',
+                  padding: '0.75rem 0.85rem',
+                  transition: 'all 0.2s'
+                }}>
+                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      disabled={pipelineState.running}
+                      checked={skipEdited}
+                      onChange={e => setSkipEdited(e.target.checked)}
+                      style={{ marginTop: '0.2rem', accentColor: '#10b981' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: '0.825rem', fontWeight: 700, color: skipEdited ? '#34d399' : 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                        <span>⏭️</span> Lewati Foto yang Sudah Diedit (Step 4)
+                      </div>
+                      <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.35 }}>
+                        Foto yang sudah berhasil diedit dan tanggalnya masih cocok akan dilewati (tidak dihapus/di-OCR ulang). Matikan bila ingin memproses ulang seluruh foto.
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              </div>
+            )}
+
+              {/* Opsi Jadwal Tersimpan / Eksternal (schedule.json) */}
+              <div style={{
+                marginTop: '0.55rem',
+                background: useCustomSchedule ? 'rgba(99, 102, 241, 0.12)' : 'var(--bg-secondary)',
+                border: useCustomSchedule ? '1px solid #6366f1' : '1px solid var(--border-color)',
+                borderRadius: '8px',
+                padding: '0.75rem 0.85rem',
+                transition: 'all 0.2s'
+              }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    disabled={pipelineState.running}
+                    checked={useCustomSchedule}
+                    onChange={e => setUseCustomSchedule(e.target.checked)}
+                    style={{ marginTop: '0.2rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer', accentColor: '#6366f1' }}
+                  />
+                  <div style={{ flex: 1 }}>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 700, color: useCustomSchedule ? '#818cf8' : 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                      <span>📅</span> Folder Schedule (schedule.json) — {useCustomSchedule ? 'ON' : 'OFF'}
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.4 }}>
+                      Sangat cocok untuk memproses sebagian file (misal 5 file). Step 3 otomatis dilewati, Step 4 & 5 langsung memakai tanggal & jam aset dari berkas jadwal ini.
+                    </div>
+                  </div>
+                </label>
+
+                {useCustomSchedule && (
+                  <div style={{ marginTop: '0.65rem', display: 'flex', flexDirection: 'column', gap: '0.4rem', borderTop: '1px dashed var(--border-color)', paddingTop: '0.55rem' }}>
+                    <div style={{ display: 'flex', gap: '0.4rem' }}>
+                      <input
+                        type="text"
+                        placeholder="Pilih berkas schedule.json yang sudah ada..."
+                        value={customSchedulePath}
+                        onChange={e => handleCustomScheduleChange(e.target.value)}
+                        disabled={pipelineState.running}
+                        style={{
+                          flex: 1,
+                          padding: '0.45rem 0.65rem',
+                          background: 'var(--bg-card)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '6px',
+                          color: 'var(--text-primary)',
+                          fontSize: '0.8rem'
+                        }}
+                      />
+                      <button
+                        type="button"
+                        disabled={pipelineState.running}
+                        onClick={handlePickCustomSchedule}
+                        style={{
+                          padding: '0.45rem 0.75rem',
+                          background: '#6366f1',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: '6px',
+                          cursor: pipelineState.running ? 'not-allowed' : 'pointer',
+                          fontSize: '0.8rem',
+                          fontWeight: 600,
+                          whiteSpace: 'nowrap'
+                        }}
+                      >
+                        📄 Pilih Schedule…
+                      </button>
+                    </div>
+
+                    {scheduleInfo && (
+                      <div style={{
+                        fontSize: '0.75rem',
+                        color: scheduleInfo.ok ? '#22c55e' : '#ef4444',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        padding: '0.3rem 0.5rem',
+                        background: scheduleInfo.ok ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                        border: `1px solid ${scheduleInfo.ok ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
+                        borderRadius: '6px'
+                      }}>
+                        {scheduleInfo.ok ? (
+                          <span>✓ Berkas valid: <b>{scheduleInfo.recordCount} aset</b> terdaftar dalam <b>{scheduleInfo.dayCount} hari kerja</b>.</span>
+                        ) : (
+                          <span>⚠️ {scheduleInfo.error || 'Berkas jadwal tidak valid atau tidak terbaca.'}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
             {/* Opsi Bagi Foto & Jam Multi-Baris Aset */}
             <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
               <div style={{
@@ -554,101 +686,14 @@ export default function TimemarkModule() {
                 </label>
               </div>
 
-              {/* Opsi Jadwal Tersimpan / Eksternal (schedule.json) */}
-              <div style={{
-                marginTop: '0.55rem',
-                background: useCustomSchedule ? 'rgba(99, 102, 241, 0.12)' : 'var(--bg-secondary)',
-                border: useCustomSchedule ? '1px solid #6366f1' : '1px solid var(--border-color)',
-                borderRadius: '8px',
-                padding: '0.75rem 0.85rem',
-                transition: 'all 0.2s'
-              }}>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    disabled={pipelineState.running}
-                    checked={useCustomSchedule}
-                    onChange={e => setUseCustomSchedule(e.target.checked)}
-                    style={{ marginTop: '0.2rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer', accentColor: '#6366f1' }}
-                  />
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: '0.825rem', fontWeight: 700, color: useCustomSchedule ? '#818cf8' : 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                      <span>📅</span> Gunakan Jadwal Tersimpan / Eksternal (schedule.json)
-                    </div>
-                    <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.35 }}>
-                      Sangat cocok untuk memproses sebagian file (misal 5 file). Step 3 otomatis dilewati, Step 4 & 5 langsung memakai tanggal & jam aset dari berkas jadwal ini.
-                    </div>
-                  </div>
-                </label>
-
-                {useCustomSchedule && (
-                  <div style={{ marginTop: '0.65rem', display: 'flex', flexDirection: 'column', gap: '0.4rem', borderTop: '1px dashed var(--border-color)', paddingTop: '0.55rem' }}>
-                    <div style={{ display: 'flex', gap: '0.4rem' }}>
-                      <input
-                        type="text"
-                        placeholder="Pilih berkas schedule.json yang sudah ada..."
-                        value={customSchedulePath}
-                        onChange={e => handleCustomScheduleChange(e.target.value)}
-                        disabled={pipelineState.running}
-                        style={{
-                          flex: 1,
-                          padding: '0.45rem 0.65rem',
-                          background: 'var(--bg-card)',
-                          border: '1px solid var(--border-color)',
-                          borderRadius: '6px',
-                          color: 'var(--text-primary)',
-                          fontSize: '0.8rem'
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={pipelineState.running}
-                        onClick={handlePickCustomSchedule}
-                        style={{
-                          padding: '0.45rem 0.75rem',
-                          background: '#6366f1',
-                          color: '#ffffff',
-                          border: 'none',
-                          borderRadius: '6px',
-                          cursor: pipelineState.running ? 'not-allowed' : 'pointer',
-                          fontSize: '0.8rem',
-                          fontWeight: 600,
-                          whiteSpace: 'nowrap'
-                        }}
-                      >
-                        📄 Pilih...
-                      </button>
-                    </div>
-
-                    {scheduleInfo && (
-                      <div style={{
-                        fontSize: '0.725rem',
-                        color: scheduleInfo.ok ? '#22c55e' : '#ef4444',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.35rem',
-                        padding: '0.3rem 0.5rem',
-                        background: scheduleInfo.ok ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                        border: `1px solid ${scheduleInfo.ok ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                        borderRadius: '6px'
-                      }}>
-                        {scheduleInfo.ok ? (
-                          <span>✓ Berkas valid: <b>{scheduleInfo.recordCount} aset</b> terdaftar dalam <b>{scheduleInfo.dayCount} hari kerja</b>.</span>
-                        ) : (
-                          <span>⚠️ {scheduleInfo.error || 'Berkas jadwal tidak valid atau tidak terbaca.'}</span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
             </div>
             {/* X13: Timpa PDF sumber dipindah dari card mode yang dihapus */}
             <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: 'pointer' }}>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: folderMode === 'single' ? 'pointer' : 'not-allowed', opacity: folderMode === 'single' ? 1 : 0.55 }}>
                 <input
                   type="checkbox"
-                  checked={overwriteOriginal}
+                  checked={isOverwriteActive}
+                  disabled={folderMode !== 'single' || pipelineState.running}
                   onChange={e => setOverwriteOriginal(e.target.checked)}
                   style={{ marginTop: '0.2rem' }}
                 />
@@ -657,9 +702,11 @@ export default function TimemarkModule() {
                     Timpa Langsung Berkas PDF di Folder Sumber
                   </strong>
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block', marginTop: '0.15rem' }}>
-                    {overwriteOriginal
-                      ? '⚠️ Aktif: Berkas PDF di folder sumber ditimpa langsung tanpa cadangan.'
-                      : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.'}
+                    {folderMode !== 'single'
+                      ? 'Khusus mode 1 Folder. Pada mode 2 Folder, hasil merge tetap disimpan ke FOLDER SIMPAN PDF.'
+                      : (isOverwriteActive
+                        ? '⚠️ Aktif: Berkas PDF di folder sumber ditimpa langsung tanpa cadangan. FOLDER SIMPAN PDF otomatis mengikuti folder sumber.'
+                        : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.')}
                   </span>
                 </div>
               </label>
