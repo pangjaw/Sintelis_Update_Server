@@ -75,7 +75,20 @@ def cancel_pipeline():
     add_log("warn", "🛑 Menghentikan pipeline...")
     if proc and proc.poll() is None:
         try:
-            proc.terminate()
+            if os.name == "nt":
+                # Hentikan seluruh pohon proses (termasuk worker anak seperti paddle_worker.py)
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=5,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
+                )
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except Exception:
+                    proc.kill()
             add_log("info", "Proses aktif berhasil dihentikan.")
         except Exception as e:
             add_log("error", f"Gagal menghentikan proses: {e}")
@@ -92,7 +105,10 @@ def run_cmd(cmd_list, step_key, step_name, start_pct=0.0, end_pct=100.0):
         state["progress"] = int(round(start_pct))
     add_log("info", f"🚀 Memulai {step_name}...")
 
-    prog_re = re.compile(r'(?:\[PROGRESS\]\s*(\d+)\s*/\s*(\d+)|\[(\d+)\s*/\s*(\d+)\])')
+    # Label fase opsional: "[OCR 3/12]" (Fase 1) & "[LaMa 3/12]" (Fase 2) Step 4.
+    # "[PROGRESS] i/N" dan "[i/N]" lama tetap dikenali (Zero Regression step lain).
+    prog_re = re.compile(
+        r'(?:\[PROGRESS\]\s*(\d+)\s*/\s*(\d+)|\[([A-Za-z]+)?\s*?(\d+)\s*/\s*(\d+)\])')
 
     # V3 — watchdog anti-diam: jaminan UI selalu punya tanda aktivitas walau script
     # sedang diam >20 s. Hanya menambah baris log; TIDAK menyentuh state["progress"].
@@ -147,14 +163,23 @@ def run_cmd(cmd_list, step_key, step_name, start_pct=0.0, end_pct=100.0):
             # Tangkap progres [cur/tot] atau [PROGRESS] cur/tot untuk menggerakkan progress bar secara real-time
             m_prog = prog_re.search(line_str)
             if m_prog:
-                c_str = m_prog.group(1) or m_prog.group(3)
-                t_str = m_prog.group(2) or m_prog.group(4)
+                phase = (m_prog.group(3) or "").strip().lower()
+                c_str = m_prog.group(1) or m_prog.group(4)
+                t_str = m_prog.group(2) or m_prog.group(5)
                 try:
                     cur_v = int(c_str)
                     tot_v = int(t_str)
                     if tot_v > 0 and 0 <= cur_v <= tot_v:
                         ratio = cur_v / tot_v
-                        calc_pct = int(round(start_pct + ratio * (end_pct - start_pct)))
+                        # Step 4 dua fase: OCR = 40% awal, LaMa = 60% sisanya.
+                        # Label lain (step PDF) tetap memakai rentang penuh.
+                        if phase == "ocr":
+                            sub_start, sub_end = start_pct, start_pct + 0.40 * (end_pct - start_pct)
+                        elif phase == "lama":
+                            sub_start, sub_end = start_pct + 0.40 * (end_pct - start_pct), end_pct
+                        else:
+                            sub_start, sub_end = start_pct, end_pct
+                        calc_pct = int(round(sub_start + ratio * (sub_end - sub_start)))
                         with _state_lock:
                             state["sub_current"] = cur_v
                             state["sub_total"] = tot_v
@@ -492,7 +517,7 @@ def _run_pipeline_unit(
         chosen_detector = detector if detector in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal") else "paddle_ocr"
         det_label = 'LaMa AI (Hapus Teks)' if chosen_detector in ('paddle_ocr', 'lama_ai') else ('Google Cloud Vision AI' if chosen_detector == 'google_vision' else 'Timpa Tanggal (OCR + Box)')
         add_log("info", f"🔍 Detektor Timemark: {det_label}")
-        if chosen_detector in ("paddle_ocr", "lama_ai"):
+        if chosen_detector in ("paddle_ocr", "lama_ai", "timpa_tanggal"):
             add_log("info", "⏳ Menunggu resident daemon siap (GPU warm)…")
             if not _wait_daemon_ready(90):
                 add_log("warning", "⚠️ Resident daemon belum siap; Step 4 memakai fallback lokal (lebih lambat).")

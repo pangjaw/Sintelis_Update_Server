@@ -189,7 +189,41 @@ def _stop_timemark_resident_daemon():
         _RESIDENT_DAEMON_LOG_FH = None
 
 import atexit
-atexit.register(_stop_timemark_resident_daemon)
+_EXIT_CLEANED = False
+
+def _cleanup_on_exit():
+    """Pastikan proses pipeline aktif dan resident daemon berhenti bersih saat app ditutup."""
+    global _EXIT_CLEANED
+    if _EXIT_CLEANED:
+        return
+    _EXIT_CLEANED = True
+    try:
+        pipeline_runner.cancel_pipeline()
+    except Exception:
+        pass
+    _stop_timemark_resident_daemon()
+
+def _try_daemon_process_image(payload, timeout=25.0):
+    """Kirim permintaan /process_image ke Resident Daemon GPU; True bila sukses."""
+    try:
+        import urllib.request
+        d_req = urllib.request.Request(
+            f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/process_image",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(d_req, timeout=timeout) as d_resp:
+            if d_resp.status == 200:
+                d_res = json.loads(d_resp.read().decode("utf-8"))
+                if d_res.get("ok"):
+                    fname = os.path.basename(payload.get("image_path", ""))
+                    _log(f"[Resident Daemon] Berhasil memproses {fname} dalam {d_res.get('duration_sec', 0)}s")
+                    return True
+    except Exception as de:
+        _log(f"[Resident Daemon] Fallback lokal untuk {os.path.basename(payload.get('image_path', ''))}: {de}")
+    return False
+
+atexit.register(_cleanup_on_exit)
 
 _STAMP_TARGET_PX = 300  # sama dengan auto_crop_collages.TARGET_PX (normalisasi Bagian F)
 
@@ -4591,30 +4625,13 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     args.extend(["--schedule", schedule_file])
 
                 # Jalur Cepat via Resident AI Worker (~0.7s - 1.5s per foto)
-                used_daemon = False
-                try:
-                    import urllib.request
-                    daemon_payload = {
-                        "image_path": in_cand,
-                        "output_path": out_target,
-                        "date": p_date,
-                        "detector": detector,
-                        "ignore_manual": True
-                    }
-                    d_req = urllib.request.Request(
-                        f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/process_image",
-                        data=json.dumps(daemon_payload).encode("utf-8"),
-                        headers={"Content-Type": "application/json"}
-                    )
-                    with urllib.request.urlopen(d_req, timeout=25.0) as d_resp:
-                        if d_resp.status == 200:
-                            d_res = json.loads(d_resp.read().decode("utf-8"))
-                            if d_res.get("ok"):
-                                used_daemon = True
-                                _log(f"[Resident Daemon] Berhasil memproses {fname} dalam {d_res.get('duration_sec', 0)}s")
-                except Exception as de:
-                    _log(f"[Resident Daemon] Warning: daemon gagal untuk {fname}: {de}")
-                    used_daemon = False
+                used_daemon = _try_daemon_process_image({
+                    "image_path": in_cand,
+                    "output_path": out_target,
+                    "date": p_date,
+                    "detector": detector,
+                    "ignore_manual": True
+                })
 
                 # Fallback ke subproses standar jika daemon tidak merespons
                 if not used_daemon:
@@ -4876,25 +4893,35 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         ]
                         if data.get("includeTime") is False:
                             cmd_args.append("--no-time")
-                        cmd = make_script_cmd("edit_timemark_ide1.py", cmd_args)
-                        if date_text:
-                            cmd.extend(["--date", date_text])
-                        if erase_behind:
-                            cmd.append("--erase-behind-box")
-                        if y_pos is not None and str(y_pos) != "":
-                            cmd.extend(["--y-override", str(y_pos)])
-                        if x_pos is not None and str(x_pos) != "":
-                            cmd.extend(["--x-override", str(x_pos)])
+                        used_daemon = _try_daemon_process_image({
+                            "image_path": in_cand,
+                            "output_path": out_target,
+                            "timemark_text": date_text,
+                            "y_override": int(y_pos) if y_pos is not None and str(y_pos) != "" else None,
+                            "x_override": int(x_pos) if x_pos is not None and str(x_pos) != "" else None,
+                            "detector": detector,
+                            "erase_behind_box": erase_behind,
+                        })
+                        if not used_daemon:
+                            cmd = make_script_cmd("edit_timemark_ide1.py", cmd_args)
+                            if date_text:
+                                cmd.extend(["--date", date_text])
+                            if erase_behind:
+                                cmd.append("--erase-behind-box")
+                            if y_pos is not None and str(y_pos) != "":
+                                cmd.extend(["--y-override", str(y_pos)])
+                            if x_pos is not None and str(x_pos) != "":
+                                cmd.extend(["--x-override", str(x_pos)])
 
-                        res = subprocess.run(
-                            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=sub_env, cwd=BASE_DIR,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                        )
-                        if res.returncode != 0:
-                            err_out = res.stderr.strip() or res.stdout.strip() or "Proses override timemark gagal"
-                            _log(f"Manual edit error on {in_cand}: {err_out}")
-                            self._json({"ok": False, "error": err_out}, 500)
-                            return
+                            res = subprocess.run(
+                                cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=sub_env, cwd=BASE_DIR,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                            )
+                            if res.returncode != 0:
+                                err_out = res.stderr.strip() or res.stdout.strip() or "Proses override timemark gagal"
+                                _log(f"Manual edit error on {in_cand}: {err_out}")
+                                self._json({"ok": False, "error": err_out}, 500)
+                                return
 
                         unedit_f = out_target + ".unedited"
                         if os.path.isfile(unedit_f):
@@ -5066,27 +5093,39 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         else:
                             continue
 
-                    cmd = make_script_cmd("edit_timemark_ide1.py", [
-                        "--input", in_cand,
-                        "--single-out", out_target,
-                        "--detector", detector
-                    ])
-                    if p_date:
-                        cmd.extend(["--date", p_date])
-                    if erase_behind:
-                        cmd.append("--erase-behind-box")
-                    if y_pos is not None and str(y_pos) != "":
-                        cmd.extend(["--y-override", str(y_pos)])
-                    if x_pos is not None and str(x_pos) != "":
-                        cmd.extend(["--x-override", str(x_pos)])
+                    used_daemon = _try_daemon_process_image({
+                        "image_path": in_cand,
+                        "output_path": out_target,
+                        "timemark_text": p_date,
+                        "y_override": int(y_pos) if y_pos is not None and str(y_pos) != "" else None,
+                        "x_override": int(x_pos) if x_pos is not None and str(x_pos) != "" else None,
+                        "detector": detector,
+                        "erase_behind_box": erase_behind,
+                    })
+                    if not used_daemon:
+                        cmd = make_script_cmd("edit_timemark_ide1.py", [
+                            "--input", in_cand,
+                            "--single-out", out_target,
+                            "--detector", detector
+                        ])
+                        if p_date:
+                            cmd.extend(["--date", p_date])
+                        if erase_behind:
+                            cmd.append("--erase-behind-box")
+                        if y_pos is not None and str(y_pos) != "":
+                            cmd.extend(["--y-override", str(y_pos)])
+                        if x_pos is not None and str(x_pos) != "":
+                            cmd.extend(["--x-override", str(x_pos)])
 
-                    res_run = subprocess.run(
-                        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=sub_env, cwd=BASE_DIR,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                    )
+                        res_run = subprocess.run(
+                            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=sub_env, cwd=BASE_DIR,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                        )
+                    else:
+                        res_run = None
 
                     if not os.path.isfile(out_target):
-                        err_msg = res_run.stderr.strip() or res_run.stdout.strip() or "Gagal membuat berkas timemark hasil edit."
+                        err_msg = ((res_run.stderr.strip() or res_run.stdout.strip()) if res_run else "") or "Gagal membuat berkas timemark hasil edit."
                         _log(f"Manual edit failed on {out_target}: {err_msg}")
                         self._json({"ok": False, "error": err_msg}, 500)
                         return
@@ -7517,7 +7556,7 @@ def main():
         _log(traceback.format_exc())
         print(f"CRASH: {e}")
     finally:
-        _stop_timemark_resident_daemon()
+        _cleanup_on_exit()
         global _storage_lock_fd
         if _storage_lock_fd is not None:
             try:

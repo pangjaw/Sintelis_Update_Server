@@ -2185,6 +2185,68 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     }
   };
 
+  // Hapus Objek/Tulisan Lama Langsung di Belakang Posisi Kotak Kartu (1 Foto via Daemon GPU)
+  const handleEraseBehindCard = async (asset, photoName, photoObj) => {
+    const targetKey = `${asset.relDir}/${photoName}`;
+    const normKey = targetKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const localCoord = photoCoordsMap[targetKey] || photoCoordsMap[normKey];
+    const xPos = Number(localCoord?.x ?? photoObj?.meta?.xPos ?? 14);
+    const yPos = Number(localCoord?.y ?? photoObj?.meta?.yPos ?? 220);
+
+    let dateText = photoObj?.meta?.dateText || asset.dateText || '';
+    if (!photoObj?.meta?.dateText && asset.dateText) {
+      if (photoName === '50.jpg') dateText = helperCalculateDate(asset.dateText, '50');
+      else if (photoName === '100.jpg') dateText = helperCalculateDate(asset.dateText, '100');
+    }
+
+    setActionLoadingKeys(prev => ({ ...prev, [targetKey]: true }));
+    try {
+      const res = await fetch('/api/timemark/manual-edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseExportDir: exportDir,
+          rawRelPath: targetKey,
+          dateText: dateText.trim(),
+          xPos,
+          yPos,
+          applyToFolder: false,
+          saveOnly: false,
+          processImmediately: true,
+          eraseBehindBox: true,
+          detector: activeDetector,
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setFeedback({ type: 'success', text: `✓ Objek/tanggal lama pada ${photoName} berhasil dihapus via LaMa AI!` });
+        refreshSinglePhotoCard(targetKey, {
+          targetKey,
+          xPos,
+          yPos,
+          dateText: dateText.trim(),
+          outputUrl: data.outputUrl,
+          cleanUrl: data.cleanUrl,
+          ocrFailed: false,
+          needCorrection: false,
+          manualEdit: true,
+          baked: data.baked !== undefined ? Boolean(data.baked) : false,
+          detector: 'lama_ai',
+        });
+      } else {
+        alert('Gagal menghapus objek: ' + (data.error || 'Terjadi kesalahan'));
+      }
+    } catch (err) {
+      alert('Galat hapus objek: ' + err.message);
+    } finally {
+      setActionLoadingKeys(prev => {
+        const next = { ...prev };
+        delete next[targetKey];
+        return next;
+      });
+    }
+  };
+
   // Instant Merge PDF Per Row Handler
   const handleMergeRow = async (asset) => {
     setMergingRel(asset.relDir);
@@ -3630,6 +3692,32 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                           >
                             <span>{isActionLoading ? '⏳' : getDetectorInfo(activeDetector).icon}</span>
                             <span>{isActionLoading ? 'Memproses...' : getDetectorInfo(activeDetector).shortLabel}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleEraseBehindCard(asset, photoName, photoObj)}
+                            disabled={isActionLoading}
+                            style={{
+                              padding: '0.4rem 0.55rem',
+                              background: 'rgba(239, 68, 68, 0.16)',
+                              color: '#fca5a5',
+                              border: '1px solid rgba(239, 68, 68, 0.45)',
+                              borderRadius: '6px',
+                              cursor: isActionLoading ? 'not-allowed' : 'pointer',
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '0.25rem',
+                              whiteSpace: 'nowrap',
+                              transition: 'all 0.2s'
+                            }}
+                            title="Hapus tanggal lama/objek tepat di posisi kotak tanggal kartu ini via LaMa AI"
+                          >
+                            <span>🧹</span>
+                            <span>Hapus</span>
                           </button>
 
                           <button

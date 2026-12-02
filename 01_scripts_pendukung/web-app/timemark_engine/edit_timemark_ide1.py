@@ -1938,11 +1938,15 @@ def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int, arr=None) -
         deadline = time.time() + 5.0
         while True:
             status, data = _daemon_post("/ocr", {"image_path": str(image_path), "w": w, "h": h})
-            if status == 200 and data.get("ok") and data.get("box"):
-                box = tuple(data["box"])
-                full_box = tuple(data["full_box"]) if data.get("full_box") else box
-                _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
-                return box, "stage_paddle_ocr", full_box
+            if status == 200 and isinstance(data, dict):
+                if data.get("ok") and data.get("box"):
+                    box = tuple(data["box"])
+                    full_box = tuple(data["full_box"]) if data.get("full_box") else box
+                    _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
+                    return box, "stage_paddle_ocr", full_box
+                # Daemon hidup & merespons valid bahwa tanggal tidak ditemukan -> jangan spawn subproses!
+                _PADDLE_CACHE[k] = (None, "stage_fallback", None)
+                return None, "stage_fallback", None
             if status == 503 and time.time() < deadline:
                 time.sleep(0.5)
                 continue
@@ -1964,6 +1968,9 @@ def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int, arr=None) -
                 full_box = tuple(data["full_box"]) if data.get("full_box") else box
                 _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
                 return box, "stage_paddle_ocr", full_box
+            if isinstance(data, dict) and data.get("error") == "date_not_found":
+                _PADDLE_CACHE[k] = (None, "stage_fallback", None)
+                return None, "stage_fallback", None
     except Exception:
         pass
     return None, "stage_paddle_not_found", None
@@ -1976,13 +1983,11 @@ _DAEMON_DISABLED = False
 _DAEMON_STATS = {"ok": 0, "fallback": 0}
 
 
-def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False) -> str | None:
+def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None) -> str | None:
     """Proses 1 foto lewat resident daemon (session CUDA sudah warm). None = harus jalan lokal."""
     global _DAEMON_DISABLED
     if _DAEMON_DISABLED:
         return None
-    if erase_behind_box:
-        return None  # Mode hapus objek di belakang tanggal selalu diproses lokal
     if detector == "google_vision":
         return None  # menunggu prompt stdin kuota — tidak bisa di daemon
     payload = {
@@ -1995,7 +2000,16 @@ def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_o
         "ignore_manual": bool(ignore_manual),
         "consensus_gy1": consensus_gy1,
         "is_collage": bool(is_collage),
+        "erase_behind_box": bool(erase_behind_box),
     }
+    # Fase 2: box hasil Fase 1 dikirim agar LaMa tidak memicu OCR ulang.
+    # precomputed_stage="stage_fallback" (tanpa box) = Fase 1 sudah memastikan
+    # tanggal tidak terbaca; Fase 2 tidak perlu mengulang OCR.
+    if precomputed_box is not None or precomputed_stage == "stage_fallback":
+        payload["precomputed_box"] = list(precomputed_box) if precomputed_box is not None else None
+        payload["precomputed_stage"] = precomputed_stage or "stage_paddle_ocr"
+        if precomputed_full_box is not None:
+            payload["precomputed_full_box"] = list(precomputed_full_box)
     # Retry singkat: daemon bisa belum siap (warming_up) atau baru restart.
     deadline = time.time() + 6.0
     while True:
@@ -2021,28 +2035,58 @@ def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_o
     return None
 
 
-# ─── Process Single Image ───
-def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False, erase_behind_box: bool = False) -> str:
-    global CURRENT_DETECTOR
-    image_path = Path(image_path)
-    output_path = Path(output_path)
-    actual_input_path = image_path
-    if "03_photos_export" in str(image_path) or "03_export_foto" in str(image_path):
-        try:
+# ─── Fase 1 / Fase 2 shared helpers (single source of truth) ───
+def _resolve_cropped_temp_path(image_path: Path) -> Path:
+    """Kembalikan path foto hasil crop Step 1.5 (03_photos_cropped_temp) bila ada.
+
+    `process_image()` dan Fase 1 wajib memakai resolusi yang SAMA, kalau tidak
+    OCR Fase 1 membaca dimensi foto asli sementara LaMa Fase 2 memakai foto
+    crop — box jadi meleset pada foto kolase.
+    """
+    try:
+        image_path = Path(image_path)
+        if "03_photos_export" in str(image_path) or "03_export_foto" in str(image_path):
             parts = Path(image_path).parts
-            folder_name = "03_photos_export" if "03_photos_export" in parts else ("03_export_foto" if "03_export_foto" in parts else None)
+            folder_name = "03_photos_export" if "03_photos_export" in parts else (
+                "03_export_foto" if "03_export_foto" in parts else None)
             if folder_name:
                 idx = parts.index(folder_name)
-                rel_p = Path(*parts[idx+1:])
+                rel_p = Path(*parts[idx + 1:])
                 root_dir = Path(*parts[:idx]) if idx > 0 else Path(".")
-                # Cek kandidat cropped temp di root ekspor yang sama terlebih dahulu
                 cand_temp = root_dir / "03_photos_cropped_temp" / rel_p
                 if not cand_temp.exists():
                     cand_temp = Path("03_photos_cropped_temp") / rel_p
                 if cand_temp.exists():
-                    actual_input_path = cand_temp
-        except Exception:
-            pass
+                    return cand_temp
+    except Exception:
+        pass
+    return Path(image_path)
+
+
+def _snap_ocr_left_margin(p_box, w: int):
+    """Snap tepi kiri box OCR ke margin standar (std_x1) agar nama hari tidak ganda.
+
+    Dipakai jalur 1-fase (`process_image`) DAN Fase 1 agar hasil OCR GPU
+    identik dengan alur lama.
+    """
+    if p_box is None or w <= 0:
+        return p_box
+    try:
+        std_x1 = max(4, int(w * 0.047))
+        px1, py1, px2, py2 = p_box
+        if px1 > std_x1 and px1 < int(w * 0.35):
+            return (std_x1, py1, max(px2, std_x1 + int(w * BOX_WIDTH_RATIO)), py2)
+        return tuple(p_box)
+    except Exception:
+        return p_box
+
+
+# ─── Process Single Image ───
+def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None) -> str:
+    global CURRENT_DETECTOR
+    image_path = Path(image_path)
+    output_path = Path(output_path)
+    actual_input_path = _resolve_cropped_temp_path(image_path)
 
     img_orig = Image.open(actual_input_path).convert("RGB")
     w, h = img_orig.size
@@ -2093,7 +2137,10 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         # Virtual Layer: jangan membakar teks ke output. Simpan basis bersih ke
         # output_path agar Galeri dapat menggeser kotak timemark (baked=False).
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        img_clean.save(output_path, quality=95, subsampling=0)
+        if clean_path != output_path:
+            shutil.copy2(clean_path, output_path)
+        else:
+            img_clean.save(output_path, quality=95, subsampling=0)
 
         unedit_f = output_path.with_suffix(output_path.suffix + ".unedited")
         if unedit_f.exists():
@@ -2172,16 +2219,28 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
 
     # Prioritas 2: Deteksi otomatis (Google Vision / PaddleOCR)
     else:
-        if True:
+        if precomputed_box is not None or precomputed_stage == "stage_fallback":
+            # Fase 2 eksekusi 2-fase: box sudah final dari Fase 1 (OCR GPU).
+            # Deteksi dilewati sepenuhnya; stage asli dipertahankan agar meta.json
+            # tidak menyamar sebagai stage_0_override.
+            if precomputed_box is not None:
+                # Idempoten: bila Fase 1 sudah snap, px1 == std_x1 sehingga tidak berubah.
+                initial_box = _snap_ocr_left_margin(tuple(int(v) for v in precomputed_box), w)
+                initial_stage = precomputed_stage or "stage_paddle_ocr"
+            else:
+                initial_box = None
+                initial_stage = "stage_fallback"
+            if precomputed_full_box is not None:
+                full_watermark_box = tuple(int(v) for v in precomputed_full_box)
+            if initial_stage.startswith("stage_fallback"):
+                ocr_failed = True
+        elif True:
             full_watermark_box = None
             if eff_detector in ("paddle_ocr", "lama_ai", "timpa_tanggal"):
                 p_box, p_stage, p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h, arr_orig)
                 if p_box is not None:
-                    # Snapping px1 to standard margin (14px) prevents duplicate day name
-                    std_x1 = max(4, int(w * 0.047))
-                    px1, py1, px2, py2 = p_box
-                    if px1 > std_x1 and px1 < int(w * 0.35):
-                        p_box = (std_x1, py1, max(px2, std_x1 + int(w * BOX_WIDTH_RATIO)), py2)
+                    # Snapping px1 to standard margin prevents duplicate day name
+                    p_box = _snap_ocr_left_margin(p_box, w)
                     initial_box = p_box
                     initial_stage = p_stage
                     if p_full is not None:
@@ -2243,11 +2302,11 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 initial_box, initial_stage = (p_box, p_stage) if p_box is not None else (None, "stage_fallback")
                 ocr_failed = p_box is None
 
-            box, stage = initial_box, initial_stage
-            # Simpan hasil deteksi ke 0.txt / 50.txt / 100.txt hanya untuk deteksi langsung
-            # atau manual override. stage_consensus_sibling dilarang menulis .txt palsu (C3).
-            if stage not in ("stage_fallback", "stage_consensus_sibling") and box is not None:
-                _write_yolo_label(image_path, (w, h), box)
+        box, stage = initial_box, initial_stage
+        # Simpan hasil deteksi ke 0.txt / 50.txt / 100.txt hanya untuk deteksi langsung
+        # atau manual override. stage_consensus_sibling dilarang menulis .txt palsu (C3).
+        if stage not in ("stage_fallback", "stage_consensus_sibling") and box is not None:
+            _write_yolo_label(image_path, (w, h), box)
 
     detector_meta = {
         "stage": initial_stage,
@@ -2847,15 +2906,6 @@ def main(override_args=None):
         fkey = _folder_key_from_path(rel, input_dir)
         consensus_gy1 = folder_consensus.get(fkey) if fkey else None
 
-        asset_folder_key = (btp, category, identifier, tim_n)
-        if asset_folder_key != current_asset_folder:
-            if current_asset_folder is not None:
-                print(f"  └── [OK] Folder selesai diproses\n", flush=True)
-            current_asset_folder = asset_folder_key
-            asset_folder_count += 1
-            print(f"[{idx_jpg}/{total_all_jpgs}] 📁 [Folder #{asset_folder_count}] {btp}/{category}/{identifier} (Tim {tim_n})", flush=True)
-            print(f"  ├── Target Timemark : {timemark_text}", flush=True)
-
         is_coll = str(rel).replace('\\', '/').lower() in cropped_collages_set
         erase_behind = bool(getattr(args, "erase_behind_box", False))
         # Ditunda: foto dikerjakan setelah loop, 2 folder aset sekaligus.
@@ -2876,41 +2926,157 @@ def main(override_args=None):
             "identifier": identifier,
             "photo": photo_name,
             "asset_key": asset_key,
+            "tim_n": tim_n,
         })
 
-    if current_asset_folder is not None:
-        print(f"  └── [OK] Folder selesai diproses\n", flush=True)
+    # ─── Eksekusi Step 4: 2 worker paralel lintas folder aset dengan progres real-time ───
+    _print_lock = threading.Lock()
+    _done_counter = [0]
+    _total_pending = len(pending_jobs)
 
-    # ─── Eksekusi Step 4: 2 worker paralel lintas folder aset ───
+    if pending_jobs:
+        _groups = {}
+        for job in pending_jobs:
+            _groups.setdefault(str(job["dst"].parent), []).append(job)
+        print(f"[Step 4] Memproses {_total_pending} foto dalam {len(_groups)} folder ({skipped_edited} dilewati)...", flush=True)
+
+        # ══ FASE 1: seluruh OCR GPU diselesaikan lebih dulu ══
+        # Box hasil OCR dikumpulkan, lalu dikirim ke Fase 2 sebagai precomputed_box
+        # agar LaMa tidak memicu OCR ulang (dan tidak bentrok VRAM dengan OCR).
+        _ocr_jobs = [j for j in pending_jobs
+                     if j["y"] is None and CURRENT_DETECTOR in ("paddle_ocr", "lama_ai", "timpa_tanggal")]
+        if _ocr_jobs:
+            print(f"[OCR 0/{len(_ocr_jobs)}] Mulai deteksi OCR (GPU)…", flush=True)
+            _ocr_done = [0]
+
+            def _phase1(job):
+                try:
+                    # Resolve 03_photos_cropped_temp dulu: OCR Fase 1 harus melihat
+                    # foto yang SAMA dengan yang nanti dipakai LaMa di Fase 2.
+                    _src = _resolve_cropped_temp_path(Path(job["src"]))
+                    with Image.open(_src) as _im:
+                        _w, _h = _im.size
+                    # Decode hanya berguna bila OCR jalan in-process. Lewat HTTP
+                    # daemon, array dibuang -> jangan decode JPEG 2x (Task 2).
+                    _arr = None
+                    if _IN_PROCESS_OCR_FN is not None:
+                        import cv2 as _cv2
+                        _arr = _cv2.imdecode(np.fromfile(str(_src), dtype=np.uint8), _cv2.IMREAD_COLOR)
+                    _box, _stage, _full = detect_timemark_via_paddle_ocr(_src, _w, _h, _arr)
+                    if _box is not None:
+                        _box = _snap_ocr_left_margin(_box, _w)
+                    if _box is not None and _stage not in ("stage_fallback", "stage_consensus_sibling"):
+                        _write_yolo_label(job["src"], (_w, _h), _box)
+                        if _src != Path(job["src"]):
+                            _write_yolo_label(_src, (_w, _h), _box)
+                    job["pre_box"] = _box
+                    job["pre_stage"] = _stage
+                    job["pre_full"] = _full
+                    return True
+                except Exception as _e:
+                    job["pre_box"] = None
+                    job["pre_stage"] = "stage_fallback"
+                    job["pre_full"] = None
+                    return False
+
+            def _phase1_group(group):
+                for job in group:
+                    _ok = _phase1(job)
+                    with _print_lock:
+                        _ocr_done[0] += 1
+                        _n = _ocr_done[0]
+                        _mark = "✓" if _ok and job.get("pre_box") else ("~" if _ok else "✗")
+                        print(f"[OCR {_n}/{len(_ocr_jobs)}] {_mark} {job['btp']}/{job['category']}/"
+                              f"{job['identifier']}/{job['photo']} -> [{job.get('pre_stage')}]", flush=True)
+                        print(json.dumps({"type": "ocr_progress", "done": _n,
+                                          "total": len(_ocr_jobs)}), flush=True)
+
+            if len(_ocr_jobs) > 1 and not args.single_out:
+                from concurrent.futures import ThreadPoolExecutor
+                _ocr_groups = {}
+                for _j in _ocr_jobs:
+                    _ocr_groups.setdefault(str(_j["dst"].parent), []).append(_j)
+                with ThreadPoolExecutor(max_workers=2) as _ex1:
+                    list(_ex1.map(_phase1_group, _ocr_groups.values()))
+            else:
+                _phase1_group(_ocr_jobs)
+
+            # ── Barrier konsensus saudara ──
+            # Dijalankan SETELAH semua label Fase 1 tertulis, agar foto gagal OCR
+            # bisa meminjam box saudara yang baru saja terdeteksi.
+            _resolved = 0
+            for job in _ocr_jobs:
+                if job.get("pre_box") is not None:
+                    continue
+                try:
+                    _src = _resolve_cropped_temp_path(Path(job["src"]))
+                    with Image.open(_src) as _im:
+                        _w, _h = _im.size
+                    _sib = _find_valid_sibling_box(job["src"], _src, job["dst"], _w, _h)
+                except Exception:
+                    _sib = None
+                if _sib is not None:
+                    job["pre_box"] = _sib
+                    job["pre_stage"] = "stage_consensus_sibling"
+                    job["pre_full"] = None
+                    _resolved += 1
+            if _resolved:
+                print(f"[OCR] {_resolved} foto memakai box konsensus saudara.", flush=True)
+            print(f"[OCR {len(_ocr_jobs)}/{len(_ocr_jobs)}] Fase 1 selesai — memulai LaMa…", flush=True)
+
     def _run_job(job):
         try:
             stage = _daemon_process(
                 job["src"], job["dst"], job["timemark_text"], job["y"], job["x"],
                 job["consensus"], job["is_coll"], CURRENT_DETECTOR,
-                getattr(args, 'ignore_manual', False), erase_behind_box=job["erase"])
+                getattr(args, 'ignore_manual', False), erase_behind_box=job["erase"],
+                precomputed_box=job.get("pre_box"),
+                precomputed_stage=job.get("pre_stage"),
+                precomputed_full_box=job.get("pre_full"))
             if stage is None:
                 stage = process_image(
                     job["src"], job["dst"], job["timemark_text"], job["y"], job["x"],
                     schedule_lookup, job["asset_key"], job["consensus"],
                     is_collage=job["is_coll"], detector=CURRENT_DETECTOR,
                     ignore_manual=getattr(args, 'ignore_manual', False),
-                    erase_behind_box=job["erase"])
+                    erase_behind_box=job["erase"],
+                    precomputed_box=job.get("pre_box"),
+                    precomputed_stage=job.get("pre_stage"),
+                    precomputed_full_box=job.get("pre_full"))
             return stage, None
         except Exception as _e:
             return None, _e
 
     def _run_group(group):
-        return [(job,) + _run_job(job) for job in group]
+        group_results = []
+        first = group[0]
+        for job in group:
+            st_res, exc_res = _run_job(job)
+            group_results.append((job, st_res, exc_res))
+            with _print_lock:
+                _done_counter[0] += 1
+                done_n = _done_counter[0]
+                if exc_res is not None:
+                    print(f"[LaMa {done_n}/{_total_pending}] ❌ {first['btp']}/{first['category']}/{first['identifier']}/{job['photo']} gagal: {exc_res}", flush=True)
+                else:
+                    print(f"[LaMa {done_n}/{_total_pending}] ✓ {first['btp']}/{first['category']}/{first['identifier']}/{job['photo']} -> [{st_res}]", flush=True)
+                    print(json.dumps({
+                        "type": "stage",
+                        "file": str(job["rel"]),
+                        "stage": st_res,
+                        "asset_type": job["category"],
+                        "detail": job["identifier"],
+                        "photo": job["photo"]
+                    }), flush=True)
+        return group_results
 
     if pending_jobs:
         if len(pending_jobs) > 1 and not args.single_out:
-            from concurrent.futures import ThreadPoolExecutor
-            groups = {}
-            for job in pending_jobs:
-                groups.setdefault(str(job["dst"].parent), []).append(job)
+            from concurrent.futures import ThreadPoolExecutor, as_completed
             results = []
             with ThreadPoolExecutor(max_workers=2) as ex:
-                for fut in [ex.submit(_run_group, g) for g in groups.values()]:
+                futs = [ex.submit(_run_group, g) for g in _groups.values()]
+                for fut in as_completed(futs):
                     results.extend(fut.result())
             results.sort(key=lambda r: r[0]["idx"])
         else:
@@ -2919,7 +3085,6 @@ def main(override_args=None):
         for job, stage, exc in results:
             rel = job["rel"]
             if exc is not None:
-                print(f"  │   ├── ❌ [ERROR] {job['photo']} gagal: {exc}", flush=True)
                 failed += 1
                 failed_files.append({
                     "file": str(rel),
@@ -2953,15 +3118,6 @@ def main(override_args=None):
                     "stage": stage,
                     "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 })
-            print(f"  │   ├── {job['photo']} -> [{stage}] Watermark diaplikasikan", flush=True)
-            print(json.dumps({
-                "type": "stage",
-                "file": str(rel),
-                "stage": stage,
-                "asset_type": job["category"],
-                "detail": job["identifier"],
-                "photo": job["photo"]
-            }), flush=True)
 
 
 

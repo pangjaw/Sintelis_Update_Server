@@ -180,6 +180,10 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
             ignore_manual = payload.get("ignore_manual", False)
             consensus_gy1 = payload.get("consensus_gy1")
             is_collage = payload.get("is_collage", False)
+            precomputed_box = payload.get("precomputed_box")
+            precomputed_stage = payload.get("precomputed_stage")
+            precomputed_full_box = payload.get("precomputed_full_box")
+            erase_behind_box = bool(payload.get("erase_behind_box", False))
 
             if not img_path or not os.path.exists(img_path):
                 self._json({"ok": False, "error": f"input file tidak ditemukan: {img_path}"}, 400)
@@ -202,7 +206,11 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
                     detector=detector,
                     ignore_manual=ignore_manual,
                     consensus_gy1=consensus_gy1,
-                    is_collage=is_collage
+                    is_collage=is_collage,
+                    erase_behind_box=erase_behind_box,
+                    precomputed_box=precomputed_box,
+                    precomputed_stage=precomputed_stage,
+                    precomputed_full_box=precomputed_full_box
                 )
                 dt = time.perf_counter() - t0
                 self._json({

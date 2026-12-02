@@ -4,19 +4,125 @@ import cv2
 
 # ponytail: minimal PaddleOCR 2.9.1 bridge
 _ocr = None
+_OCR_BACKEND = {"name": "", "reason": ""}
+
+
+def _setup_cuda_dlls():
+    """Daftarkan DLL CUDA/cuDNN dari paket pip `nvidia-*` ke search path Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import site
+        base_sites = list(site.getsitepackages())
+        user_site = getattr(site, "getusersitepackages", lambda: "")()
+        if user_site:
+            base_sites.append(user_site)
+        for sp in base_sites:
+            nvidia_dir = os.path.join(sp, "nvidia")
+            if not os.path.isdir(nvidia_dir):
+                continue
+            for entry in os.listdir(nvidia_dir):
+                bin_dir = os.path.join(nvidia_dir, entry, "bin")
+                if not os.path.isdir(bin_dir):
+                    continue
+                try:
+                    os.add_dll_directory(bin_dir)
+                except Exception:
+                    pass
+                if bin_dir not in os.environ.get("PATH", ""):
+                    os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+    except Exception:
+        pass
+
+
+def _onnx_model_paths():
+    """Path model ONNX OCR di SSD C: (dibuat oleh utilitas Task 1)."""
+    base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Sintelis", "models", "ocr")
+    return (os.path.join(base, "en_PP-OCRv3_det.onnx"),
+            os.path.join(base, "latin_PP-OCRv3_rec.onnx"))
+
+
+def _cuda_available():
+    try:
+        import onnxruntime as ort
+        return "CUDAExecutionProvider" in ort.get_available_providers()
+    except Exception:
+        return False
+
+
+def _session_on_cuda(ocr):
+    """True bila sesi ONNX PaddleOCR benar-benar memakai CUDAExecutionProvider."""
+    try:
+        for attr in ("text_detector", "text_recognizer"):
+            obj = getattr(ocr, attr, None)
+            pred = getattr(obj, "predictor", None)
+            sess = getattr(pred, "session", None) if pred is not None else None
+            if sess is None:
+                continue
+            if "CUDAExecutionProvider" not in sess.get_providers():
+                return False
+        return True
+    except Exception:
+        return False
+
 
 def get_ocr():
+    """PaddleOCR: coba GPU ONNX dulu (det+rec .onnx di SSD), fallback CPU MKLDNN.
+
+    Akurasi dijaga: pre/post-processing tetap milik PaddleOCR 2.9.1, sehingga
+    skala 4x/2x/1x + INTER_LANCZOS4 dan ROI separuh bawah tidak berubah.
+    """
     global _ocr
-    if _ocr is None:
-        from paddleocr import PaddleOCR
-        # MKLDNN + 4 thread CPU jauh lebih cepat dari default 1 thread, tanpa
-        # mengubah skala 4x/2x/1x + INTER_LANCZOS4 yang menjaga akurasi.
-        try:
-            _ocr = PaddleOCR(use_angle_cls=False, lang='id', show_log=False,
-                             enable_mkldnn=True, cpu_threads=4)
-        except TypeError:
-            _ocr = PaddleOCR(use_angle_cls=False, lang='id', show_log=False)
+    if _ocr is not None:
+        return _ocr
+
+    from paddleocr import PaddleOCR
+    det_onnx, rec_onnx = _onnx_model_paths()
+
+    # Mode backend bisa dipaksa lewat env: "gpu" | "cpu" (default: auto).
+    forced = (os.environ.get("SINTELIS_OCR_BACKEND", "") or "").strip().lower()
+    if forced == "cpu":
+        det_onnx = rec_onnx = ""
+
+    if os.path.isfile(det_onnx) and os.path.isfile(rec_onnx):
+        _setup_cuda_dlls()
+        if _cuda_available():
+            try:
+                # PaddleOCR 2.9.1 memaksa use_gpu=False lewat check_gpu() karena
+                # paddle terpasang versi CPU. Untuk jalur ONNX, bendera itu TIDAK
+                # relevan: ORT tetap membuat sesi CUDAExecutionProvider. Tanpa patch
+                # ini OCR diam-diam jatuh ke CPU (~4x lebih lambat).
+                import paddleocr.paddleocr as _pocr
+                if not getattr(_pocr, "_sintelis_gpu_patch", False):
+                    _pocr.check_gpu = lambda use_gpu: use_gpu
+                    _pocr._sintelis_gpu_patch = True
+                _ocr = PaddleOCR(use_angle_cls=False, lang='id', show_log=False,
+                                 use_onnx=True, use_gpu=True,
+                                 det_model_dir=det_onnx, rec_model_dir=rec_onnx)
+                _OCR_BACKEND.update(name="gpu_onnx", reason="cuda" if _session_on_cuda(_ocr) else "cuda_unverified")
+                return _ocr
+            except Exception as e:
+                _OCR_BACKEND.update(name="cpu_mkldnn", reason=f"gpu_onnx_error:{type(e).__name__}")
+        else:
+            _OCR_BACKEND.update(name="cpu_mkldnn", reason="no_cuda")
+    else:
+        _OCR_BACKEND.update(name="cpu_mkldnn", reason="onnx_missing")
+
+    # Fallback: MKLDNN + 4 thread CPU jauh lebih cepat dari default 1 thread.
+    try:
+        _ocr = PaddleOCR(use_angle_cls=False, lang='id', show_log=False,
+                         enable_mkldnn=True, cpu_threads=4)
+    except TypeError:
+        _ocr = PaddleOCR(use_angle_cls=False, lang='id', show_log=False)
+    if not _OCR_BACKEND["name"]:
+        _OCR_BACKEND.update(name="cpu_mkldnn", reason="default")
     return _ocr
+
+
+def ocr_backend():
+    """Info backend aktif untuk log/health (gpu_onnx / cpu_mkldnn)."""
+    get_ocr()
+    return dict(_OCR_BACKEND)
 
 MONTH_NAMES = r'(?:jan(?:uari)?|feb(?:ruari)?|mar(?:et)?|apr(?:il)?|mei|jun(?:i)?|jul(?:i)?|agu(?:stus)?|sep(?:tember)?|okt(?:ober)?|nov(?:ember)?|des(?:ember)?)'
 DAY_NAMES = r'(?:senin|selasa|rabu|kamis|jumat|sabtu|minggu|sen|sel|rab|kam|jum|sab|min)'

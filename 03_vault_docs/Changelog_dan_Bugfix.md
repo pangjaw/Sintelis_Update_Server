@@ -2,6 +2,104 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-02 - Selesai: Tombol "🧹 Hapus" Objek/Tanggal Langsung dari Kartu Foto (`GalleryPanel.jsx`) (Tahap C)
+
+Status: **Selesai & Terverifikasi (2/2 Task `[x]` di `PROGRESS.md`).**
+
+- **Fitur:** Menambahkan `handleEraseBehindCard()` dan tombol **`🧹 Hapus`** pada baris kontrol bawah setiap kartu foto di `GalleryPanel.jsx` (`applyToFolder: false`, `eraseBehindBox: true` ke `/api/timemark/manual-edit` via Resident Daemon GPU), sehingga user cukup menggeser kotak tanggal di kartu lalu klik **`🧹 Hapus`** tanpa membuka modal.
+- **Verifikasi:** `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` lulus (rc 0).
+
+## 2026-12-02 - Selesai: Percepatan "Hapus Objek/Tulisan Lama (LaMa AI)" Lewat Daemon GPU (Tahap C)
+
+Status: **Selesai & Terverifikasi (3/3 Task `[x]` di `PROGRESS.md`).** Daemon lama (`PID 8168`) dihentikan sebelum eksekusi.
+
+- **Gejala:** Klik *"Hapus & Proses LaMa AI"* (`eraseBehindBox`) di Editor Timemark Manual lambat (~15–25s/foto) karena `/api/timemark/manual-edit` mem-spawn `subprocess.run(edit_timemark_ide1.py)` per foto.
+- **Solusi diterapkan:**
+  1. `timemark_resident_service.py` (`/process_image`) menerima `erase_behind_box`; `edit_timemark_ide1.py` (`_daemon_process`) meneruskannya ke daemon dan mengganti double JPEG encode menjadi `shutil.copy2`.
+  2. `run_desktop_webview.py` menambahkan `_try_daemon_process_image()` untuk `/api/timemark/manual-edit` & `/api/timemark/process-single` dengan fallback `subprocess.run`.
+- **Verifikasi:** `verify_erase_behind_daemon.py` (2/2 PASS) & `py -3.11 -m py_compile` 3 berkas Python (rc 0).
+
+## 2026-12-02 - Selesai: Fix Bug `stage_paddle_not_found` & Spawn Subproses 15s Saat `date_not_found` (Tahap C)
+
+Status: **Selesai & Terverifikasi (2/2 Task `[x]` di `PROGRESS.md`).**
+
+- **Gejala:** Foto tanpa tanggal terbaca (`date_not_found`, ~0.3s di daemon GPU) memicu spawn subproses `paddle_worker.py` berulang (~14–17 detik/foto) dan tercatat sebagai `stage_paddle_not_found`.
+- **Solusi diterapkan:** Di `edit_timemark_ide1.py:1936-1975` (`detect_timemark_via_paddle_ocr`), HTTP `200` dengan `not data.get("box")` / `date_not_found` dari daemon (dan JSON `date_not_found` dari subproses) kini langsung di-cache dan dikembalikan sebagai `(None, "stage_fallback", None)` tanpa spawn ulang.
+- **Verifikasi:** `verify_paddle_not_found_fix.py` (2/2 PASS) & `py -3.11 -m py_compile edit_timemark_ide1.py` (rc 0).
+
+## 2026-12-02 - Analisa Lanjutan: 4 Gap Fase 1 OCR GPU (`cropped_temp`, `std_x1` Snap, Progress Bar, & Decode Ganda) (Tahap A)
+
+Status: **Tahap A selesai — rencana 4 Task `[ ]` ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
+
+- **Temuan audit kode pasca-eksekusi GPU OCR:**
+  1. `_phase1()` & barrier `_find_valid_sibling_box()` di `edit_timemark_ide1.py:2915-2967` belum me-resolve `03_photos_cropped_temp` seperti `process_image()` (`2030-2045`), berisiko salah skala untuk foto kolase.
+  2. Snapping margin kiri `std_x1` (`edit_timemark_ide1.py:2202-2206`) belum diterapkan di `_phase1()` / jalur `precomputed_box`.
+  3. `pipeline_runner.py:110-169` menyamakan `[OCR N/N]` dengan `100%` rentang Step 4 sehingga progress bar langsung penuh sebelum Fase 2 (`[LaMa]`) berjalan.
+  4. `_phase1()` (`2920`) melakukan `_cv2.imdecode` mubazir saat memanggil daemon `/ocr` via HTTP.
+  5. **Bug fatal `stage_paddle_not_found` (`edit_timemark_ide1.py:1940-1969`):** Saat daemon `/ocr` membalas HTTP `200` `{"ok": false, "error": "date_not_found"}` (`~0.3s`), kode tidak menanganinya dan jatuh ke `subprocess.run(paddle_worker.py)` (`~14–17s`/foto), lalu melaporkan `stage_paddle_not_found` alih-alih `stage_fallback`.
+- **Rencana perbaikan:** 4 Task di `PLAN.md` (helper `_resolve_cropped_temp_path` + `_snap_ocr_left_margin`, fix `stage_paddle_not_found` + hapus decode ganda CLI, bobot progres 40%/60% `OCR`/`LaMa`, dan uji otomatis).
+
+## 2026-12-02 - Selesai: Perbaikan 4 Gap Fase 1 OCR GPU (cropped_temp, std_x1 Snap, Progress Bar, Decode Ganda)
+
+Status: **Selesai & Terverifikasi (4/4 Task `[x]`).** `py_compile` 2 file rc 0; uji `verify_phase1_gaps.py` **25/25 PASS**; e2e daemon warm 3 foto rc 0.
+
+**File diubah:** `timemark_engine/edit_timemark_ide1.py`, `timemark_engine/pipeline_runner.py`.
+
+**Gap yang ditutup:**
+1. **`03_photos_cropped_temp` tidak di-resolve di Fase 1** — `process_image()` membaca foto hasil crop Step 1.5, sedangkan `_phase1()`/barrier membaca `job["src"]` (`03_export_foto`), sehingga dimensi foto kolase bisa beda dan box meleset. Diekstrak menjadi `_resolve_cropped_temp_path(image_path)` (single source of truth) dan dipakai di `process_image()`, `_phase1()`, serta barrier `_find_valid_sibling_box(job["src"], _src, ...)`. Label `.txt` ditulis ke `job["src"]` **dan** `_src` bila berbeda.
+2. **Snapping `std_x1` terlewat di jalur 2 fase** — snap `px1 → std_x1 = max(4, int(w*0.047))` (pencegah nama hari ganda) hanya ada di jalur 1-fase. Diekstrak menjadi `_snap_ocr_left_margin(p_box, w)` dan diterapkan di `_phase1()` serta di cabang `precomputed_box` (idempoten, jadi tidak mengubah box yang sudah benar).
+3. **Progress bar mentok 100% di akhir Fase 1** — `prog_re` diperluas menangkap group label (`OCR`/`LaMa`/lainnya); `[OCR i/N]` dipetakan ke **0–40%** dan `[LaMa i/N]` ke **40–100%** dari rentang step. Format `[PROGRESS] i/N` dan `[i/N]` lama tetap **0–100%** (Zero Regression step PDF). Regex tidak lagi salah menangkap `[INFO] 3/4`, `[Step 4] Memproses 9 foto`, atau `[Reset] 2/3 folder`.
+4. **Decode JPEG mubazir di `_phase1()`** — decode array hanya dilakukan bila OCR in-process (`_IN_PROCESS_OCR_FN is not None`); pada jalur HTTP daemon `arr=None` sehingga tidak ada decode ganda.
+
+**Hasil uji:**
+- `verify_phase1_gaps.py`: 25/25 PASS (resolusi cropped_temp 3 kasus, snap 6 kasus + idempotensi, pemetaan progres 9 kasus, inspeksi statis `_phase1`/barrier 5 kasus).
+- `verify_phase1_e2e.py` (daemon warm, `7. JULI`, 3 foto): wall **14.4 s**, urutan `[OCR 0/3]…[OCR 3/3]` → `[LaMa 1/3]…[LaMa 3/3]`, stages `{stage_paddle_ocr: 2, stage_fallback_skipped: 1}`, tanpa `stage_0_override`.
+- Backup sebelum perubahan: `%TEMP%\opencode\plan_phase1_gaps_before_20261202_142507\`.
+
+**Catatan:** `0.jpg` menghasilkan `stage_paddle_not_found` → `stage_fallback_skipped` karena memang tanpa tanggal tercetak (sama seperti sebelumnya, bukan regresi).
+
+## 2026-12-02 - Selesai: PaddleOCR ke GPU (ONNX CUDA) & Eksekusi 2 Fase Step 4 (Tahap B/C)
+
+Status: **Selesai & Terverifikasi (5/5 Task `[x]` di `PROGRESS.md`).** `py -3.11 -m py_compile` 4 file rc 0; uji scratch `verify_paddle_ocr_gpu.py` **10/10 PASS**.
+
+**File diubah:** `timemark_engine/paddle_worker.py`, `timemark_engine/edit_timemark_ide1.py`, `timemark_engine/timemark_resident_service.py`, `timemark_engine/pipeline_runner.py`.
+
+**Solusi yang diterapkan:**
+1. **Konversi ONNX (Task 1):** `paddle2onnx 2.1.0` menolak `paddlepaddle 2.6.2` (`ValueError: ... should not be less than 3.0.0.dev...`), jadi dipasang `paddle2onnx==1.3.1` (API `paddle2onnx.convert.export(...)`, bukan `paddle2onnx.convert(...)` yang kini berupa modul). Hasil: `%LOCALAPPDATA%\Sintelis\models\ocr\en_PP-OCRv3_det.onnx` + `latin_PP-OCRv3_rec.onnx` (opset 11, auto-upgrade), keduanya termuat di `CUDAExecutionProvider` (butuh `os.add_dll_directory` ke DLL `nvidia-*` pip).
+2. **`paddle_worker.py` (Task 2):** `get_ocr()` mencoba `PaddleOCR(use_onnx=True, use_gpu=True, det_model_dir=<onnx>, rec_model_dir=<onnx>)` → fallback CPU MKLDNN (`cpu_threads=4`) bila `.onnx`/CUDA tidak ada. **Kunci utama:** `paddleocr.check_gpu()` memaksa `use_gpu=False` karena paddle terpasang versi CPU, sehingga ORT diam-diam memakai `CPUExecutionProvider` (~4× lebih lambat). Ditambal `_pocr.check_gpu = lambda use_gpu: use_gpu` (sekali, idempoten) + verifikasi sesi via `_session_on_cuda()`. Switch env `SINTELIS_OCR_BACKEND=cpu|gpu` untuk A/B; `ocr_backend()` melaporkan `gpu_onnx`/`cpu_mkldnn`.
+3. **`precomputed_box` (Task 3):** `process_image()`, `_daemon_process()`, dan endpoint `/process_image` menerima `precomputed_box`/`precomputed_stage`/`precomputed_full_box`. Deteksi dilewati total, `meta.json` tetap `stage_paddle_ocr`/`stage_consensus_sibling` (bukan `stage_0_override`). `stage_fallback` juga dikirim agar Fase 2 tidak mengulang OCR sia-sia.
+4. **Alur 2 fase (Task 4):** `main()` Step 4 memisahkan job OCR (Fase 1, progres `[OCR i/N]`, tulis `.txt`, 2 worker per folder aset) → **barrier `_find_valid_sibling_box()`** → Fase 2 LaMa/`timpa_tanggal` (progres `[LaMa i/N]`) memakai box hasil Fase 1. OCR dan LaMa tidak lagi berebut VRAM 3 GB GTX 1050.
+5. **`pipeline_runner.py`:** `prog_re` diperluas agar `[OCR i/N]`/`[LaMa i/N]` ikut menggerakkan progress bar UI (label `[i/N]` dan `[PROGRESS] i/N` lama tetap dikenali).
+
+**Hasil ukur (GTX 1050 3 GB, `onnxruntime-gpu 1.18.0`, CUDA 11.8):**
+- OCR GPU median **117 ms** (8 sampel; 78–357 ms) vs CPU MKLDNN sebelumnya ~400–760 ms.
+- 300×300: **66 ms** vs 254 ms CPU; 3048×3048: **188 ms** vs 756 ms (~4×).
+- Akurasi identik: box `[20, 243, 107, 254]` pada `50.jpg` (GPU == CPU); `0.jpg` tetap `date_not_found`.
+- Batch 6 foto 2 fase: **3.15 s/foto**, `meta.json` hanya `stage_paddle_ocr`, `Ringkasan Step 4: 6 berhasil, 0 dilewati, 0 gagal`.
+
+**Catatan operasional:** daemon `58253` harus di-restart setiap kali kode engine berubah (kode lama tetap di memori). Step 4 pada data asli `IMO\2026\6. JUNI` **dijalankan ulang oleh User**, bukan agent.
+
+## 2026-12-02 - Analisa: Pemindahan PaddleOCR ke GPU (`onnxruntime-gpu`) & Eksekusi 2 Fase Step 4 (Tahap A)
+
+Status: **Tahap A selesai — rencana implementasi (5 Task `[ ]`) ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
+
+- **Temuan sistem & kode:**
+  1. `paddlepaddle 2.6.2` yang terpasang adalah CPU-only (`cuda: False`), sementara `onnxruntime-gpu 1.18.0` + CUDA `11.8` / cuDNN `8.9.5` sudah aktif di `NVIDIA GeForce GTX 1050` (3.072 MiB VRAM).
+  2. Inspeksi `paddleocr/tools/infer/utility.py` (`create_predictor`) menunjukkan `PaddleOCR 2.9.1` sudah mendukung native `use_onnx=True, use_gpu=True` memakai `CUDAExecutionProvider`.
+  3. Model bobot (`en_PP-OCRv3_det_infer` & `latin_PP-OCRv3_rec_infer`) di `C:\Users\dikarm\.paddleocr\whl\` dapat dikonversi via `paddle2onnx` ke SSD `C:` lalu dijalankan dalam arsitektur **2 Fase berurutan** (Fase 1 semua OCR GPU + barrier *sibling consensus* → Fase 2 semua LaMa GPU via `precomputed_box`).
+- **Rencana perbaikan:** 5 Task di `PLAN.md` (konversi ONNX, dukungan GPU ONNX + fallback di `paddle_worker.py`, `precomputed_box` di daemon/`process_image`, alur 2 fase di `edit_timemark_ide1.py`, serta uji akurasi/benchmark/VRAM).
+
+## 2026-12-02 - Selesai: Cleanup Subproses Saat Close App & Streaming Progres Real-Time Step 4 (Tahap C)
+
+Status: **Selesai & Terverifikasi (4/4 Task `[x]` di `PROGRESS.md`).**
+
+- **Gejala:** (1) Menutup jendela WebView saat Step 4 berjalan meninggalkan subproses `edit_timemark_ide1.py` yatim (`PID 6132`, `PID 25444`) tetap aktif di background; (2) Konsol Step 4 langsung melompat ke `100%` (`[1234/1236]`) di detik ke-4 lalu hening memunculkan pengingat `⏳ Step 4 ... masih berjalan…` tiap 15 detik selama worker berjalan.
+- **Solusi diterapkan:**
+  1. `pipeline_runner.cancel_pipeline()` kini menghentikan seluruh pohon proses (`taskkill /F /T /PID` + fallback `terminate()`/`kill()`) dan dipanggil otomatis oleh `_cleanup_on_exit()` di `run_desktop_webview.py` (`atexit` + blok `finally:` `main()`).
+  2. `edit_timemark_ide1.py` kini hanya mencetak 1 baris ringkasan antrean di awal, lalu mencetak `[done/total]` dan hasil tiap foto secara *real-time* lewat `as_completed()` + `_print_lock` saat worker berjalan.
+  3. `pipeline_runner.py` memperluas `_wait_daemon_ready(90)` untuk mencakup `"timpa_tanggal"`.
+- **Verifikasi:** `py -3.11 -m py_compile` (`pipeline_runner.py`, `run_desktop_webview.py`, `edit_timemark_ide1.py`) & `verify_cleanup_and_progress.py` lulus seluruhnya.
+
 ## 2026-12-02 - Analisa Step 4 (Performa + Skip Edited), Tata Ulang UI/Font Folder, & Sinkronisasi Timpa PDF (Tahap A)
 
 Status: **Tahap A selesai — rencana gabungan (8 Task `[ ]`) ditulis ke `PLAN.md` & `PROGRESS.md`, belum ada kode produksi diubah.**
