@@ -2,20 +2,29 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
-## 2026-12-02 - Analisa: Update Menu "🗓️ Ganti Tanggal Foto" Agar Berfungsi Penuh Memakai Mode LaMa GPU (Tahap A)
+## 2026-12-02 - Selesai: Perbaikan Akurasi LaMa GPU "Ganti Tanggal Foto" & Default Output `04_photos_edited` (Tahap C)
 
-Status: **Tahap A selesai — `PLAN.md` & `PROGRESS.md` (3 Task `[ ]`) ditulis, belum ada kode produksi diubah.**
+Status: **Selesai & Terverifikasi (4/4 Task `[x]` di `PROGRESS.md`).**
 
-- **Gejala:** Menu **`🗓️ Ganti Tanggal Foto`** (`BatchDateEditorPanel.jsx`) tidak menghasilkan foto bertanggal baru saat memakai mode **LaMa AI** dan berjalan sangat lambat (subprocess per foto) tanpa progres.
-- **Akar Masalah:**
-  1. **Virtual Layer kosong pada output fisik (`edit_timemark_ide1.py:2135-2146, 2471-2509`):** Mode `paddle_ocr`/`lama_ai` dan `erase_behind_box` hanya menyimpan foto bersih tanpa teks (`clean.jpg` -> `output_path`) karena menunggu `Merge PDF`, sedangkan menu `Ganti Tanggal Foto` langsung mengekspor JPG final tanpa `Merge PDF`.
-  2. **Tidak memakai Resident Daemon LaMa GPU (`run_desktop_webview.py:5848-5887`):** `_handle_timemark_batch_update_date` mem-spawn `subprocess.run("edit_timemark_ide1.py")` berulang satu per satu (~15–25s/foto) dan berjalan sinkron tanpa progress polling.
-  3. **Cache UI & status gagal OCR tertutupi (`run_desktop_webview.py:3528-3552, 5890-5932`):** `_handle_timemark_photos` mengabaikan `targetFolder` di `cache_key` & cache 120 detik tidak di-invalidate setelah batch selesai; kegagalan OCR (`stage_fallback`) dihapus `.unedited`-nya dan ditandai `needCorrection: False`.
-  4. **Gap UI (`BatchDateEditorPanel.jsx`):** `formatDateIndo` tanpa koma (`Senin, Agu 04 2026`), belum ada opsi jam (`HH:MM`), belum ada progress bar, serta modal/kartu hasil belum memiliki `eraseBehindBox` / tombol `🧹 Hapus`.
+- **Solusi diterapkan:**
+  1. `run_desktop_webview.py` (`get_folder_consensus_coordinates`): Memperbaiki rumus pembacaan label YOLO dari `yc * 300` menjadi `(yc - bh / 2.0) * 300` & `(xc - bw / 2.0) * 300` (tepi kiri-atas akurat).
+  2. `run_desktop_webview.py` (`_handle_timemark_batch_update_date`): Menghapus pemaksaan 1 `y_override` per folder — setiap foto kini diproses lewat OCR per-foto (`y_override=None`) + `old_box`/`full_box` W3 via Daemon LaMa GPU, lalu menjalankan pass konsensus saudara hanya bagi foto `stage_fallback` di akhir folder; fast-path `.clean.jpg` hanya dibaca dari `src_folder`.
+  3. `BatchDateEditorPanel.jsx` & `scan_deep_photo_subfolders()`: Mengubah default `targetDir` ke `04_photos_edited`, melewati `norm_target` saat scanning `Foto/`, dan menyaring `.clean.jpg`.
+- **Verifikasi:** `py -3.11 -m py_compile run_desktop_webview.py` (rc 0), `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` (`2.07s`, rc 0), serta uji `process_image(y_override=None, bake_stamp=True)` pada `ZP 10A BTT-BOP\50.jpg` bersih identik Step 4 Pipeline.
+
+## 2026-12-02 - Selesai: Update Menu "🗓️ Ganti Tanggal Foto" dengan Mode LaMa GPU (Tahap C)
+
+Status: **Selesai & Terverifikasi (3/3 Task `[x]` di `PROGRESS.md`).**
+
+- **Solusi diterapkan:**
+  1. `edit_timemark_ide1.py` & `timemark_resident_service.py`: Menambahkan `bake_stamp` (default `False` agar Pipeline utama tetap Virtual Layer) + `--bake-stamp` agar mode LaMa AI tetap menyimpan `<stem>.clean.jpg` sekaligus membakar teks tanggal baru langsung ke `output_path` (`baked: True`).
+  2. `run_desktop_webview.py`: Memigrasikan `_handle_timemark_batch_update_date` ke Resident Daemon LaMa GPU (`_ensure_resident_daemon` + `/process_image` via `ThreadPoolExecutor(max_workers=2)` + fast-path `_stamp_clean_photo_direct`), menambahkan polling `/api/timemark/batch-date-status`, meneruskan `bake_stamp=True` di `_handle_timemark_manual_edit`, memperbaiki `cache_key` `targetFolder` di `_handle_timemark_photos`, serta memanggil `_invalidate_timemark_photos_cache()`.
+  3. `BatchDateEditorPanel.jsx`: Memperbaiki koma `formatDateIndo`, menambahkan opsi jam (`Tanpa Jam` / `Jam Tetap` / `Jam Otomatis per Aset`), polling progress bar GPU, checkbox `eraseBehindBox` di modal, dan tombol cepat **`🧹 Hapus`** di kartu Baris 2.
+- **Verifikasi:** `py -3.11 -m py_compile` (`edit_timemark_ide1.py`, `timemark_resident_service.py`, `run_desktop_webview.py` rc 0) & `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` (`2.64s`, rc 0).
 
 ## 2026-12-02 - Analisa: 40 Foto Gagal OCR di `8. AGUSTUS` — Barrier Konsensus Saudara Lumpuh & Bug Pass 2 (`paddle_worker.py`) (Tahap A)
 
-Status: **Tahap A selesai — `PLAN.md` & `PROGRESS.md` (3 Task `[ ]`) ditulis, belum ada kode produksi diubah.**
+Status: **Tahap A selesai — `PLAN.md` & `PROGRESS.md` (4 Task `[ ]`) ditulis, belum ada kode produksi diubah.**
 
 - **Gejala:** Pada dataset `IMO\2026\8. AGUSTUS\Foto` (`1.245` foto), tercatat **40 foto** `.jpg.unedited` (`stage_fallback_skipped` / Gagal OCR), termasuk foto yang teksnya masih jelas secara visual seperti `ZP 22B MSG\0.jpg`, `ZP 66B BOP\0/50/100.jpg`, `W47A BOP_04-08\0.jpg`, dan `ZP 105 CLT-BOO\100.jpg`.
 - **Akar Masalah:**

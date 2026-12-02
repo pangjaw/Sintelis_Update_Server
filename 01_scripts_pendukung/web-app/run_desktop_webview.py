@@ -102,6 +102,20 @@ _RESIDENT_DAEMON_PORT = 58253
 _RESIDENT_DAEMON_PROC = None
 _RESIDENT_DAEMON_LOG_FH = None  # V5: handle log daemon, ditutup saat worker dihentikan
 
+_BATCH_DATE_STATE = {
+    "running": False,
+    "phase": "idle",
+    "done": 0,
+    "total": 0,
+    "currentFolder": "",
+    "processedFolders": 0,
+    "processedPhotos": 0,
+    "errors": [],
+    "message": "",
+    "error": None,
+}
+_BATCH_DATE_LOCK = threading.Lock()
+
 def _start_timemark_resident_daemon():
     """Start background Timemark Resident Worker (LaMa AI on GPU + PaddleOCR in RAM) asynchronously."""
     global _RESIDENT_DAEMON_PROC, _RESIDENT_DAEMON_LOG_FH
@@ -2879,11 +2893,15 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
     def _scan_single_branch(branch_root):
         local_assets = []
         for root, dirs, files in os.walk(branch_root):
-            dirs[:] = [d for d in dirs if d.lower() not in ignored_dirs]
+            dirs[:] = [
+                d for d in dirs
+                if d.lower() not in ignored_dirs
+                and not (norm_target and os.path.normpath(os.path.join(root, d)).lower() == norm_target.lower())
+            ]
             img_files = [
                 f for f in files
                 if f.lower().endswith((".jpg", ".jpeg", ".png"))
-                and not f.lower().endswith((".original_backup.jpg", ".orig.jpg", ".unedited"))
+                and not f.lower().endswith((".clean.jpg", ".original_backup.jpg", ".orig.jpg", ".unedited"))
             ]
             if not img_files:
                 continue
@@ -3161,9 +3179,15 @@ def get_folder_consensus_coordinates(src_folder: str, dst_folder: str, photo_nam
                 if raw:
                     parts = raw.splitlines()[0].split()
                     if len(parts) >= 5:
+                        xc = float(parts[1])
                         yc = float(parts[2])
-                        y_val = int(round(yc * 300))
-                        return 14, y_val
+                        bw = float(parts[3])
+                        bh = float(parts[4])
+                        x_val = max(0, int(round((xc - bw / 2.0) * 300)))
+                        y_val = max(0, int(round((yc - bh / 2.0) * 300)))
+                        if x_val > 14 and x_val < 105:
+                            x_val = 14
+                        return x_val, y_val
             except Exception:
                 pass
 
@@ -3210,6 +3234,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._json(pipeline_runner.get_state())
         elif parsed.path == "/api/timemark/photos":
             self._handle_timemark_photos(parsed)
+        elif parsed.path == "/api/timemark/batch-date-status":
+            self._json({"ok": True, **_BATCH_DATE_STATE})
         elif parsed.path == "/api/fs/tree":
             self._handle_fs_tree(parsed)
         elif parsed.path == "/api/timemark/asset-status":
@@ -3530,8 +3556,9 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             force_refresh = qs.get("refresh", ["0"])[0] in ("1", "true")
             schedule_param = qs.get("schedule", [""])[0].strip()
 
+            target_folder_q = qs.get("targetFolder", [""])[0].strip()
             pipe_rev = pipeline_runner.state.get("revision", 0)
-            cache_key = f"{folder}::{target_dir_param}::{deep_mode}::{schedule_param}::{pipe_rev}"
+            cache_key = f"{folder}::{target_dir_param}::{target_folder_q}::{deep_mode}::{schedule_param}::{pipe_rev}"
             if not force_refresh and _TIMEMARK_PHOTOS_CACHE.get("key") == cache_key:
                 if (time.time() - _TIMEMARK_PHOTOS_CACHE.get("time", 0)) < 120:
                     self._json(_TIMEMARK_PHOTOS_CACHE["data"])
@@ -4901,8 +4928,10 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             "x_override": int(x_pos) if x_pos is not None and str(x_pos) != "" else None,
                             "detector": detector,
                             "erase_behind_box": erase_behind,
+                            "bake_stamp": True,
                         })
                         if not used_daemon:
+                            cmd_args.append("--bake-stamp")
                             cmd = make_script_cmd("edit_timemark_ide1.py", cmd_args)
                             if date_text:
                                 cmd.extend(["--date", date_text])
@@ -5752,41 +5781,41 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             date_text = (data.get("dateText") or "").strip()
             detector = data.get("detector") or "paddle_ocr"
             folders = data.get("folders") or []
+            time_mode = (data.get("timeMode") or "none").strip().lower()
+            start_time = (data.get("startTime") or "07:00").strip()
+            interval_min = int(data.get("intervalMinutes") or 10)
+            include_time = data.get("includeTime", time_mode != "none")
 
             if not source_dir or not os.path.isdir(source_dir):
                 self._json({"ok": False, "error": f"Folder sumber tidak valid atau tidak ditemukan: {source_dir}"}, 400)
                 return
-
             if not target_dir:
                 self._json({"ok": False, "error": "Folder tujuan penyimpanan hasil wajib dipilih."}, 400)
                 return
-
             if not date_text:
                 self._json({"ok": False, "error": "Tanggal watermark baru wajib diisi."}, 400)
                 return
-
             if not folders:
                 self._json({"ok": False, "error": "Tidak ada folder aset yang dicentang."}, 400)
                 return
+            if _BATCH_DATE_STATE.get("running"):
+                self._json({"ok": False, "error": "Proses Ganti Tanggal sedang berjalan."}, 409)
+                return
 
             os.makedirs(target_dir, exist_ok=True)
-
-            sub_env = os.environ.copy()
-            sub_env["PYTHONUNBUFFERED"] = "1"
-            sub_env["PYTHONIOENCODING"] = "utf-8"
-            sub_env["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
-            sub_env["OMP_WAIT_POLICY"] = "PASSIVE"
-            sub_env["KMP_BLOCKTIME"] = "0"
-            sub_env["OMP_NUM_THREADS"] = "1"
-
             src_root, src_raw, _ = _resolve_photo_directories(source_dir)
             if not os.path.isdir(src_raw) and os.path.isdir(source_dir):
                 src_raw = source_dir
 
-            processed_folders = 0
-            processed_photos = 0
-            errors = []
+            # Kumpulkan seluruh job foto lebih dulu agar total akurat untuk progress bar UI
+            try:
+                hh0, mm0 = [int(x) for x in start_time.split(":")[:2]]
+            except Exception:
+                hh0, mm0 = 7, 0
+            cur_min_total = hh0 * 60 + mm0
 
+            folder_tasks = []
+            total_photos = 0
             for f_item in folders:
                 rel_dir = f_item.get("relDir") or f_item.get("relPath") or ""
                 clean_rel = f_item.get("cleanRel") or rel_dir
@@ -5797,19 +5826,14 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     src_folder = abs_path
                 else:
                     norm_rel = rel_dir.replace("\\", "/").strip("/")
-                    cand1 = os.path.normpath(os.path.join(source_dir, norm_rel))
-                    cand2 = os.path.normpath(os.path.join(src_raw, norm_rel))
-                    if os.path.isdir(cand1):
-                        src_folder = cand1
-                    elif os.path.isdir(cand2):
-                        src_folder = cand2
-
+                    for cand in (os.path.normpath(os.path.join(source_dir, norm_rel)), os.path.normpath(os.path.join(src_raw, norm_rel))):
+                        if os.path.isdir(cand):
+                            src_folder = cand
+                            break
                 if not src_folder or not os.path.isdir(src_folder):
-                    errors.append(f"Folder sumber tidak ditemukan: {rel_dir}")
                     continue
 
                 norm_clean = clean_rel.replace("\\", "/").strip("/")
-                # Pastikan output murni mengikuti struktur Folder 3 (BTP/Kategori/Identifier) tanpa folder Tim_N
                 parts_f3 = [
                     p for p in norm_clean.split("/")
                     if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
@@ -5817,126 +5841,220 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 ]
                 folder3_rel = "/".join(parts_f3) if parts_f3 else norm_clean
                 dst_folder = os.path.normpath(os.path.join(target_dir, folder3_rel))
-                os.makedirs(dst_folder, exist_ok=True)
 
-                # Baca meta.json dari folder sumber jika tersedia untuk membaca koordinat xPos / yPos
-                src_meta_path = os.path.join(src_folder, "meta.json")
-                src_meta = {}
-                if os.path.isfile(src_meta_path):
-                    try:
-                        with open(src_meta_path, "r", encoding="utf-8") as smf:
-                            src_meta = json.load(smf)
-                    except Exception as e_meta:
-                        _log(f"Notice reading src meta.json: {e_meta}")
-
-                photo_names = f_item.get("photos") or []
-                if not photo_names:
-                    photo_names = [f for f in os.listdir(src_folder) if f.lower().endswith((".jpg", ".jpeg", ".png")) and not f.lower().endswith(".orig.jpg")]
-
+                photo_names = f_item.get("photos") or [
+                    f for f in os.listdir(src_folder)
+                    if f.lower().endswith((".jpg", ".jpeg", ".png")) and not f.lower().endswith((".orig.jpg", ".clean.jpg"))
+                ]
                 clean_pnames = [p if isinstance(p, str) else p.get("name", "0.jpg") for p in photo_names]
-                fallback_x, fallback_y = get_folder_consensus_coordinates(src_folder, dst_folder, clean_pnames)
+                clean_pnames = [fn for fn in clean_pnames if os.path.isfile(os.path.join(src_folder, fn))]
+                if not clean_pnames:
+                    continue
 
-                folder_success = False
-                for p_entry in photo_names:
-                    fname = p_entry if isinstance(p_entry, str) else p_entry.get("name", "0.jpg")
-                    in_photo = os.path.join(src_folder, fname)
-                    out_photo = os.path.join(dst_folder, fname)
+                if time_mode == "auto":
+                    hh_f = (cur_min_total // 60) % 24
+                    mm_f = cur_min_total % 60
+                    eff_date_text = f"{date_text} {hh_f:02d}:{mm_f:02d}"
+                    cur_min_total += max(1, interval_min)
+                elif time_mode == "fixed":
+                    eff_date_text = f"{date_text} {hh0:02d}:{mm0:02d}"
+                else:
+                    eff_date_text = date_text
 
-                    if not os.path.isfile(in_photo):
-                        continue
+                total_photos += len(clean_pnames)
+                folder_tasks.append((rel_dir, src_folder, dst_folder, clean_pnames, eff_date_text))
 
-                    cmd_args = [
-                        "--input", in_photo,
-                        "--single-out", out_photo,
-                        "--date", date_text,
-                        "--detector", detector
-                    ]
-                    if data.get("includeTime") is False:
-                        cmd_args.append("--no-time")
+            with _BATCH_DATE_LOCK:
+                _BATCH_DATE_STATE.update({
+                    "running": True,
+                    "phase": "starting_daemon",
+                    "done": 0,
+                    "total": total_photos,
+                    "currentFolder": "",
+                    "processedFolders": 0,
+                    "processedPhotos": 0,
+                    "errors": [],
+                    "message": f"Menyiapkan LaMa GPU untuk {total_photos} foto...",
+                    "error": None,
+                })
 
-                    photo_x = None
-                    photo_y = None
+            def _worker():
+                from concurrent.futures import ThreadPoolExecutor
+                try:
+                    _start_timemark_resident_daemon()
+                    # Tunggu hingga Resident Daemon siap (/health ready) maksimal 25s
+                    import urllib.request as _ureq
+                    _w_deadline = time.time() + 25.0
+                    while time.time() < _w_deadline:
+                        try:
+                            with _ureq.urlopen(f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/health", timeout=1.0) as _hr:
+                                _hdata = json.loads(_hr.read().decode("utf-8"))
+                                if _hdata.get("ready"):
+                                    break
+                        except Exception:
+                            pass
+                        time.sleep(0.5)
+                    with _BATCH_DATE_LOCK:
+                        _BATCH_DATE_STATE["phase"] = "processing"
 
-                    # 1. Koordinat tersimpan di meta.json sumber jika valid dan tidak butuh koreksi
-                    if fname in src_meta and isinstance(src_meta[fname], dict) and not src_meta[fname].get("needCorrection"):
-                        p_info = src_meta[fname]
-                        if p_info.get("xPos") is not None and p_info.get("yPos") is not None:
-                            photo_x = p_info["xPos"]
-                            photo_y = p_info["yPos"]
+                    sub_env = os.environ.copy()
+                    sub_env["PYTHONUNBUFFERED"] = "1"
+                    sub_env["PYTHONIOENCODING"] = "utf-8"
 
-                    # 2. Jika tidak ada atau sebelumnya skipped/needCorrection, warisi konsensus folder!
-                    if photo_y is None and fallback_y is not None:
-                        photo_x = fallback_x if fallback_x is not None else 14
-                        photo_y = fallback_y
-
-                    if photo_x is not None and photo_y is not None:
-                        cmd_args.extend(["--x-override", str(photo_x), "--y-override", str(photo_y)])
-
-                    cmd = make_script_cmd("edit_timemark_ide1.py", cmd_args)
-
-                    try:
-                        res = subprocess.run(
-                            cmd,
-                            capture_output=True,
-                            text=True,
-                            encoding="utf-8",
-                            errors="replace",
-                            env=sub_env,
-                            cwd=BASE_DIR,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-                        )
-
-                        # Bersihkan file .unedited jika dibuat oleh fallback
-                        unedit_f = out_photo + ".unedited"
-                        if os.path.isfile(unedit_f):
+                    def _process_one_folder(ft):
+                        rel_dir, src_folder, dst_folder, clean_pnames, eff_date_text = ft
+                        os.makedirs(dst_folder, exist_ok=True)
+                        src_meta = {}
+                        src_meta_path = os.path.join(src_folder, "meta.json")
+                        if os.path.isfile(src_meta_path):
                             try:
-                                os.remove(unedit_f)
+                                with open(src_meta_path, "r", encoding="utf-8") as smf:
+                                    src_meta = json.load(smf)
                             except Exception:
                                 pass
 
-                        if res.returncode == 0 and os.path.isfile(out_photo):
-                            processed_photos += 1
-                            folder_success = True
-                        else:
-                            err_msg = res.stderr.strip() or res.stdout.strip() or f"Proses gagal untuk {fname}"
-                            _log(f"Batch edit error on {in_photo}: {err_msg}")
-                            errors.append(f"{norm_rel}/{fname}: {err_msg[:120]}")
-                    except Exception as e_proc:
-                        _log(f"Subprocess batch error: {e_proc}")
-                        errors.append(f"{norm_rel}/{fname}: {str(e_proc)}")
+                        folder_ok = False
+                        failed_for_sibling = []
 
-                if folder_success:
-                    processed_folders += 1
-                    # Sinkronkan atau simpan meta.json ke folder target dengan tanggal baru dan koordinat terpreservasi
-                    try:
+                        for fname in clean_pnames:
+                            with _BATCH_DATE_LOCK:
+                                _BATCH_DATE_STATE["currentFolder"] = rel_dir
+                            in_photo = os.path.join(src_folder, fname)
+                            out_photo = os.path.join(dst_folder, fname)
+                            stem = os.path.splitext(fname)[0]
+
+                            # Hanya pakai override jika src_meta[fname] secara eksplisit manualEdit=True
+                            photo_x, photo_y = None, None
+                            if fname in src_meta and isinstance(src_meta[fname], dict):
+                                p_info = src_meta[fname]
+                                if p_info.get("manualEdit") is True and p_info.get("xPos") is not None and p_info.get("yPos") is not None:
+                                    photo_x, photo_y = p_info["xPos"], p_info["yPos"]
+
+                            # Fast-path: hanya jika sumber sendiri sudah punya .clean.jpg (mis. 04_photos_edited)
+                            s_clean = os.path.join(src_folder, f"{stem}.clean.jpg")
+                            ok_photo = False
+                            if detector != "timpa_tanggal" and os.path.isfile(s_clean) and photo_y is not None:
+                                ok_photo = _stamp_clean_photo_direct(s_clean, out_photo, eff_date_text, photo_x, photo_y)
+
+                            if not ok_photo:
+                                used_daemon = _try_daemon_process_image({
+                                    "image_path": in_photo,
+                                    "output_path": out_photo,
+                                    "timemark_text": eff_date_text,
+                                    "y_override": int(photo_y) if photo_y is not None else None,
+                                    "x_override": int(photo_x) if photo_x is not None else None,
+                                    "detector": detector,
+                                    "bake_stamp": True,
+                                }, timeout=90.0)
+                                if used_daemon and os.path.isfile(out_photo):
+                                    ok_photo = True
+                                else:
+                                    cmd_args = [
+                                        "--input", in_photo, "--single-out", out_photo,
+                                        "--date", eff_date_text, "--detector", detector, "--bake-stamp"
+                                    ]
+                                    if not include_time:
+                                        cmd_args.append("--no-time")
+                                    if photo_x is not None and photo_y is not None:
+                                        cmd_args.extend(["--x-override", str(photo_x), "--y-override", str(photo_y)])
+                                    res = subprocess.run(
+                                        make_script_cmd("edit_timemark_ide1.py", cmd_args),
+                                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                        env=sub_env, cwd=BASE_DIR,
+                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+                                    )
+                                    ok_photo = (res.returncode == 0 and os.path.isfile(out_photo))
+                                    if not ok_photo:
+                                        err_msg = res.stderr.strip() or res.stdout.strip() or f"Proses gagal untuk {fname}"
+                                        with _BATCH_DATE_LOCK:
+                                            _BATCH_DATE_STATE["errors"].append(f"{rel_dir}/{fname}: {err_msg[:120]}")
+
+                            if ok_photo:
+                                folder_ok = True
+                                with _BATCH_DATE_LOCK:
+                                    _BATCH_DATE_STATE["processedPhotos"] += 1
+                            with _BATCH_DATE_LOCK:
+                                _BATCH_DATE_STATE["done"] += 1
+
+                        # Pass 2 (Sibling Consensus): jika ada foto berstatus stage_fallback di dst_folder/meta.json,
+                        # pinjam koordinat saudara yang sukses OCR di folder yang sama (sama seperti Step 4 Pipeline).
                         dst_meta_path = os.path.join(dst_folder, "meta.json")
-                        dst_meta = {}
                         if os.path.isfile(dst_meta_path):
-                            with open(dst_meta_path, "r", encoding="utf-8") as dmf:
-                                dst_meta = json.load(dmf)
+                            try:
+                                with open(dst_meta_path, "r", encoding="utf-8") as dmf:
+                                    cur_meta = json.load(dmf)
+                                failed_fns = [
+                                    fn for fn in clean_pnames
+                                    if isinstance(cur_meta.get(fn), dict) and cur_meta[fn].get("stage") in ("stage_fallback", "stage_fallback_skipped")
+                                ]
+                                if failed_fns:
+                                    sib_x, sib_y = get_folder_consensus_coordinates(src_folder, dst_folder, clean_pnames)
+                                    if sib_y is not None:
+                                        for f_fn in failed_fns:
+                                            in_p = os.path.join(src_folder, f_fn)
+                                            out_p = os.path.join(dst_folder, f_fn)
+                                            _try_daemon_process_image({
+                                                "image_path": in_p,
+                                                "output_path": out_p,
+                                                "timemark_text": eff_date_text,
+                                                "y_override": int(sib_y),
+                                                "x_override": int(sib_x if sib_x is not None else 14),
+                                                "detector": detector,
+                                                "bake_stamp": True,
+                                            }, timeout=90.0)
+                            except Exception:
+                                pass
 
-                        for fn in clean_pnames:
-                            if fn not in dst_meta:
-                                dst_meta[fn] = {}
-                            dst_meta[fn]["dateText"] = date_text
-                            dst_meta[fn]["updatedAt"] = datetime.now().isoformat()
-                            dst_meta[fn]["needCorrection"] = False
-                            if fallback_y is not None and dst_meta[fn].get("yPos") is None:
-                                dst_meta[fn]["xPos"] = fallback_x or 14
-                                dst_meta[fn]["yPos"] = fallback_y
+                        if folder_ok:
+                            with _BATCH_DATE_LOCK:
+                                _BATCH_DATE_STATE["processedFolders"] += 1
+                            # Perbarui dateText pada meta.json tanpa menutupi status ocrFailed/needCorrection
+                            try:
+                                dst_meta_path = os.path.join(dst_folder, "meta.json")
+                                dst_meta = {}
+                                if os.path.isfile(dst_meta_path):
+                                    with open(dst_meta_path, "r", encoding="utf-8") as dmf:
+                                        dst_meta = json.load(dmf)
+                                for fn in clean_pnames:
+                                    if fn not in dst_meta or not isinstance(dst_meta[fn], dict):
+                                        dst_meta[fn] = {}
+                                    dst_meta[fn]["dateText"] = eff_date_text
+                                    dst_meta[fn]["baked"] = True
+                                    dst_meta[fn]["updatedAt"] = datetime.now().isoformat()
+                                with open(dst_meta_path, "w", encoding="utf-8") as dmf:
+                                    json.dump(dst_meta, dmf, indent=2, ensure_ascii=False)
+                            except Exception as e_dm:
+                                _log(f"Notice saving dst meta.json: {e_dm}")
 
-                        with open(dst_meta_path, "w", encoding="utf-8") as dmf:
-                            json.dump(dst_meta, dmf, indent=2, ensure_ascii=False)
-                    except Exception as e_dm:
-                        _log(f"Notice saving dst meta.json: {e_dm}")
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        list(pool.map(_process_one_folder, folder_tasks))
 
-            _log(f"Batch update date completed: {processed_folders} folders, {processed_photos} photos")
+                    _invalidate_timemark_photos_cache()
+                    with _BATCH_DATE_LOCK:
+                        pf = _BATCH_DATE_STATE["processedFolders"]
+                        pp = _BATCH_DATE_STATE["processedPhotos"]
+                        _BATCH_DATE_STATE.update({
+                            "running": False,
+                            "phase": "done",
+                            "message": f"Berhasil memperbarui tanggal pada {pf} folder ({pp} foto)!"
+                        })
+                    _log(f"Batch update date (GPU) completed: {pf} folders, {pp} photos")
+                except Exception as e_bg:
+                    _log(f"Batch update date background error: {e_bg}")
+                    with _BATCH_DATE_LOCK:
+                        _BATCH_DATE_STATE.update({
+                            "running": False,
+                            "phase": "error",
+                            "error": str(e_bg),
+                            "message": f"Galat proses: {e_bg}"
+                        })
+
+            threading.Thread(target=_worker, daemon=True).start()
             self._json({
                 "ok": True,
-                "message": f"Berhasil memperbarui tanggal pada {processed_folders} folder ({processed_photos} foto)!",
-                "processedFolders": processed_folders,
-                "processedPhotos": processed_photos,
-                "errors": errors
+                "started": True,
+                "total": total_photos,
+                "message": f"Memproses {len(folder_tasks)} folder ({total_photos} foto) lewat LaMa GPU..."
             })
         except Exception as e:
             _log(f"Batch update date fatal error: {e}")

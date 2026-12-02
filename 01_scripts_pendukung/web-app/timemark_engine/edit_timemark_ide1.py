@@ -1986,7 +1986,7 @@ _DAEMON_DISABLED = False
 _DAEMON_STATS = {"ok": 0, "fallback": 0}
 
 
-def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None) -> str | None:
+def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None, bake_stamp: bool = False) -> str | None:
     """Proses 1 foto lewat resident daemon (session CUDA sudah warm). None = harus jalan lokal."""
     global _DAEMON_DISABLED
     if _DAEMON_DISABLED:
@@ -2004,6 +2004,7 @@ def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_o
         "consensus_gy1": consensus_gy1,
         "is_collage": bool(is_collage),
         "erase_behind_box": bool(erase_behind_box),
+        "bake_stamp": bool(bake_stamp),
     }
     # Fase 2: box hasil Fase 1 dikirim agar LaMa tidak memicu OCR ulang.
     # precomputed_stage="stage_fallback" (tanpa box) = Fase 1 sudah memastikan
@@ -2085,7 +2086,7 @@ def _snap_ocr_left_margin(p_box, w: int):
 
 
 # ─── Process Single Image ───
-def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None) -> str:
+def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None, bake_stamp: bool = False) -> str:
     global CURRENT_DETECTOR
     image_path = Path(image_path)
     output_path = Path(output_path)
@@ -2137,10 +2138,12 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         img_clean = Image.fromarray(arr_clean)
         img_clean.save(clean_path, quality=95, subsampling=0)
 
-        # Virtual Layer: jangan membakar teks ke output. Simpan basis bersih ke
-        # output_path agar Galeri dapat menggeser kotak timemark (baked=False).
+        # Virtual Layer: jangan membakar teks ke output kecuali bake_stamp=True (Ganti Tanggal Foto).
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        if clean_path != output_path:
+        if bake_stamp and timemark_text:
+            img_baked = draw_textbox(img_clean, (ex1, ey1, ex2, ey2), timemark_text, no_bg=True)
+            img_baked.save(output_path, quality=95, subsampling=0)
+        elif clean_path != output_path:
             shutil.copy2(clean_path, output_path)
         else:
             img_clean.save(output_path, quality=95, subsampling=0)
@@ -2168,7 +2171,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
             folder_meta[pname]["ocrFailed"] = False
             folder_meta[pname]["needCorrection"] = False
             folder_meta[pname]["manualEdit"] = True
-            folder_meta[pname]["baked"] = False
+            folder_meta[pname]["baked"] = bool(bake_stamp and timemark_text)
             folder_meta[pname]["detector"] = "lama_ai"
             folder_meta[pname]["dateText"] = timemark_text
             folder_meta[pname]["updatedAt"] = datetime.now().isoformat()
@@ -2469,10 +2472,12 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
 
         img_erased = Image.fromarray(arr_work)
         # ARSITEKTUR TANGGAL KOSONG (Virtual Layer):
-        # Saat diproses dengan LaMa, foto di folder 04 murni foto bersih tanpa teks (tanggal kosong).
-        # Teks baru TIDAK ditempel ke file JPG saat proses LaMa, melainkan ditampilkan
-        # sebagai layer virtual di UI dan baru akan ditempelkan secara fisik saat 'Merge PDF' atau klik 'Tempel Tanggal'.
-        img_out = img_erased
+        # Default: hanya simpan clean base tanpa teks. Jika bake_stamp=True (Batch Date Editor),
+        # tetap simpan .clean.jpg bersih lalu bakar teks baru langsung ke output_path.
+        if bake_stamp and timemark_text:
+            img_out = draw_textbox(img_erased, box, timemark_text, no_bg=True)
+        else:
+            img_out = img_erased
     elif eff_detector == "timpa_tanggal":
         # Timpa Tanggal: tanpa diffuse_fill; blur + pill hitam menutup teks lama.
         img_out = draw_textbox(Image.fromarray(arr_orig), box, timemark_text, no_bg=False)
@@ -2503,7 +2508,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
 
     # Save
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    if eff_detector in ("paddle_ocr", "lama_ai") and clean_path.exists() and clean_path != output_path:
+    if eff_detector in ("paddle_ocr", "lama_ai") and not bake_stamp and clean_path.exists() and clean_path != output_path:
         # Virtual Layer: output = clean base yang sama. copy2 menghindari encode JPEG kedua.
         shutil.copy2(clean_path, output_path)
     else:
@@ -2640,6 +2645,7 @@ def main(override_args=None):
         parser.add_argument("--exclude-file", type=Path, default=None, help="photo_selection.json: aset yang dikecualikan")
         parser.add_argument("--erase-behind-box", action="store_true", help="Hapus objek pas di belakang kotak posisi tanggal baru via LaMa AI")
         parser.add_argument("--skip-edited", action="store_true", help="Lewati foto yang sudah diedit Step 4 dan masih valid (tidak reset/OCR ulang)")
+        parser.add_argument("--bake-stamp", action="store_true", help="Bakar langsung teks tanggal baru ke output JPG (mode Ganti Tanggal Foto)")
         args = parser.parse_args()
 
         if not args.single_out and args.input.is_dir():
@@ -3051,13 +3057,15 @@ def main(override_args=None):
 
     def _run_job(job):
         try:
+            _bake = bool(getattr(args, 'bake_stamp', False))
             stage = _daemon_process(
                 job["src"], job["dst"], job["timemark_text"], job["y"], job["x"],
                 job["consensus"], job["is_coll"], CURRENT_DETECTOR,
                 getattr(args, 'ignore_manual', False), erase_behind_box=job["erase"],
                 precomputed_box=job.get("pre_box"),
                 precomputed_stage=job.get("pre_stage"),
-                precomputed_full_box=job.get("pre_full"))
+                precomputed_full_box=job.get("pre_full"),
+                bake_stamp=_bake)
             if stage is None:
                 stage = process_image(
                     job["src"], job["dst"], job["timemark_text"], job["y"], job["x"],
@@ -3067,7 +3075,8 @@ def main(override_args=None):
                     erase_behind_box=job["erase"],
                     precomputed_box=job.get("pre_box"),
                     precomputed_stage=job.get("pre_stage"),
-                    precomputed_full_box=job.get("pre_full"))
+                    precomputed_full_box=job.get("pre_full"),
+                    bake_stamp=_bake)
             return stage, None
         except Exception as _e:
             return None, _e

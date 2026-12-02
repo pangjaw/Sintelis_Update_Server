@@ -184,6 +184,7 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
             precomputed_stage = payload.get("precomputed_stage")
             precomputed_full_box = payload.get("precomputed_full_box")
             erase_behind_box = bool(payload.get("erase_behind_box", False))
+            bake_stamp = bool(payload.get("bake_stamp", False))
 
             if not img_path or not os.path.exists(img_path):
                 self._json({"ok": False, "error": f"input file tidak ditemukan: {img_path}"}, 400)
@@ -210,7 +211,8 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
                     erase_behind_box=erase_behind_box,
                     precomputed_box=precomputed_box,
                     precomputed_stage=precomputed_stage,
-                    precomputed_full_box=precomputed_full_box
+                    precomputed_full_box=precomputed_full_box,
+                    bake_stamp=bake_stamp
                 )
                 dt = time.perf_counter() - t0
                 self._json({

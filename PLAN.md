@@ -1,60 +1,58 @@
-# PLAN — Update Menu "🗓️ Ganti Tanggal Foto" dengan Mode LaMa GPU
+# PLAN — Perbaikan Akurasi LaMa GPU "Ganti Tanggal Foto" Agar Identik Step 4 Pipeline
 
 ## Goal
-Memperbaiki dan meng-upgrade menu **`🗓️ Ganti Tanggal Foto`** ([`BatchDateEditorPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx)) serta endpoint backend-nya ([`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py)) agar **benar-benar berfungsi menghapus tanggal lama dan menulis tanggal baru secara fisik ke file JPG** dengan kecepatan **Resident Daemon LaMa GPU**.
+Membuat hasil inpainting & penggantian tanggal pada menu **`🗓️ Ganti Tanggal Foto`** identik presisi dan bersihnya dengan **Step 4 Pipeline (`edit_timemark_ide1.py`)** pada dataset `10. OKTOBER` maupun folder foto mentah lainnya.
 
 ---
 
-## Akar Masalah & Bukti Audit Kode Saat Ini
+## Akar Masalah & Bukti Empiris (Audit `IMO\2026\10. OKTOBER\Foto`)
 
-1. **Bug Fatal Virtual Layer — Output JPG Kosong Tanpa Tanggal Baru (`edit_timemark_ide1.py:2471-2509` & `2135-2146`):**
-   - Pada mode `paddle_ocr` / `lama_ai` (maupun `erase_behind_box`), `process_image()` sengaja menerapkan *Virtual Layer* (hanya menyalin `<stem>.clean.jpg` bersih tanpa membakar teks baru ke `output_path`), karena mengasumsikan nanti ada tahap `Merge PDF` / `Tempel Tanggal`.
-   - Menu **`Ganti Tanggal Foto`** tidak punya tahap `Merge PDF` maupun `Tempel Tanggal` dan UI Baris 2 menampilkan langsung file JPG output — akibatnya memilih **LaMa AI** justru menghasilkan **foto kosong tanpa tanggal baru** di folder tujuan maupun di pratinjau UI.
+Inspeksi visual pada `03_export_foto_updated\BTP BD\AXC\ZP 10A BTT-BOP\0.clean.jpg` & `50.jpg` dibandingkan `7. JULI\04_photos_edited\...\0.clean.jpg` + uji langsung `edit_timemark_ide1.process_image(y_override=None)` membuktikan 3 bug akar masalah:
 
-2. **Tidak Memakai Resident Daemon GPU (`run_desktop_webview.py:5848-5887`):**
-   - `_handle_timemark_batch_update_date()` menjalankan `subprocess.run("edit_timemark_ide1.py", ...)` **satu per satu secara sekuensial per foto** (~15–25s/foto karena cold-load PyTorch + PaddleOCR + LaMa), tidak pernah memanggil `_ensure_resident_daemon()` ataupun `/process_image` (`~0.5–1.5s/foto`).
-   - Request HTTP POST juga berjalan sinkron tanpa endpoint status/progres sehingga UI membeku pada batch puluhan–ratusan foto.
+1. **Bug Kritis #1 — `get_folder_consensus_coordinates()` Membaca `yc` (Tengah Kotak) sebagai `y1` (Tepi Atas) ([`run_desktop_webview.py:3176-3180`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L3176-L3180)):**
+   - Pada `03_export_foto` (`10. OKTOBER`), terdapat **171 file label `.txt`** YOLO (`class xc yc bw bh`).
+   - Baris `3178-3180` menghitung `y_val = int(round(yc * 300))` alih-alih `(yc - bh / 2.0) * 300` (bandingkan [`_read_yolo_label`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py#L1495)).
+   - Koordinat meleset turun **+5..+6 px** (`230 -> 235`, `244 -> 249`), memotong tepat di tengah huruf tanggal lama sehingga LaMa menarik goresan vertikal putih di `0.clean.jpg` dan teks baru tercetak menimpa baris alamat.
 
-3. **Menutupi Kegagalan OCR & Cache UI Basi (`run_desktop_webview.py:3528-3552, 5890-5932`):**
-   - `_handle_timemark_batch_update_date()` menghapus `.unedited` dan menimpa `"needCorrection": False` walau `stage == "stage_fallback"`, serta tidak menyertakan hasil OCR saudara dalam satu folder saat memproses foto mentah.
-   - `_handle_timemark_photos` membangun `cache_key` dari `targetDir` alih-alih `targetFolder` (`line 3534 vs 3551`), dan `_handle_timemark_batch_update_date` **tidak memanggil `_invalidate_timemark_photos_cache()`**, membuat Baris 2 Output tetap menampilkan status lama selama 120 detik.
+2. **Bug Kritis #2 — Memaksakan 1 `y_override` ke Seluruh Foto Satu Folder Tanpa OCR Per-Foto ([`run_desktop_webview.py:5894-5932`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L5894-L5932)):**
+   - Di `ZP 10B BTT` & `ZP 10C MSG`, posisi Y foto `0.jpg` (`228` / `244`) dan `50.jpg`/`100.jpg` (`243` / `229`) berbeda **~15 px**.
+   - `_handle_timemark_batch_update_date()` mengambil `fallback_y` dari 1 foto dan memaksakannya sebagai `y_override` ke semua foto (`stage_0_override`, `manualEdit: True`), sehingga OCR individu dilewati dan `old_box`/`full_box` W3 terbuang.
+   - Uji `process_image(..., y_override=None, bake_stamp=True)` pada `ZP 10A BTT-BOP\50.jpg` (`scratch/test_zp10a_50.jpg`) menghasilkan `clean.jpg` mulus dan teks identik 100% dengan Step 4 Pipeline (`7. JULI`).
 
-4. **Kekurangan UI `BatchDateEditorPanel.jsx` (`lines 7-18, 45-130, 1927-1956`):**
-   - `formatDateIndo` (`line 17`) menghasilkan format tanpa koma (`Senin, Agu 04 2026`, bukan `Senin, Agu 04, 2026`) dan **belum mendukung input/penambahan jam (`HH:MM`)** secara opsional.
-   - `BatchTimemarkEditorModal` belum memiliki checkbox `eraseBehindBox` dan kartu Baris 2 belum memiliki tombol cepat **`🧹 Hapus`** (`eraseBehindBox: true` + `bakeStamp: true`) seperti `GalleryPanel.jsx`.
+3. **Bug #3 — Fast-Path `.clean.jpg` Tujuan Berisiko Memakai Ulang Basis Kotor Lama ([`run_desktop_webview.py:5914-5921`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L5914-L5921)):**
+   - Saat memproses ulang dari sumber mentah (`03_export_foto`), fast-path masih mengecek `dst_folder/{stem}.clean.jpg` yang bisa berasal dari run cacat sebelumnya.
 
 ---
 
 ## Daftar Task Berurutan
 
-1. **Task 1 — Dukungan `bake_stamp=True` untuk Mode LaMa di Engine & Daemon GPU**
+1. **Task 1 — Perbaiki Rumus Y-Top & X-Left di `get_folder_consensus_coordinates()` (`run_desktop_webview.py`)**
+   - Target: [`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L3170-L3196)
+   - Perubahan: Gunakan `(yc - bh / 2.0) * 300` untuk `y_val` (dan jika `bw < 0.08`, terapkan `place_textbox_fixed_offset`) serta samakan snapping margin kiri standar (`14`).
+   - Verifikasi: `py -3.11 -m py_compile 01_scripts_pendukung\web-app\run_desktop_webview.py` & uji langsung hasil `get_folder_consensus_coordinates` pada `ZP 10A BTT-BOP` harus menghasilkan `y ≈ 230` (bukan `235`).
+
+2. **Task 2 — Samakan Deteksi Per-Foto & Sibling Fallback `_handle_timemark_batch_update_date()` dengan Step 4 Pipeline (`run_desktop_webview.py`)**
+   - Target: [`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L5882-L5985)
+   - Perubahan:
+     - Jangan pre-fill `photo_y = fallback_y` sebelum mencoba deteksi per-foto! Kirim `y_override=None, x_override=None` kecuali bila `src_meta[fname]` valid *dan* `manualEdit is True` (atau sumber berasal dari `04_photos_edited` dengan `src_folder/{stem}.clean.jpg` valid).
+     - Setelah semua foto di folder diproses via Daemon GPU (`y_override=None`, sehingga setiap foto memakai `stage_paddle_ocr` + `old_box` + `full_box` W3 presisi), jalankan pass kedua **hanya untuk foto yang gagal OCR (`stage_fallback` di `dst_folder/meta.json`)** memakai koordinat saudara valid di folder yang sama (atau `get_folder_consensus_coordinates()` yang sudah diperbaiki).
+     - Fast-path `_stamp_clean_photo_direct()` hanya membaca `.clean.jpg` dari `src_folder` (sumber `04_photos_edited`), bukan dari `dst_folder` kotor lama.
+   - Verifikasi: `py -3.11 -m py_compile 01_scripts_pendukung\web-app\run_desktop_webview.py`.
+
+3. **Task 3 — Set Default Path Output ke `04_photos_edited` & Anti-Duplikat Scan (`BatchDateEditorPanel.jsx` & `run_desktop_webview.py`)**
    - Target:
-     - [`edit_timemark_ide1.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py#L2135-L2182) (`process_image`, `erase_behind_box`, blok simpan `2470-2555`, dan CLI `--bake-stamp` di `main()`)
-     - [`timemark_resident_service.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/timemark_resident_service.py#L169-L220) (`/process_image` menerima `bake_stamp`)
+     - [`BatchDateEditorPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx#L832-L839)
+     - [`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L2893-L2904) (`scan_deep_photo_subfolders`)
    - Perubahan:
-     - Saat `bake_stamp=True` dan `timemark_text` tidak kosong: tetap simpan `<stem>.clean.jpg` bersih (clean base untuk edit ulang cepat), **bakar langsung teks tanggal baru (`draw_textbox(..., no_bg=True)`)** ke `output_path`, set `"baked": True` di `meta.json`, dan biarkan status `stage_fallback` / `.unedited` / `ocrFailed: True` tercatat jujur bila OCR gagal tanpa koordinat override.
-     - Default `bake_stamp=False` agar Pipeline utama (`Step 4`) & `GalleryPanel` tidak berubah sama sekali (*Zero Regression*).
-   - Verifikasi: `py -3.11 -m py_compile` pada kedua file Python.
+     - Ubah default `setTargetDir(baseRoot + '\\04_photos_edited')` menggantikan `\\03_export_foto_updated` saat `sourceDir` diset/berubah.
+     - Di `scan_deep_photo_subfolders()`, lewati subfolder `norm_target` bila berada di dalam `norm_folder` (mencegah `Foto\04_photos_edited` ikut terpindai sebagai Foto Mentah di Baris 1) dan saring `.clean.jpg` dari `img_files`.
+   - Verifikasi: `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` & `py -3.11 -m py_compile`.
 
-2. **Task 2 — Batch Engine LaMa GPU + Progress Polling + Perbaikan `manual-edit` & Cache (`run_desktop_webview.py`)**
-   - Target: [`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L3350-L3568) (`_handle_timemark_photos`, `_handle_timemark_manual_edit` baris `4823-4965`, `_handle_timemark_batch_update_date` baris `5744-5943`, plus route GET `/api/timemark/batch-date-status`)
-   - Perubahan:
-     - Aktifkan `_ensure_resident_daemon()`, eksekusi fast-path `_stamp_clean_photo_direct()` jika `<stem>.clean.jpg` valid & koordinat sama, atau jalankan lewat Resident Daemon GPU (`/ocr` 2-fase + konsensus saudara satu folder -> `/process_image` dengan `bake_stamp=True`) via `ThreadPoolExecutor(max_workers=2)`. Fallback subprocess hanya jika daemon mati.
-     - Jalankan proses batch asinkron dengan pelacakan progres `/api/timemark/batch-date-status` (`phase`, `done`, `total`, `currentFolder`, `processedFolders`, `processedPhotos`, `errors`).
-     - Di `_handle_timemark_manual_edit` mode `sourceDir & targetDir`: teruskan `bake_stamp=True` ke `_try_daemon_process_image` & subprocess fallback, serta gunakan fast-path `_stamp_clean_photo_direct` jika `.clean.jpg` valid & tidak `erase_behind` & `bakeStamp` aktif.
-     - Perbaiki `cache_key` `targetFolder` di `_handle_timemark_photos` dan panggil `_invalidate_timemark_photos_cache()` setelah batch maupun manual edit selesai; jangan sembunyikan `stage_fallback` sebagai `needCorrection: False`.
-   - Verifikasi: `py -3.11 -m py_compile 01_scripts_pendukung\web-app\run_desktop_webview.py` & uji unit/smoke `/process_image` (`bake_stamp=True`) + cache invalidation.
-
-3. **Task 3 — Update UI `BatchDateEditorPanel.jsx` (Jam Opsional, Format Baku, Progress Bar GPU, & `🧹 Hapus`)**
-   - Target: [`BatchDateEditorPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx)
-   - Perubahan:
-     - Perbaiki `formatDateIndo` (`Senin, Agu 04, 2026`) + tambahkan kontrol **Opsi Jam (`HH:MM`)** (`Tanpa Jam` / `Jam Tetap` / `Jam Berurutan Otomatis mulai HH:MM per aset`), dan kirim `includeTime` / `startTime` / `timeMode` ke backend.
-     - Tambahkan polling `/api/timemark/batch-date-status` dan progress bar GPU saat batch berjalan + auto-refresh (`refresh=1`) setelah selesai.
-     - Tambahkan checkbox **`🧹 Hapus objek/tulisan lama di belakang posisi tanggal (LaMa AI)`** (`eraseBehindBox`) di `BatchTimemarkEditorModal` serta tombol **`🧹 Hapus`** langsung pada kartu Baris 2 (`bakeStamp: true, eraseBehindBox: true`), dengan label mesin default **LaMa AI GPU (Cepat)**.
-   - Verifikasi: `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` (wajib lulus bebas galat JSX).
+4. **Task 4 — Verifikasi Akurasi Visual, Output `04_photos_edited`, & Koordinat (`ZP 10A`, `ZP 10B`, `ZP 10C`) vs Step 4 Pipeline**
+   - Jalankan simulasi proses Batch Date pada sampel `ZP 10A BTT-BOP`, `ZP 10B BTT`, `ZP 10C MSG` ke direktori uji terisolasi (tanpa merusak data user), verifikasi `meta.json` (`yPos=228..230` & `243..244` sesuai foto masing-masing, `stage_paddle_ocr`, `baked=True`), scan tidak menduplikasi `04_photos_edited`, dan periksa visual hasil `.clean.jpg` + output JPG bersih tanpa garis putih.
 
 ---
 
 ## Mitigasi Risiko
-- **Zero Regression Pipeline Utama & Galeri Utama:** `bake_stamp` hanya aktif saat diminta eksplisit oleh endpoint `BatchDateEditor` (`batch-update-date` & mode `sourceDir+targetDir` pada `manual-edit`), sehingga *Virtual Layer* di `04_photos_edited` (`Step 4` & `GalleryPanel`) tetap utuh.
-- **Restart Daemon GPU (`timemark_resident_service.py`):** Setelah Task 1–2 diterapkan, daemon GPU lama (`58253`) harus dimatikan/di-restart agar endpoint `/process_image` mengenali parameter `bake_stamp`.
+- **Tidak mengubah perilaku Pipeline Step 4:** Perbaikan hanya menyentuh `get_folder_consensus_coordinates()` (mengubah bug `yc` ke `yc - bh/2`) dan alur `_handle_timemark_batch_update_date()` di `run_desktop_webview.py`.
+- **Restart Aplikasi:** User perlu me-restart `run_desktop_webview.py` (daemon tidak perlu diubah bila sudah versi terbaru) sebelum memproses ulang `10. OKTOBER\03_export_foto_updated`.

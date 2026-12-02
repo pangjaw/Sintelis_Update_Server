@@ -14,7 +14,7 @@ function formatDateIndo(dateStr) {
   const dayName = DAYS_ID[dt.getDay()] || 'Senin';
   const monthName = MONTHS_ID[month - 1] || 'Jan';
   const padDay = String(day).padStart(2, '0');
-  return `${dayName}, ${monthName} ${padDay} ${year}`;
+  return `${dayName}, ${monthName} ${padDay}, ${year}`;
 }
 
 // =============================================================================
@@ -42,7 +42,8 @@ function BatchTimemarkEditorModal({
   const [xPos, setXPos] = useState(initialX);
   const [yPos, setYPos] = useState(initialY);
   const [dateText, setDateText] = useState(initialDate);
-  const [detector, setDetector] = useState(photo.outputMeta?.detector || defaultDetector || 'google_vision');
+  const [detector, setDetector] = useState(photo.outputMeta?.detector || defaultDetector || 'paddle_ocr');
+  const [eraseBehindBox, setEraseBehindBox] = useState(Boolean(photo.outputMeta?.ocrFailed || photo.meta?.ocrFailed));
   const [applyToFolder, setApplyToFolder] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -120,6 +121,8 @@ function BatchTimemarkEditorModal({
         xPos: Number(xPos),
         yPos: Number(yPos),
         detector,
+        eraseBehindBox,
+        bakeStamp: true,
         applyToFolder
       };
 
@@ -451,6 +454,24 @@ function BatchTimemarkEditorModal({
               </select>
             </div>
 
+            {/* Opsi Hapus Objek/Tanggal Lama di Belakang Posisi Baru */}
+            <div style={{
+              background: eraseBehindBox ? 'rgba(239, 68, 68, 0.12)' : 'rgba(148, 163, 184, 0.08)',
+              padding: '0.55rem 0.85rem',
+              borderRadius: '6px',
+              border: `1px solid ${eraseBehindBox ? 'rgba(239, 68, 68, 0.4)' : 'rgba(148, 163, 184, 0.25)'}`
+            }}>
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer', fontSize: '0.76rem', color: eraseBehindBox ? '#fca5a5' : 'var(--text-primary)', fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={eraseBehindBox}
+                  onChange={e => setEraseBehindBox(e.target.checked)}
+                  style={{ width: '15px', height: '15px', cursor: 'pointer' }}
+                />
+                🧹 Hapus objek/tulisan lama di belakang tanggal (LaMa GPU)
+              </label>
+            </div>
+
             {/* Opsi Terapkan ke Seluruh Foto dalam Aset */}
             <div style={{
               background: 'rgba(59, 130, 246, 0.08)',
@@ -737,11 +758,14 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   // Selection state
   const [selectedFolderRels, setSelectedFolderRels] = useState(new Set());
 
-  // Date input state (Without Time)
+  // Date & Time input state
   const todayStr = new Date().toISOString().split('T')[0];
   const [inputDate, setInputDate] = useState(todayStr);
   const [dateText, setDateText] = useState(() => formatDateIndo(todayStr));
-  const [detector, setDetector] = useState('paddle_ocr'); // 'timpa_tanggal' | 'google_vision'
+  const [timeMode, setTimeMode] = useState('none'); // 'none' | 'fixed' | 'auto'
+  const [startTime, setStartTime] = useState('07:00');
+  const [intervalMinutes, setIntervalMinutes] = useState(10);
+  const [detector, setDetector] = useState('paddle_ocr'); // 'paddle_ocr' (LaMa GPU) | 'timpa_tanggal' | 'google_vision'
 
   // Filter states
   const [selectedStation, setSelectedStation] = useState('');
@@ -796,6 +820,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   // Processing state
   const [processing, setProcessing] = useState(false);
   const [progressMsg, setProgressMsg] = useState('');
+  const [batchProgress, setBatchProgress] = useState({ done: 0, total: 0, phase: 'idle' });
 
   // Update dateText when inputDate changes
   const handleDateInputChange = (e) => {
@@ -804,11 +829,11 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     setDateText(formatDateIndo(val));
   };
 
-  // Sync default target folder when sourceDir changes (Sesuai struktur Folder 3, tanpa folder Tim)
+  // Sync default target folder when sourceDir changes (langsung ke 04_photos_edited)
   useEffect(() => {
-    if (sourceDir && !targetDir) {
+    if (sourceDir && (!targetDir || /[\\/](03_export_foto_updated|04_photos_edited)$/i.test(targetDir))) {
       const baseRoot = sourceDir.replace(/[\\/](03_export_foto|03_photos_export|04_photos_edited|04_foto_edited).*$/i, '');
-      setTargetDir(baseRoot + '\\03_export_foto_updated');
+      setTargetDir(baseRoot + '\\04_photos_edited');
     }
   }, [sourceDir]);
 
@@ -834,7 +859,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   };
 
   // Fetch photos from sourceDir with deep=1 and targetFolder parameter
-  const fetchPhotos = async (dirToFetch, targetDirToFetch) => {
+  const fetchPhotos = async (dirToFetch, targetDirToFetch, forceRefresh = false) => {
     const dir = dirToFetch !== undefined ? dirToFetch : sourceDir;
     const tDir = targetDirToFetch !== undefined ? targetDirToFetch : targetDir;
 
@@ -846,7 +871,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     setFeedback(null);
     try {
       const targetParam = tDir ? `&targetFolder=${encodeURIComponent(tDir.trim())}` : '';
-      const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(dir.trim())}&deep=1${targetParam}`);
+      const refreshParam = forceRefresh ? '&refresh=1' : '';
+      const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(dir.trim())}&deep=1${targetParam}${refreshParam}`);
       if (res.ok) {
         const data = await res.json();
         if (data.resolvedPath && data.resolvedPath !== dir) {
@@ -1002,6 +1028,10 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         sourceDir,
         targetDir,
         dateText,
+        timeMode,
+        startTime,
+        intervalMinutes,
+        includeTime: timeMode !== 'none',
         detector,
         folders: selectedFoldersList.map(a => ({
           relDir: a.relDir,
@@ -1022,13 +1052,40 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
       });
 
       const data = await res.json();
-      if (res.ok && data.ok) {
+      if (res.ok && data.ok && data.started) {
+        setBatchProgress({ done: 0, total: data.total || totalSelectedPhotos, phase: 'starting_daemon' });
+        let finished = false;
+        while (!finished) {
+          await new Promise(r => setTimeout(r, 700));
+          const stRes = await fetch('/api/timemark/batch-date-status');
+          if (!stRes.ok) continue;
+          const st = await stRes.json();
+          setBatchProgress({ done: st.done || 0, total: st.total || totalSelectedPhotos, phase: st.phase || 'processing' });
+          setProgressMsg(
+            st.phase === 'starting_daemon'
+              ? '⏳ Menyalakan Resident Daemon LaMa GPU...'
+              : `⚡ LaMa GPU: ${st.done || 0} / ${st.total || totalSelectedPhotos} foto (${st.currentFolder || '...'})`
+          );
+          if (!st.running) {
+            finished = true;
+            if (st.phase === 'error' || st.error) {
+              setFeedback({ type: 'error', text: st.error || st.message || 'Proses gagal.' });
+            } else {
+              const errNote = st.errors && st.errors.length > 0 ? ` (${st.errors.length} foto gagal)` : '';
+              setFeedback({
+                type: 'success',
+                text: (st.message || `Berhasil memperbarui ${st.processedFolders} folder (${st.processedPhotos} foto)!`) + errNote
+              });
+              fetchPhotos(sourceDir, targetDir, true);
+            }
+          }
+        }
+      } else if (res.ok && data.ok) {
         setFeedback({
           type: 'success',
           text: data.message || `Berhasil memperbarui tanggal pada ${data.processedFolders} folder!`
         });
-        // Refresh foto dari source & target agar baris hasil otomatis terupdate
-        fetchPhotos();
+        fetchPhotos(sourceDir, targetDir, true);
       } else {
         setFeedback({
           type: 'error',
@@ -1040,6 +1097,45 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     } finally {
       setProcessing(false);
       setProgressMsg('');
+    }
+  };
+
+  // Hapus objek/tanggal lama di belakang posisi kotak langsung dari kartu Baris 2 (LaMa GPU)
+  const handleEraseBehindCard = async (asset, photo) => {
+    if (!sourceDir || !targetDir) return;
+    const tKey = `${asset.cleanRel || asset.relDir}/${photo.name}`;
+    const localCoord = photoCoordsMap[tKey];
+    const meta = photo.outputMeta || photo.meta || {};
+    const xPos = localCoord?.x ?? meta.xPos ?? 14;
+    const yPos = localCoord?.y ?? meta.yPos ?? 220;
+    const effText = meta.dateText || dateText || '';
+    try {
+      const res = await fetch('/api/timemark/manual-edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sourceDir,
+          targetDir,
+          rawRelPath: `${asset.relDir}/${photo.name}`,
+          cleanRel: asset.cleanRel || asset.relDir,
+          dateText: effText,
+          xPos: Number(xPos),
+          yPos: Number(yPos),
+          applyToFolder: false,
+          detector: 'paddle_ocr',
+          eraseBehindBox: true,
+          bakeStamp: true,
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setFeedback({ type: 'success', text: `🧹 Berhasil menghapus area belakang tanggal pada ${asset.detail || asset.identifier}/${photo.name}!` });
+        fetchPhotos(sourceDir, targetDir, true);
+      } else {
+        setFeedback({ type: 'error', text: data.error || 'Gagal menghapus area tanggal.' });
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: 'Galat hapus LaMa GPU: ' + err.message });
     }
   };
 
@@ -1936,23 +2032,42 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                                   >
                                     🔍 Perbesar
                                   </span>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingModal({ asset, photo: p })}
-                                    style={{
-                                      padding: '0.2rem 0.5rem',
-                                      fontSize: '0.68rem',
-                                      fontWeight: 700,
-                                      background: 'rgba(34, 197, 94, 0.12)',
-                                      color: '#34d399',
-                                      border: '1px solid rgba(34, 197, 94, 0.4)',
-                                      borderRadius: '4px',
-                                      cursor: 'pointer'
-                                    }}
-                                    title="Edit ulang posisi timemark foto hasil"
-                                  >
-                                    ✏️ Edit Ulang
-                                  </button>
+                                  <div style={{ display: 'flex', gap: '0.3rem', alignItems: 'center' }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleEraseBehindCard(asset, p)}
+                                      style={{
+                                        padding: '0.2rem 0.45rem',
+                                        fontSize: '0.68rem',
+                                        fontWeight: 700,
+                                        background: 'rgba(239, 68, 68, 0.14)',
+                                        color: '#fca5a5',
+                                        border: '1px solid rgba(239, 68, 68, 0.4)',
+                                        borderRadius: '4px',
+                                        cursor: 'pointer'
+                                      }}
+                                      title="Hapus tanggal/objek lama di belakang posisi kotak ini pakai LaMa GPU"
+                                    >
+                                      🧹 Hapus
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingModal({ asset, photo: p })}
+                                      style={{
+                                        padding: '0.2rem 0.5rem',
+                                        fontSize: '0.68rem',
+                                        fontWeight: 700,
+                                        background: 'rgba(34, 197, 94, 0.12)',
+                                        color: '#34d399',
+                                        border: '1px solid rgba(34, 197, 94, 0.4)',
+                                        borderRadius: '4px',
+                                        cursor: 'pointer'
+                                      }}
+                                      title="Edit ulang posisi timemark foto hasil"
+                                    >
+                                      ✏️ Edit Ulang
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             );
@@ -2075,6 +2190,71 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
               />
             </div>
 
+            {/* Opsi Jam (HH:MM) */}
+            <div>
+              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.25rem' }}>
+                ⏰ Jam Watermark:
+              </label>
+              <select
+                value={timeMode}
+                onChange={e => setTimeMode(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '0.4rem 0.6rem',
+                  fontSize: '0.8rem',
+                  background: 'var(--bg-secondary)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: '4px',
+                  marginBottom: timeMode !== 'none' ? '0.45rem' : 0
+                }}
+              >
+                <option value="none">Tanpa Jam (Tanggal Saja)</option>
+                <option value="fixed">Jam Tetap (Sama Semua)</option>
+                <option value="auto">Jam Berurutan Otomatis per Aset</option>
+              </select>
+              {timeMode !== 'none' && (
+                <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                  <input
+                    type="time"
+                    value={startTime}
+                    onChange={e => setStartTime(e.target.value)}
+                    style={{
+                      flex: 1,
+                      padding: '0.35rem 0.5rem',
+                      fontSize: '0.8rem',
+                      background: 'var(--bg-secondary)',
+                      color: 'var(--text-primary)',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: '4px'
+                    }}
+                  />
+                  {timeMode === 'auto' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                      <span>+</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={intervalMinutes}
+                        onChange={e => setIntervalMinutes(Math.max(1, Number(e.target.value) || 10))}
+                        style={{
+                          width: '52px',
+                          padding: '0.35rem 0.4rem',
+                          fontSize: '0.8rem',
+                          background: 'var(--bg-secondary)',
+                          color: 'var(--text-primary)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '4px'
+                        }}
+                      />
+                      <span>mnt</span>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {/* Preview Teks Tanggal Baku */}
             <div style={{
               background: 'rgba(59, 130, 246, 0.1)',
@@ -2082,9 +2262,11 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
               borderRadius: '6px',
               padding: '0.5rem 0.65rem'
             }}>
-              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block' }}>Format Watermark (Tanpa Jam):</span>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', display: 'block' }}>
+                Preview Watermark ({timeMode === 'none' ? 'Tanpa Jam' : timeMode === 'fixed' ? 'Jam Tetap' : `Mulai ${startTime}`}):
+              </span>
               <strong style={{ fontSize: '0.85rem', color: 'var(--accent)', display: 'block', marginTop: '0.15rem' }}>
-                {dateText || '(Pilih tanggal)'}
+                {dateText ? `${dateText}${timeMode !== 'none' ? ` ${startTime}` : ''}` : '(Pilih tanggal)'}
               </strong>
             </div>
 
@@ -2106,7 +2288,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                   borderRadius: '4px'
                 }}
               >
-                <option value="paddle_ocr">LaMa AI (Hapus Teks)</option>
+                <option value="paddle_ocr">LaMa AI GPU (Hapus Teks Lama + Tulis Baru)</option>
                 <option value="google_vision">Google Vision AI (Inpainting Bersih)</option>
                 <option value="timpa_tanggal">Timpa Tanggal (OCR + Box)</option>
               </select>
