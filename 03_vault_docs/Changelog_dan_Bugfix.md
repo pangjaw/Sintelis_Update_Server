@@ -2,6 +2,34 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-02 - Analisa: Update Menu "🗓️ Ganti Tanggal Foto" Agar Berfungsi Penuh Memakai Mode LaMa GPU (Tahap A)
+
+Status: **Tahap A selesai — `PLAN.md` & `PROGRESS.md` (3 Task `[ ]`) ditulis, belum ada kode produksi diubah.**
+
+- **Gejala:** Menu **`🗓️ Ganti Tanggal Foto`** (`BatchDateEditorPanel.jsx`) tidak menghasilkan foto bertanggal baru saat memakai mode **LaMa AI** dan berjalan sangat lambat (subprocess per foto) tanpa progres.
+- **Akar Masalah:**
+  1. **Virtual Layer kosong pada output fisik (`edit_timemark_ide1.py:2135-2146, 2471-2509`):** Mode `paddle_ocr`/`lama_ai` dan `erase_behind_box` hanya menyimpan foto bersih tanpa teks (`clean.jpg` -> `output_path`) karena menunggu `Merge PDF`, sedangkan menu `Ganti Tanggal Foto` langsung mengekspor JPG final tanpa `Merge PDF`.
+  2. **Tidak memakai Resident Daemon LaMa GPU (`run_desktop_webview.py:5848-5887`):** `_handle_timemark_batch_update_date` mem-spawn `subprocess.run("edit_timemark_ide1.py")` berulang satu per satu (~15–25s/foto) dan berjalan sinkron tanpa progress polling.
+  3. **Cache UI & status gagal OCR tertutupi (`run_desktop_webview.py:3528-3552, 5890-5932`):** `_handle_timemark_photos` mengabaikan `targetFolder` di `cache_key` & cache 120 detik tidak di-invalidate setelah batch selesai; kegagalan OCR (`stage_fallback`) dihapus `.unedited`-nya dan ditandai `needCorrection: False`.
+  4. **Gap UI (`BatchDateEditorPanel.jsx`):** `formatDateIndo` tanpa koma (`Senin, Agu 04 2026`), belum ada opsi jam (`HH:MM`), belum ada progress bar, serta modal/kartu hasil belum memiliki `eraseBehindBox` / tombol `🧹 Hapus`.
+
+## 2026-12-02 - Analisa: 40 Foto Gagal OCR di `8. AGUSTUS` — Barrier Konsensus Saudara Lumpuh & Bug Pass 2 (`paddle_worker.py`) (Tahap A)
+
+Status: **Tahap A selesai — `PLAN.md` & `PROGRESS.md` (3 Task `[ ]`) ditulis, belum ada kode produksi diubah.**
+
+- **Gejala:** Pada dataset `IMO\2026\8. AGUSTUS\Foto` (`1.245` foto), tercatat **40 foto** `.jpg.unedited` (`stage_fallback_skipped` / Gagal OCR), termasuk foto yang teksnya masih jelas secara visual seperti `ZP 22B MSG\0.jpg`, `ZP 66B BOP\0/50/100.jpg`, `W47A BOP_04-08\0.jpg`, dan `ZP 105 CLT-BOO\100.jpg`.
+- **Akar Masalah:**
+  1. **Barrier konsensus saudara Fase 1 lumpuh (`edit_timemark_ide1.py:1568, 3015`):** **37 dari 40 foto** sebenarnya memiliki saudara (`0`/`50`/`100.jpg`) yang sudah sukses OCR di Fase 1 dan menulis `.txt`, tetapi `meta.json` belum ada sampai Fase 2; `_find_valid_sibling_box()` memanggil `_sibling_meta_valid(None) -> False` sebelum membaca `.txt`, lalu Fase 2 melewati konsensus karena `precomputed_stage == "stage_fallback"`.
+  2. **Regex GPS memblokir `'12.2025AM'` (`paddle_worker.py:285`):** `^\s*[-+]?\d{1,3}\.\d+` menolak hasil OCR valid seperti `'12.2025AM'` pada `ZP 105 CLT-BOO\100.jpg`.
+  3. **Teks putih di atas batu koral terang (`paddle_worker.py:188-335`):** `x1_s = 0.70w` memotong kata alamat kanan dan fallback `ADDR_ANCHOR_RE` menolak baris tanggal terpotong tahunnya maupun baris alamat valid saat teks tanggal tersamar koral (hanya 1 foto, `W27A BOP_04-08\50.jpg`, yang memang tidak memiliki watermark sama sekali).
+
+## 2026-12-02 - Selesai: Penajaman Deteksi OCR Tanggal Timemark (`paddle_worker.py`) (Tahap C)
+
+Status: **Selesai & Terverifikasi (3/3 Task `[x]` di `PROGRESS.md`).**
+
+- **Solusi diterapkan:** Menambahkan Pass 2 tajam (*White-Boost* isolasi piksel putih netral + `6× LANCZOS4` + `get_ocr_sharp()` `det_db_thresh=0.15, det_db_box_thresh=0.25`), pencocokan `DAY_PREFIX_RE`, serta cadangan jangkar blok alamat (`0.04h–0.11h` di atas alamat pertama) hanya bila Pass 1 gagal.
+- **Verifikasi:** `py -3.11 -m py_compile paddle_worker.py` (rc 0) & `verify_sharp_ocr.py` (0 false positive pada gambar polos, memulihkan **45/81 (55.6%)** foto `Gagal OCR` di `IMO\2026\7. JULI\Foto` dalam `32.48s` / `0.401s/foto`).
+
 ## 2026-12-02 - Selesai: Tombol "🧹 Hapus" Objek/Tanggal Langsung dari Kartu Foto (`GalleryPanel.jsx`) (Tahap C)
 
 Status: **Selesai & Terverifikasi (2/2 Task `[x]` di `PROGRESS.md`).**
@@ -38,6 +66,29 @@ Status: **Tahap A selesai — rencana 4 Task `[ ]` ditulis ke `PLAN.md` & `PROGR
   4. `_phase1()` (`2920`) melakukan `_cv2.imdecode` mubazir saat memanggil daemon `/ocr` via HTTP.
   5. **Bug fatal `stage_paddle_not_found` (`edit_timemark_ide1.py:1940-1969`):** Saat daemon `/ocr` membalas HTTP `200` `{"ok": false, "error": "date_not_found"}` (`~0.3s`), kode tidak menanganinya dan jatuh ke `subprocess.run(paddle_worker.py)` (`~14–17s`/foto), lalu melaporkan `stage_paddle_not_found` alih-alih `stage_fallback`.
 - **Rencana perbaikan:** 4 Task di `PLAN.md` (helper `_resolve_cropped_temp_path` + `_snap_ocr_left_margin`, fix `stage_paddle_not_found` + hapus decode ganda CLI, bobot progres 40%/60% `OCR`/`LaMa`, dan uji otomatis).
+
+## 2026-12-02 - Selesai: Recovery OCR `8. AGUSTUS` (Barrier Konsensus Saudara + Filter GPS/ROI Pass 2)
+
+Status: **Selesai & Terverifikasi (3/3 Task `[x]`).** `py_compile` 2 file rc 0; `verify_agustus_barrier.py` **8/8 PASS**.
+
+**File diubah:** `timemark_engine/edit_timemark_ide1.py`, `timemark_engine/paddle_worker.py`.
+
+**Solusi yang diterapkan:**
+1. **Barrier konsensus saudara Fase 1 (`edit_timemark_ide1.py`)** — akar bug: `_find_valid_sibling_box()` memanggil `_sibling_meta_valid(info)` yang mengembalikan `False` saat `info is None`, padahal Fase 1 hanya menulis `.txt` dan `meta.json` belum ada → **semua** konsensus saudara ditolak. Kini `.txt` saudara diterima bila `meta.json` belum ada, dan tetap ditolak bila meta eksplisit `stage_fallback`/`ocrFailed`/`needCorrection`. Ditambah prioritas baru di barrier: pakai hasil OCR Fase 1 **in-memory** satu folder aset (`pre_stage == "stage_paddle_ocr"`) sebelum fallback ke `.txt`/meta lama.
+2. **Filter GPS (`paddle_worker.py`)** — regex lama `^\s*[-+]?\d{1,3}\.\d+` menolak tanggal valid `12.2025AM`. Diganti helper `_is_gps_like()`: regex GPS ketat `^\s*[-+]?\d{1,3}\.\d{4,}` **dan** tidak mengandung `YEAR_RE`/`AM|PM`.
+3. **ROI Pass 2 diperluas `0.70w → 0.85w`** agar kata alamat kanan (`Paledang`, `Kabupaten`, `Kota Bogor`) tidak terpotong dan tetap jadi jangkar blok.
+4. **Cadangan blok alamat diperkuat** — anchor ditambah `kabupaten|paledang|ciadeg|cimahpar|cijeruk`; band `0.04h–0.13h` + estimasi `0.072h`/`0.120h` di atas alamat; **wajib** >= 2 baris blok Timemark di kiri bawah (`x1 < 0.50w`, `y > 0.45h`) sebagai penjaga false positive.
+5. **`same_row` dibatasi tinggi baris serupa** (temuan baru saat uji) — label aset `W41` setinggi 33 px dulu ikut terserap ke baris tanggal sehingga box jadi `0.11h` dan DITOLAK batas `0.06h`, padahal tanggalnya terbaca sempurna (`MingguAgu02.2026`).
+
+**Hasil ukur nyata (40 foto `.jpg.unedited`, `8. AGUSTUS`):**
+- Deteksi langsung: **0/40 → 16/40**; setelah barrier konsensus: **19/40**.
+- Foto yang punya saudara valid: **19/19 pulih (100%)**; tambahan +3 dari konsensus.
+- Regresi `7. JULI` `50.jpg`/`100.jpg` **identik** (`[20,243,107,254]` / `[44,243,108,254]`).
+- Zero false positive: `W27A BOP_04-08\50.jpg` (foto polos) tidak terdeteksi, dan foldernya tidak menghasilkan saudara palsu.
+
+**Koreksi terhadap prediksi PLAN:** PLAN memperkirakan 37/40 pulih dari barrier. Realitas: hanya **3 foto** yang gagal-tapi-punya-saudara-valid. **21 foto sisanya** berada di folder yang ketiga saudaranya juga tanpa baris tanggal terbaca (diverifikasi OCR penuh 3x + white-boost 6x: nol baris mirip tanggal) — batas kemampuan OCR, bukan bug. 16 dari 19 foto pulih karena perbaikan Task 2, bukan barrier.
+
+**Catatan operasional:** daemon `58253` wajib di-restart karena modul `paddle_worker.py` di-cache di memori. Backup `%TEMP%\opencode\plan_agustus_ocr_before_20261202_182342\`.
 
 ## 2026-12-02 - Selesai: Perbaikan 4 Gap Fase 1 OCR GPU (cropped_temp, std_x1 Snap, Progress Bar, Decode Ganda)
 

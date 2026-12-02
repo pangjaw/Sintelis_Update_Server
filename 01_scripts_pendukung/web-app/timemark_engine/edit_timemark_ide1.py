@@ -1547,9 +1547,10 @@ def _find_valid_sibling_box(image_path: Path, actual_input_path: Path,
                             output_path: Path, w: int, h: int) -> tuple[int, int, int, int] | None:
     """Cari koordinat saudara yang valid (0/100/50), tanpa mengandalkan urutan filesystem.
 
-    Urutan pemeriksaan (.txt lalu meta.json) dipertahankan untuk kompatibilitas, tetapi
-    .txt baru diterima bila saudara bersangkutan tidak berstatus gagal OCR / butuh
-    koreksi / fallback / stage_consensus_sibling di meta.json 03 maupun 04.
+    Urutan pemeriksaan (.txt lalu meta.json) dipertahankan untuk kompatibilitas.
+    .txt saudara diterima bila meta.json belum ada (Fase 1 baru menulis .txt) atau
+    bila statusnya valid; ditolak bila meta eksplisit gagal / butuh koreksi /
+    fallback / stage_consensus_sibling.
     """
     self_name = image_path.name
     meta_dirs = [output_path.parent, image_path.parent, actual_input_path.parent]
@@ -1563,9 +1564,11 @@ def _find_valid_sibling_box(image_path: Path, actual_input_path: Path,
             continue
         sibling_infos.append((sib_name, _read_sibling_meta(meta_dirs, sib_name)))
 
-    # 1) .txt saudara — hanya bila status meta saudara valid.
+    # 1) .txt saudara — diterima bila status meta saudara valid ATAU meta.json belum
+    #    ditulis (info is None). Fase 1 hanya menulis .txt, jadi meta.json memang
+    #    belum ada saat barrier konsensus berjalan.
     for sib_name, info in sibling_infos:
-        if not _sibling_meta_valid(info):
+        if info is not None and not _sibling_meta_valid(info):
             continue
         for d in txt_dirs:
             sib_txt = d / sib_name.replace(".jpg", ".txt")
@@ -3004,20 +3007,42 @@ def main(override_args=None):
             # ── Barrier konsensus saudara ──
             # Dijalankan SETELAH semua label Fase 1 tertulis, agar foto gagal OCR
             # bisa meminjam box saudara yang baru saja terdeteksi.
+            # Prioritas 1: hasil OCR Fase 1 IN-MEMORY satu folder aset (paling akurat,
+            # karena meta.json belum ditulis saat ini). Prioritas 2: .txt/meta lama.
+            _VALID_STAGES = ("stage_paddle_ocr",)
+            _folder_map = {}
+            for _j in _ocr_jobs:
+                _folder_map.setdefault(str(_j["dst"].parent), {})[_j["src"].name] = _j
+
             _resolved = 0
             for job in _ocr_jobs:
                 if job.get("pre_box") is not None:
                     continue
-                try:
-                    _src = _resolve_cropped_temp_path(Path(job["src"]))
-                    with Image.open(_src) as _im:
-                        _w, _h = _im.size
-                    _sib = _find_valid_sibling_box(job["src"], _src, job["dst"], _w, _h)
-                except Exception:
-                    _sib = None
+                _sib = None
+                # 1) saudara dari hasil Fase 1 folder yang sama
+                _siblings = _folder_map.get(str(job["dst"].parent), {})
+                for _sib_name in ("0.jpg", "100.jpg", "50.jpg"):
+                    if _sib_name == job["src"].name:
+                        continue
+                    _cand = _siblings.get(_sib_name)
+                    if _cand and _cand.get("pre_box") is not None \
+                            and _cand.get("pre_stage") in _VALID_STAGES:
+                        _sib = tuple(_cand["pre_box"])
+                        _sib_stage = "stage_consensus_sibling"
+                        break
+                # 2) fallback .txt / meta.json lama
+                if _sib is None:
+                    try:
+                        _src = _resolve_cropped_temp_path(Path(job["src"]))
+                        with Image.open(_src) as _im:
+                            _w, _h = _im.size
+                        _sib = _find_valid_sibling_box(job["src"], _src, job["dst"], _w, _h)
+                        _sib_stage = "stage_consensus_sibling"
+                    except Exception:
+                        _sib = None
                 if _sib is not None:
                     job["pre_box"] = _sib
-                    job["pre_stage"] = "stage_consensus_sibling"
+                    job["pre_stage"] = _sib_stage
                     job["pre_full"] = None
                     _resolved += 1
             if _resolved:

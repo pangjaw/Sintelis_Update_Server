@@ -1,10 +1,26 @@
 [
   {
-    "file": "OTB 1 ER MASENG\\0.jpg",
+    "file": "0.jpg",
     "asset_type": "",
     "detail": "",
     "photo": "",
     "reason": "invalid_asset_path; expected BTP/category/identifier/photo.jpg",
-    "timestamp": "2026-11-19 17:09:46"
+    "timestamp": "2026-11-25 22:43:34"
+  },
+  {
+    "file": "100.jpg",
+    "asset_type": "",
+    "detail": "",
+    "photo": "",
+    "reason": "invalid_asset_path; expected BTP/category/identifier/photo.jpg",
+    "timestamp": "2026-11-25 22:43:34"
+  },
+  {
+    "file": "50.jpg",
+    "asset_type": "",
+    "detail": "",
+    "photo": "",
+    "reason": "invalid_asset_path; expected BTP/category/identifier/photo.jpg",
+    "timestamp": "2026-11-25 22:43:34"
   }
 ]

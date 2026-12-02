@@ -99,12 +99,7 @@ def build_schedule_time_lookup(schedule_data: dict, tim_filter: int | None = Non
 
 
 def read_target_date_txt(folder: Path) -> str:
-    date_txt = folder / "date.txt"
-    if date_txt.exists():
-        try:
-            return date_txt.read_text(encoding="utf-8").strip()
-        except Exception:
-            pass
+    # date.txt dihapus; kembalikan default 07:00
     return "07:00"
 
 
