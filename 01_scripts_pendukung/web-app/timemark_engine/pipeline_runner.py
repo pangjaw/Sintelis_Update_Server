@@ -41,6 +41,9 @@ state = {
 
 _state_lock = threading.RLock()
 
+# Opsi "Lewati Foto yang Sudah Diedit" untuk Step 4 (dibaca saat menyusun argumen).
+_SKIP_EDITED = {"active": False}
+
 def add_log(log_type, msg):
     ts = time.strftime("%H:%M:%S")
     with _state_lock:
@@ -204,6 +207,26 @@ def run_cmd(cmd_list, step_key, step_name, start_pct=0.0, end_pct=100.0):
 
 _GPU_PY_CACHE = None
 _GPU_PY_PROBE = "import pdfplumber, pypdf, pymupdf, pyzbar, numpy, cv2, openpyxl, requests"
+
+
+def _wait_daemon_ready(timeout=90):
+    """Tunggu resident daemon (port 58253) selesai warm-up sebelum Step 4.
+
+    Tanpa ini, Step 4 bisa menabrak daemon yang masih warming_up lalu jatuh ke
+    proses lokal yang jauh lebih lambat untuk seluruh batch.
+    """
+    import urllib.request
+    deadline = time.time() + max(0, timeout)
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:58253/health", timeout=2) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if data.get("ready") or data.get("status") == "ready":
+                return True
+        except Exception:
+            pass
+        time.sleep(1.0)
+    return False
 
 def _gpu_python():
     """Interpreter yang punya CUDA + seluruh dependensi pipeline. None = pakai sys.executable."""
@@ -469,6 +492,10 @@ def _run_pipeline_unit(
         chosen_detector = detector if detector in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal") else "paddle_ocr"
         det_label = 'LaMa AI (Hapus Teks)' if chosen_detector in ('paddle_ocr', 'lama_ai') else ('Google Cloud Vision AI' if chosen_detector == 'google_vision' else 'Timpa Tanggal (OCR + Box)')
         add_log("info", f"🔍 Detektor Timemark: {det_label}")
+        if chosen_detector in ("paddle_ocr", "lama_ai"):
+            add_log("info", "⏳ Menunggu resident daemon siap (GPU warm)…")
+            if not _wait_daemon_ready(90):
+                add_log("warning", "⚠️ Resident daemon belum siap; Step 4 memakai fallback lokal (lebih lambat).")
         step4_args = [
             "--input", unit_raw_dir,
             "--output", unit_edited_dir,
@@ -477,6 +504,8 @@ def _run_pipeline_unit(
         ] + sel_args
         if not include_time:
             step4_args.append("--no-time")
+        if _SKIP_EDITED["active"]:
+            step4_args.append("--skip-edited")
         cmd = _make_engine_cmd("edit_timemark_ide1.py", step4_args)
         det_short = 'LaMa AI' if chosen_detector in ('paddle_ocr', 'lama_ai') else ('AI Vision' if chosen_detector == 'google_vision' else 'Timpa Tanggal')
         ok = run_cmd(cmd, "step4", f"{label_prefix}Step 4: Edit Watermark Timemark Foto ({det_short})", s_pct, e_pct)
@@ -531,8 +560,9 @@ def _run_pipeline_unit(
     return True
 
 
-def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None):
+def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False):
     from pathlib import Path
+    _SKIP_EDITED["active"] = bool(skip_edited)
     with _state_lock:
         state["running"] = True
         state["cancelled"] = False
@@ -765,7 +795,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
         with _state_lock:
             state["running"] = False
 
-def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None, selected_steps=None, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None):
+def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None, selected_steps=None, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False):
     steps_list = selected_steps if isinstance(selected_steps, list) else ["1", "1.5", "2", "3", "4", "5"]
 
     if mode == "single":
@@ -793,7 +823,7 @@ def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None
 
     t = threading.Thread(
         target=_execute_pipeline_task,
-        args=(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode, overwrite_original, detector, split_multi_asset, include_time, custom_schedule_file),
+        args=(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode, overwrite_original, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited),
         daemon=True
     )
     t.start()

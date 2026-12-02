@@ -64,7 +64,15 @@ def _find_gpu_python():
     ]
     for c in candidates:
         if c and os.path.isfile(c):
-            return c
+            # Pastikan interpreter benar-benar punya modul AI (dulu kandidat pertama
+            # yang ada langsung dipakai walau onnxruntime tidak terpasang).
+            try:
+                probe = subprocess.run([c, "-c", "import onnxruntime, cv2, numpy"],
+                                       capture_output=True, timeout=25)
+                if probe.returncode == 0:
+                    return c
+            except Exception:
+                continue
 
     # Fallback to py launcher if available
     py_launcher = shutil.which("py")
@@ -3394,7 +3402,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 data.get("detector", "paddle_ocr"),
                 split_multi_asset=split_multi,
                 include_time=inc_time,
-                custom_schedule_file=custom_sched
+                custom_schedule_file=custom_sched,
+                skip_edited=bool(data.get("skipEdited", False))
             )
             self._json(res)
         except Exception as e:
@@ -4658,9 +4667,15 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             results = []
             processed = 0
             meta_saved = {}
-            # Proses sekuensial (max_workers=1) untuk menjaga GPU VRAM 3GB tetap stabil dan mencegah tabrakan alokasi CUDA
-            for fname in target_fnames:
-                r_fname, success, m_info = _process_one_fname(fname)
+            # 2 worker: inference GPU tetap diserialisasi lock daemon (LaMa), jadi
+            # paralel 2 hanya menumpuk I/O/OCR tanpa risiko tabrakan alokasi CUDA.
+            if len(target_fnames) > 1:
+                from concurrent.futures import ThreadPoolExecutor
+                with ThreadPoolExecutor(max_workers=2) as _svg_ex:
+                    _svg_pairs = list(zip(target_fnames, _svg_ex.map(_process_one_fname, target_fnames)))
+            else:
+                _svg_pairs = [(f, _process_one_fname(f)) for f in target_fnames]
+            for _fname, (r_fname, success, m_info) in _svg_pairs:
                 results.append((r_fname, success, m_info))
                 if success:
                     processed += 1

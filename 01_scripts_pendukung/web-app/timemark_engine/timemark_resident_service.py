@@ -7,11 +7,13 @@ import threading
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
-# Pastikan OpenMP / MKL tidak spin-waiting menghabiskan CPU 100% pada idle
+# Pastikan OpenMP tidak spin-waiting menghabiskan CPU 100% pada idle
 os.environ["OMP_WAIT_POLICY"] = "PASSIVE"
 os.environ["KMP_BLOCKTIME"] = "0"
 os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
+# MKL_NUM_THREADS sengaja dibiarkan bebas (bukan 1) agar MKLDNN PaddleOCR bisa
+# memakai cpu_threads=4; OMP_NUM_THREADS=1 tetap mencegah spin-wait saat idle.
+os.environ.setdefault("MKL_NUM_THREADS", "4")
 
 # Pastikan implementasi protobuf aman untuk PaddleOCR
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
@@ -44,46 +46,74 @@ def ensure_ssd_model_cache():
         return str(ssd_model)
     return str(src_model) if src_model.exists() else None
 
-print("[Resident Service] Memulai pre-warming worker...", flush=True)
-ensure_ssd_model_cache()
-
 from timemark_engine.paddle_worker import detect as paddle_detect, get_ocr
 from timemark_engine.edit_timemark_ide1 import get_lama_session, process_image, register_in_process_ocr
 
+# Kesiapan warm-up. Server di-bind lebih dulu; endpoint inference membalas
+# 503 warming_up sampai model siap (client akan retry).
+_READY = threading.Event()
+# Lock dipisah: OCR (CPU) dan LaMa (GPU) tidak saling memblokir.
+_OCR_LOCK = threading.RLock()
+_LAMA_LOCK = threading.RLock()
+_META_LOCK = threading.RLock()
+lama_sess = None
+
+
+def _locked_detect(img, arr=None):
+    """OCR selalu serial (Paddle bukan thread-safe), tetapi tidak memblokir LaMa GPU."""
+    with _OCR_LOCK:
+        return paddle_detect(arr if arr is not None else img)
+
+
 # Daftarkan fungsi OCR langsung in-memory agar process_image tidak perlu query HTTP ke dirinya sendiri
-register_in_process_ocr(paddle_detect)
+register_in_process_ocr(_locked_detect)
 
-# Serializer reentrant inference lock agar alokasi VRAM GPU NVIDIA GTX 1050 aman dan re-entrant
-_INFERENCE_LOCK = threading.RLock()
 
-# Warm-up LaMa Session di GPU VRAM
-t0 = time.perf_counter()
-lama_sess = get_lama_session()
-t1 = time.perf_counter()
-print(f"[Resident Service] LaMa AI Session siap di GPU VRAM ({t1 - t0:.2f} detik)", flush=True)
+def _warmup():
+    """Warm-up model di background supaya port 58253 bisa di-bind segera."""
+    global lama_sess
+    print("[Resident Service] Memulai pre-warming worker...", flush=True)
+    ensure_ssd_model_cache()
 
-# Warm-up PaddleOCR di RAM
-t0 = time.perf_counter()
-ocr_engine = get_ocr()
-t1 = time.perf_counter()
-print(f"[Resident Service] PaddleOCR engine siap di RAM ({t1 - t0:.2f} detik)", flush=True)
-
-# Warm inference LaMa: memindahkan autotune kernel CUDA ke saat app dibuka, bukan ke foto pertama Step 4.
-# Ditaruh paling akhir agar PaddleOCR tidak tertunda oleh warm-up ini.
-try:
-    import numpy as _np
-    from timemark_engine.edit_timemark_ide1 import lama_inpaint, _standard_date_box
-    _warm_img = _np.zeros((300, 300, 3), dtype=_np.uint8)
+    # Warm-up LaMa Session di GPU VRAM
     t0 = time.perf_counter()
-    with _INFERENCE_LOCK:
-        lama_inpaint(_warm_img, _standard_date_box(300, 300))
+    try:
+        lama_sess = get_lama_session()
+    except Exception as e:
+        print(f"[Resident Service] LaMa Session gagal dimuat: {e}", flush=True)
     t1 = time.perf_counter()
-    print(f"[Resident Service] LaMa warm inference selesai ({t1 - t0:.2f} detik)", flush=True)
-except Exception as _e:
-    print(f"[Resident Service] LaMa warm inference dilewati: {_e}", flush=True)
+    print(f"[Resident Service] LaMa AI Session siap di GPU VRAM ({t1 - t0:.2f} detik)", flush=True)
+
+    # Warm-up PaddleOCR di RAM
+    t0 = time.perf_counter()
+    try:
+        get_ocr()
+    except Exception as e:
+        print(f"[Resident Service] PaddleOCR gagal dimuat: {e}", flush=True)
+    t1 = time.perf_counter()
+    print(f"[Resident Service] PaddleOCR engine siap di RAM ({t1 - t0:.2f} detik)", flush=True)
+
+    # Warm inference LaMa: memindahkan autotune kernel CUDA ke saat app dibuka, bukan ke foto pertama Step 4.
+    try:
+        import numpy as _np
+        from timemark_engine.edit_timemark_ide1 import lama_inpaint, _standard_date_box
+        _warm_img = _np.zeros((300, 300, 3), dtype=_np.uint8)
+        t0 = time.perf_counter()
+        with _LAMA_LOCK:
+            lama_inpaint(_warm_img, _standard_date_box(300, 300))
+        t1 = time.perf_counter()
+        print(f"[Resident Service] LaMa warm inference selesai ({t1 - t0:.2f} detik)", flush=True)
+    except Exception as _e:
+        print(f"[Resident Service] LaMa warm inference dilewati: {_e}", flush=True)
+
+    _READY.set()
+    print("[Resident Service] Warm-up selesai, daemon siap menerima permintaan.", flush=True)
 
 
 class ResidentRequestHandler(BaseHTTPRequestHandler):
+    # HTTP/1.1 + Content-Length (sudah dikirim) -> koneksi keep-alive, hemat handshake.
+    protocol_version = "HTTP/1.1"
+
     def log_message(self, format, *args):
         # Hindari spam stdout untuk request reguler
         pass
@@ -96,12 +126,17 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _not_ready(self):
+        self._json({"ok": False, "error": "warming_up", "status": "warming_up"}, 503)
+
     def do_GET(self):
         if self.path == "/health":
+            ready = _READY.is_set()
             providers = lama_sess.get_providers() if lama_sess else ["CPUExecutionProvider"]
             self._json({
                 "ok": True,
-                "status": "ready",
+                "status": "ready" if ready else "warming_up",
+                "ready": ready,
                 "providers": providers,
                 "pid": os.getpid()
             })
@@ -118,19 +153,24 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
 
         if self.path == "/ocr":
             # Endpoint deteksi OCR kilat (in-memory ~0.14 detik)
+            if not _READY.is_set():
+                self._not_ready()
+                return
             img_path = payload.get("image_path", "")
             if not img_path or not os.path.exists(img_path):
                 self._json({"ok": False, "error": "file_not_found"}, 400)
                 return
             t0 = time.perf_counter()
-            with _INFERENCE_LOCK:
-                res = paddle_detect(img_path)
+            res = _locked_detect(img_path)
             dt = time.perf_counter() - t0
             res["duration_sec"] = round(dt, 4)
             self._json(res)
 
         elif self.path == "/process_image":
             # Endpoint proses foto lengkap (LaMa GPU inpainting + in-memory OCR ~1.0 detik)
+            if not _READY.is_set():
+                self._not_ready()
+                return
             img_path = payload.get("image_path", "")
             out_path = payload.get("output_path", "")
             date_text = payload.get("timemark_text", "") or payload.get("date", "")
@@ -150,18 +190,20 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
 
             try:
                 t0 = time.perf_counter()
-                with _INFERENCE_LOCK:
-                    st = process_image(
-                        image_path=Path(img_path),
-                        output_path=Path(out_path),
-                        timemark_text=date_text,
-                        y_override=y_override,
-                        x_override=x_override,
-                        detector=detector,
-                        ignore_manual=ignore_manual,
-                        consensus_gy1=consensus_gy1,
-                        is_collage=is_collage
-                    )
+                # Tidak mengunci seluruh proses: OCR pakai _OCR_LOCK, LaMa pakai
+                # _LAMA_EXEC_LOCK (di edit_timemark_ide1) sehingga 2 foto bisa
+                # tumpang tindih I/O + inference tanpa merusak sesi ONNX.
+                st = process_image(
+                    image_path=Path(img_path),
+                    output_path=Path(out_path),
+                    timemark_text=date_text,
+                    y_override=y_override,
+                    x_override=x_override,
+                    detector=detector,
+                    ignore_manual=ignore_manual,
+                    consensus_gy1=consensus_gy1,
+                    is_collage=is_collage
+                )
                 dt = time.perf_counter() - t0
                 self._json({
                     "ok": True,
@@ -185,9 +227,11 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
 
 
 def run_service(port=58253):
-    # Menggunakan ThreadingHTTPServer agar permintaan paralel tidak saling memblokir
+    # Menggunakan ThreadingHTTPServer agar permintaan paralel tidak saling memblokir.
+    # Bind port lebih dulu, warm-up model berjalan di thread background.
     server = ThreadingHTTPServer(("127.0.0.1", port), ResidentRequestHandler)
-    print(f"[Resident Service] Server berjalan di http://127.0.0.1:{port}", flush=True)
+    print(f"[Resident Service] Server berjalan di http://127.0.0.1:{port} (warm-up background)", flush=True)
+    threading.Thread(target=_warmup, name="warmup", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

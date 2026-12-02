@@ -15,6 +15,8 @@ import time
 import json
 import re
 import shutil
+import http.client
+import threading
 import urllib.request
 import argparse
 from pathlib import Path
@@ -150,28 +152,75 @@ def _find_existing_clean_photo(
     return None
 
 
+_RESIDENT_TLS = threading.local()
+_RESIDENT_STATE = {"disabled": False, "fail": 0}
+
+
+def _resident_conn(port: int, timeout: float):
+    conn = getattr(_RESIDENT_TLS, "conn", None)
+    if conn is None or getattr(_RESIDENT_TLS, "port", None) != port:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        _RESIDENT_TLS.conn = conn
+        _RESIDENT_TLS.port = port
+    return conn
+
+
+def _resident_post(path: str, payload: dict, port: int = 58253, timeout: float = 25.0):
+    """POST JSON keep-alive ke resident daemon. Return (status, data) atau raise."""
+    body = json.dumps(payload)
+    headers = {"Content-Type": "application/json"}
+    conn = _resident_conn(port, timeout)
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        _RESIDENT_TLS.conn = conn
+        _RESIDENT_TLS.port = port
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
+
+
 def _try_resident_lama(src_photo: Path, dest_file: Path, target_text: str, port: int = 58253) -> tuple[bool, str]:
     """Minta daemon LaMa membuat clean base. Kembalikan (ok, stage) — stage penting
     agar `stage_fallback_skipped` tidak dianggap sebagai inpainting sukses (A4)."""
-    try:
-        payload = {
-            "image_path": str(src_photo),
-            "output_path": str(dest_file),
-            "date": target_text,
-            "detector": "paddle_ocr",
-            "ignore_manual": True
-        }
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/process_image",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"}
-        )
-        with urllib.request.urlopen(req, timeout=25.0) as resp:
-            if resp.status == 200:
-                res = json.loads(resp.read().decode("utf-8"))
-                return bool(res.get("ok")), str(res.get("stage", ""))
-    except Exception:
-        pass
+    if _RESIDENT_STATE["disabled"]:
+        return False, ""
+    payload = {
+        "image_path": str(src_photo),
+        "output_path": str(dest_file),
+        "date": target_text,
+        "detector": "paddle_ocr",
+        "ignore_manual": True
+    }
+    # Retry singkat hanya untuk warming_up (daemon baru start), bukan untuk galat lain.
+    deadline = time.time() + 6.0
+    while True:
+        try:
+            status, res = _resident_post("/process_image", payload, port=port, timeout=25.0)
+        except Exception:
+            _RESIDENT_STATE["fail"] += 1
+            if _RESIDENT_STATE["fail"] >= 3:
+                _RESIDENT_STATE["disabled"] = True  # circuit breaker: jangan coba terus
+            return False, ""
+        if status == 503 and res.get("error") == "warming_up" and time.time() < deadline:
+            time.sleep(0.5)
+            continue
+        if status == 200:
+            _RESIDENT_STATE["fail"] = 0
+            return bool(res.get("ok")), str(res.get("stage", ""))
+        break
+    _RESIDENT_STATE["fail"] += 1
+    if _RESIDENT_STATE["fail"] >= 3:
+        _RESIDENT_STATE["disabled"] = True
     return False, ""
 
 
@@ -333,8 +382,9 @@ def fast_update(
             else:
                 is_lama_mode = (meta_det in ("paddle_ocr", "lama_ai")) or (found_clean is not None)
 
-            # Find source photo (needed if no clean base exists or non-LaMa mode)
-            src_photo = find_source_photo(export_dir, temp_dir, btp, cat, ident, pname)
+            # Find source photo (needed if no clean base exists or non-LaMa mode).
+            # Pakai hasil pencarian di atas — dulu find_source_photo dipanggil 2x/foto.
+            src_photo = src_probe
             if not is_lama_mode and (not src_photo or not src_photo.is_file()):
                 print(f"[SKIP] Foto sumber tidak ditemukan untuk: {btp}/{cat}/{ident}/{pname}", flush=True)
                 error_count += 1

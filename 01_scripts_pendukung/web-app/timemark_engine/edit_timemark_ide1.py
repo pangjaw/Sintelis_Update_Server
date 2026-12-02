@@ -12,6 +12,9 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
+import http.client
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -31,6 +34,7 @@ if sys.platform == "win32":
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageFilter
 import base64
+import io
 import requests
 try:
     from selection_filter import load_excluded, is_selected
@@ -147,13 +151,37 @@ def normalize_manual_date_text(text: str) -> str:
     return match.group(1) if match else text
 
 
+# Cache isi meta.json per folder. Diinvalidasi otomatis lewat (mtime_ns, size).
+_META_FILE_CACHE = {}
+
+
+def _load_meta_json(meta_path: Path) -> dict:
+    """Baca meta.json sekali per versi file (mtime_ns + size), bukan per foto."""
+    try:
+        st = meta_path.stat()
+    except OSError:
+        return {}
+    key = (str(meta_path), st.st_mtime_ns, st.st_size)
+    cached = _META_FILE_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if len(_META_FILE_CACHE) > 512:
+        _META_FILE_CACHE.clear()
+    _META_FILE_CACHE[key] = data
+    return data
+
+
 def _read_manual_meta(asset_dir: Path, photo_name: str) -> dict:
     """Read manual UI correction or existing coordinates for one photo from the asset folder."""
     meta_path = asset_dir / "meta.json"
     if not meta_path.exists():
         return {}
     try:
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        data = _load_meta_json(meta_path)
         item = data.get(photo_name, {})
         if not item:
             return {}
@@ -1022,6 +1050,11 @@ def _glyph_residual_ratio(src: np.ndarray, out: np.ndarray, box: tuple[int, int,
 
 
 
+# Sesi ONNX LaMa tidak thread-safe untuk run() paralel; kunci hanya di sekitar
+# inference GPU (bukan I/O disk/PIL) agar OCR CPU bisa berjalan bersamaan.
+_LAMA_EXEC_LOCK = threading.Lock()
+
+
 def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int], mask_grow: int = 0) -> np.ndarray:
     r"""Inpaint box region using local AI LaMa neural network for photorealistic texture synthesis.
 
@@ -1055,7 +1088,8 @@ def lama_inpaint(img_arr: np.ndarray, box: tuple[int, int, int, int], mask_grow:
         img_t = (img_resized.astype(np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
         mask_t = (mask_resized > 127).astype(np.float32)[None, None, ...]
 
-        outputs = sess.run(None, {'image': img_t, 'mask': mask_t})
+        with _LAMA_EXEC_LOCK:
+            outputs = sess.run(None, {'image': img_t, 'mask': mask_t})
         out = outputs[0][0].transpose(1, 2, 0)
         out = np.clip(out, 0, 255).astype(np.uint8)
         out_orig_size = cv2.resize(out, (w, h), interpolation=cv2.INTER_CUBIC)
@@ -1500,8 +1534,7 @@ def _read_sibling_meta(dirs: list[Path], name: str) -> dict | None:
             meta_path = d / "meta.json"
             if not meta_path.is_file():
                 continue
-            with open(meta_path, "r", encoding="utf-8") as mf:
-                data = json.load(mf)
+            data = _load_meta_json(meta_path)
             info = data.get(name) if isinstance(data, dict) else None
             if isinstance(info, dict):
                 return info
@@ -1523,11 +1556,15 @@ def _find_valid_sibling_box(image_path: Path, actual_input_path: Path,
     candidates = ("0.jpg", "100.jpg", "50.jpg")
     txt_dirs = [actual_input_path.parent, image_path.parent]
 
-    # 1) .txt saudara — hanya bila status meta saudara valid.
+    # Baca status 3 saudara SEKALI saja (dulu meta.json dibaca 2x per saudara).
+    sibling_infos = []
     for sib_name in candidates:
         if sib_name == self_name:
             continue
-        info = _read_sibling_meta(meta_dirs, sib_name)
+        sibling_infos.append((sib_name, _read_sibling_meta(meta_dirs, sib_name)))
+
+    # 1) .txt saudara — hanya bila status meta saudara valid.
+    for sib_name, info in sibling_infos:
         if not _sibling_meta_valid(info):
             continue
         for d in txt_dirs:
@@ -1539,10 +1576,7 @@ def _find_valid_sibling_box(image_path: Path, actual_input_path: Path,
                 return sib_b
 
     # 2) meta.json saudara (04 atau 03).
-    for sib_name in candidates:
-        if sib_name == self_name:
-            continue
-        info = _read_sibling_meta(meta_dirs, sib_name)
+    for sib_name, info in sibling_infos:
         if not _sibling_meta_valid(info):
             continue
         sy = int(round((float(info.get("yPos", 220)) / 300.0) * h))
@@ -1813,7 +1847,65 @@ def register_in_process_ocr(fn):
     global _IN_PROCESS_OCR_FN
     _IN_PROCESS_OCR_FN = fn
 
-def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tuple[int, int, int, int] | None, str, tuple[int, int, int, int] | None]:
+
+# ─── HTTP keep-alive ke resident daemon (port 58253) ───
+DAEMON_HOST = "127.0.0.1"
+DAEMON_PORT = 58253
+_DAEMON_TLS = threading.local()
+
+
+def _daemon_conn():
+    conn = getattr(_DAEMON_TLS, "conn", None)
+    if conn is None:
+        conn = http.client.HTTPConnection(DAEMON_HOST, DAEMON_PORT, timeout=180)
+        _DAEMON_TLS.conn = conn
+    return conn
+
+
+def _daemon_post(path: str, payload: dict, timeout: float = 180.0):
+    """POST JSON lewat koneksi keep-alive per thread. Return (status, data)."""
+    body = json.dumps(payload)
+    headers = {"Content-Type": "application/json"}
+    conn = _daemon_conn()
+    try:
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
+    except Exception:
+        # Keep-alive bisa basi setelah daemon restart -> buka koneksi baru sekali.
+        try:
+            conn.close()
+        except Exception:
+            pass
+        conn = http.client.HTTPConnection(DAEMON_HOST, DAEMON_PORT, timeout=timeout)
+        _DAEMON_TLS.conn = conn
+        conn.request("POST", path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
+
+
+def _daemon_get(path: str, timeout: float = 5.0):
+    conn = _daemon_conn()
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
+    except Exception:
+        try:
+            conn.close()
+        except Exception:
+            pass
+        conn = http.client.HTTPConnection(DAEMON_HOST, DAEMON_PORT, timeout=timeout)
+        _DAEMON_TLS.conn = conn
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        raw = resp.read()
+        return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
+
+def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int, arr=None) -> tuple[tuple[int, int, int, int] | None, str, tuple[int, int, int, int] | None]:
     global _PADDLE_CACHE, _IN_PROCESS_OCR_FN
     # C2: cache harus ikut berubah saat foto ditimpa/diedit (mtime_ns + ukuran).
     try:
@@ -1827,7 +1919,8 @@ def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tu
     # Jalur Ultra Cepat 1 (Direct In-Memory ~0.14s): Jika dipanggil langsung di dalam resident service
     if _IN_PROCESS_OCR_FN is not None:
         try:
-            res = _IN_PROCESS_OCR_FN(str(image_path))
+            # Kirim array in-memory bila ada -> tidak perlu decode JPEG dua kali.
+            res = _IN_PROCESS_OCR_FN(str(image_path), arr)
             if res.get("ok") and res.get("box"):
                 box = tuple(res["box"])
                 full_box = tuple(res["full_box"]) if res.get("full_box") else box
@@ -1840,22 +1933,20 @@ def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int) -> tuple[tu
             _PADDLE_CACHE[k] = (None, "stage_fallback", None)
             return None, "stage_fallback", None
 
-    # Jalur Cepat 2 (HTTP Daemon ~0.14s): Cek apakah resident daemon sedang aktif di background
+    # Jalur Cepat 2 (HTTP Daemon ~0.14s): keep-alive + retry singkat saat warming_up
     try:
-        import urllib.request
-        req = urllib.request.Request(
-            "http://127.0.0.1:58253/ocr",
-            data=json.dumps({"image_path": str(image_path), "w": w, "h": h}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}
-        )
-        with urllib.request.urlopen(req, timeout=4.0) as resp:
-            if resp.status == 200:
-                data = json.loads(resp.read().decode("utf-8"))
-                if data.get("ok") and data.get("box"):
-                    box = tuple(data["box"])
-                    full_box = tuple(data["full_box"]) if data.get("full_box") else box
-                    _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
-                    return box, "stage_paddle_ocr", full_box
+        deadline = time.time() + 5.0
+        while True:
+            status, data = _daemon_post("/ocr", {"image_path": str(image_path), "w": w, "h": h})
+            if status == 200 and data.get("ok") and data.get("box"):
+                box = tuple(data["box"])
+                full_box = tuple(data["full_box"]) if data.get("full_box") else box
+                _PADDLE_CACHE[k] = (box, "stage_paddle_ocr", full_box)
+                return box, "stage_paddle_ocr", full_box
+            if status == 503 and time.time() < deadline:
+                time.sleep(0.5)
+                continue
+            break
     except Exception:
         pass
 
@@ -1894,29 +1985,38 @@ def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_o
         return None  # Mode hapus objek di belakang tanggal selalu diproses lokal
     if detector == "google_vision":
         return None  # menunggu prompt stdin kuota — tidak bisa di daemon
-    try:
-        import urllib.request
-        payload = json.dumps({
-            "image_path": str(image_path),
-            "output_path": str(output_path),
-            "timemark_text": timemark_text,
-            "y_override": y_override,
-            "x_override": x_override,
-            "detector": detector,
-            "ignore_manual": bool(ignore_manual),
-            "consensus_gy1": consensus_gy1,
-            "is_collage": bool(is_collage),
-        }).encode("utf-8")
-        req = urllib.request.Request(DAEMON_PROCESS_URL, data=payload, headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            res = json.loads(resp.read().decode("utf-8"))
-        if res.get("ok") and res.get("stage"):
-            _DAEMON_STATS["ok"] += 1
-            return res["stage"]
-        print(f"  │   ├── ⚠️ [Daemon] gagal: {res.get('error')}", flush=True)
-    except Exception as e:
-        print(f"  │   ├── ⚠️ [Daemon] tidak tersedia ({type(e).__name__}), sisanya diproses lokal", flush=True)
-        _DAEMON_DISABLED = True
+    payload = {
+        "image_path": str(image_path),
+        "output_path": str(output_path),
+        "timemark_text": timemark_text,
+        "y_override": y_override,
+        "x_override": x_override,
+        "detector": detector,
+        "ignore_manual": bool(ignore_manual),
+        "consensus_gy1": consensus_gy1,
+        "is_collage": bool(is_collage),
+    }
+    # Retry singkat: daemon bisa belum siap (warming_up) atau baru restart.
+    deadline = time.time() + 6.0
+    while True:
+        try:
+            status, res = _daemon_post("/process_image", payload, timeout=180.0)
+        except Exception as e:
+            if time.time() < deadline:
+                time.sleep(0.5)
+                continue
+            print(f"  │   ├── ⚠️ [Daemon] tidak tersedia ({type(e).__name__}), sisanya diproses lokal", flush=True)
+            _DAEMON_DISABLED = True
+            _DAEMON_STATS["fallback"] += 1
+            return None
+        if status == 503 and res.get("error") == "warming_up" and time.time() < deadline:
+            time.sleep(0.5)
+            continue
+        break
+    if res.get("ok") and res.get("stage"):
+        _DAEMON_STATS["ok"] += 1
+        return res["stage"]
+    print(f"  │   ├── ⚠️ [Daemon] gagal: {res.get('error')}", flush=True)
     _DAEMON_STATS["fallback"] += 1
     return None
 
@@ -2075,7 +2175,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         if True:
             full_watermark_box = None
             if eff_detector in ("paddle_ocr", "lama_ai", "timpa_tanggal"):
-                p_box, p_stage, p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                p_box, p_stage, p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h, arr_orig)
                 if p_box is not None:
                     # Snapping px1 to standard margin (14px) prevents duplicate day name
                     std_x1 = max(4, int(w * 0.047))
@@ -2118,7 +2218,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                     if action == "continue_ocr":
                         print("  │   ├── ⚠️ [FALLBACK] Beralih ke PaddleOCR", flush=True)
                         CURRENT_DETECTOR = "paddle_ocr"
-                        p_box, p_stage, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                        p_box, p_stage, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h, arr_orig)
                         if p_box is not None:
                             initial_box, initial_stage = p_box, p_stage
                         else:
@@ -2135,7 +2235,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         initial_box = sibling_box
                         initial_stage = "stage_consensus_sibling"
                     else:
-                        p_box, p_stage, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                        p_box, p_stage, _ = detect_timemark_via_paddle_ocr(actual_input_path, w, h, arr_orig)
                         initial_box, initial_stage = (p_box, p_stage) if p_box is not None else (None, "stage_fallback")
                         ocr_failed = p_box is None
             else:
@@ -2258,7 +2358,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
             if box is not None:
                 old_box = box
             else:
-                p_box, _, _p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h)
+                p_box, _, _p_full = detect_timemark_via_paddle_ocr(actual_input_path, w, h, arr_orig)
                 old_box = p_box if p_box is not None else _standard_date_box(w, h)
                 if _p_full is not None:
                     full_watermark_box = _p_full
@@ -2341,7 +2441,11 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
 
     # Save
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    img_out.save(output_path, quality=95, subsampling=0)
+    if eff_detector in ("paddle_ocr", "lama_ai") and clean_path.exists() and clean_path != output_path:
+        # Virtual Layer: output = clean base yang sama. copy2 menghindari encode JPEG kedua.
+        shutil.copy2(clean_path, output_path)
+    else:
+        img_out.save(output_path, quality=95, subsampling=0)
     unedited_flag = output_path.with_suffix(output_path.suffix + ".unedited")
     if unedited_flag.exists():
         unedited_flag.unlink()
@@ -2473,6 +2577,7 @@ def main(override_args=None):
         parser.add_argument("--ignore-manual", action="store_true", help="Abaikan koreksi manual sebelumnya dan deteksi ulang posisi via detektor")
         parser.add_argument("--exclude-file", type=Path, default=None, help="photo_selection.json: aset yang dikecualikan")
         parser.add_argument("--erase-behind-box", action="store_true", help="Hapus objek pas di belakang kotak posisi tanggal baru via LaMa AI")
+        parser.add_argument("--skip-edited", action="store_true", help="Lewati foto yang sudah diedit Step 4 dan masih valid (tidak reset/OCR ulang)")
         args = parser.parse_args()
 
         if not args.single_out and args.input.is_dir():
@@ -2520,15 +2625,31 @@ def main(override_args=None):
     if input_dir.is_file():
         all_jpgs = [input_dir]
     else:
-        all_jpgs = list(input_dir.rglob("*.jpg"))
+        # *.clean.jpg adalah base virtual (bukan foto sumber) -> jangan diproses/direset.
+        all_jpgs = [p for p in input_dir.rglob("*.jpg") if not p.name.lower().endswith(".clean.jpg")]
 
-    # Reset per-aset di semua folder Tim_1..Tim_4 pada 04_photos_edited untuk aset yang diproses ulang
-    if not args.single_out and not args.clear_output and input_dir.is_dir() and all_jpgs and output_dir.exists():
+    # Reset per-aset di semua folder Tim_1..Tim_4 pada 04_photos_edited untuk aset yang diproses ulang.
+    # --skip-edited: JANGAN reset, supaya foto yang sudah valid tidak dihapus.
+    if not args.single_out and not args.clear_output and not getattr(args, "skip_edited", False) and input_dir.is_dir() and all_jpgs and output_dir.exists():
         _reset_asset_rels = set()
         for _jpg_p in all_jpgs:
             try:
                 _rel_p = _jpg_p.relative_to(input_dir)
                 _p_parts = _rel_p.parts
+                if len(_p_parts) >= 4:
+                    _akey = (_p_parts[-4], _p_parts[-3], normalize_schedule_identifier(_p_parts[-2]), _p_parts[-1])
+                    _sel = (_p_parts[-4], _p_parts[-3], _p_parts[-2])
+                elif len(_p_parts) == 3:
+                    _akey = ("", _p_parts[0], normalize_schedule_identifier(_p_parts[1]), _p_parts[2])
+                    _sel = ("", _p_parts[0], _p_parts[1])
+                else:
+                    continue
+                # Filter period/tim & aset dikecualikan SEBELUM reset agar folder yang
+                # tidak ikut diproses tidak terhapus sia-sia.
+                if args.tim_filter is not None and (not schedule_lookup or _akey not in schedule_lookup):
+                    continue
+                if _excluded and not is_selected(_excluded, _sel[0], _sel[1], _sel[2]):
+                    continue
                 if len(_p_parts) >= 4:
                     _reset_asset_rels.add(asset_output_dir(Path(""), _p_parts[-4], _p_parts[-3], _p_parts[-2]))
                 elif len(_p_parts) == 3:
@@ -2563,6 +2684,7 @@ def main(override_args=None):
     ok = 0
     failed = 0
     skipped = 0
+    skipped_edited = 0
     stage_counts = {
         "stage_paddle_ocr": 0,
         "stage_consensus_sibling": 0,
@@ -2585,6 +2707,7 @@ def main(override_args=None):
     current_asset_folder = None
     asset_folder_count = 0
     total_all_jpgs = len(all_jpgs)
+    pending_jobs = []
 
     for idx_jpg, src in enumerate(all_jpgs, 1):
         src_resolved = src.resolve()
@@ -2677,6 +2800,27 @@ def main(override_args=None):
             timemark_text = re.sub(r"\s+\d{2}:\d{2}$", "", timemark_text.strip())
         tim_mapping[str(rel)] = tim_n
         dst = args.single_out if args.single_out else (dst_dir / src.name)
+
+        # ── --skip-edited: foto yang sudah valid tidak perlu di-reset/OCR/LaMa ulang ──
+        if getattr(args, "skip_edited", False) and not args.single_out and dst.is_file():
+            _skip_ok = not dst.with_suffix(dst.suffix + ".unedited").exists()
+            if _skip_ok:
+                _dmeta = _load_meta_json(dst.parent / "meta.json").get(dst.name, {}) or {}
+                _dstage = str(_dmeta.get("stage", ""))
+                _skip_ok = (
+                    bool(_dmeta)
+                    and not _dmeta.get("ocrFailed")
+                    and not _dmeta.get("needCorrection")
+                    and not _dstage.startswith(("stage_fallback", "stage_consensus_sibling"))
+                )
+                if _skip_ok and _dmeta.get("dateText", "") != timemark_text:
+                    _skip_ok = False  # jadwal/tanggal berubah -> wajib proses ulang
+                if _skip_ok and CURRENT_DETECTOR in ("paddle_ocr", "lama_ai"):
+                    _skip_ok = (dst.parent / f"{dst.stem}.clean.jpg").is_file()
+            if _skip_ok:
+                skipped_edited += 1
+                print(f"  │   ├── ⏭️ {photo_name} dilewati (sudah diedit & valid)", flush=True)
+                continue
         meta_lookup_dir = dst.parent if args.single_out else dst_dir
         # ponytail: batch mode ignores stale dst meta.json so detector runs cleanly
         if args.single_out:
@@ -2714,56 +2858,110 @@ def main(override_args=None):
 
         is_coll = str(rel).replace('\\', '/').lower() in cropped_collages_set
         erase_behind = bool(getattr(args, "erase_behind_box", False))
+        # Ditunda: foto dikerjakan setelah loop, 2 folder aset sekaligus.
+        # Satu folder tetap sekuensial -> meta.json per folder aman dari race.
+        pending_jobs.append({
+            "idx": idx_jpg,
+            "src": src,
+            "dst": dst,
+            "timemark_text": timemark_text,
+            "y": photo_y_override,
+            "x": photo_x_override,
+            "consensus": consensus_gy1,
+            "is_coll": is_coll,
+            "erase": erase_behind,
+            "rel": rel,
+            "btp": btp,
+            "category": category,
+            "identifier": identifier,
+            "photo": photo_name,
+            "asset_key": asset_key,
+        })
+
+    if current_asset_folder is not None:
+        print(f"  └── [OK] Folder selesai diproses\n", flush=True)
+
+    # ─── Eksekusi Step 4: 2 worker paralel lintas folder aset ───
+    def _run_job(job):
         try:
-            stage = _daemon_process(src, dst, timemark_text, photo_y_override, photo_x_override, consensus_gy1, is_coll, CURRENT_DETECTOR, getattr(args, 'ignore_manual', False), erase_behind_box=erase_behind)
+            stage = _daemon_process(
+                job["src"], job["dst"], job["timemark_text"], job["y"], job["x"],
+                job["consensus"], job["is_coll"], CURRENT_DETECTOR,
+                getattr(args, 'ignore_manual', False), erase_behind_box=job["erase"])
             if stage is None:
-                stage = process_image(src, dst, timemark_text, photo_y_override, photo_x_override, schedule_lookup, asset_key, consensus_gy1, is_collage=is_coll, detector=CURRENT_DETECTOR, ignore_manual=getattr(args, 'ignore_manual', False), erase_behind_box=erase_behind)
+                stage = process_image(
+                    job["src"], job["dst"], job["timemark_text"], job["y"], job["x"],
+                    schedule_lookup, job["asset_key"], job["consensus"],
+                    is_collage=job["is_coll"], detector=CURRENT_DETECTOR,
+                    ignore_manual=getattr(args, 'ignore_manual', False),
+                    erase_behind_box=job["erase"])
+            return stage, None
+        except Exception as _e:
+            return None, _e
+
+    def _run_group(group):
+        return [(job,) + _run_job(job) for job in group]
+
+    if pending_jobs:
+        if len(pending_jobs) > 1 and not args.single_out:
+            from concurrent.futures import ThreadPoolExecutor
+            groups = {}
+            for job in pending_jobs:
+                groups.setdefault(str(job["dst"].parent), []).append(job)
+            results = []
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                for fut in [ex.submit(_run_group, g) for g in groups.values()]:
+                    results.extend(fut.result())
+            results.sort(key=lambda r: r[0]["idx"])
+        else:
+            results = _run_group(pending_jobs)
+
+        for job, stage, exc in results:
+            rel = job["rel"]
+            if exc is not None:
+                print(f"  │   ├── ❌ [ERROR] {job['photo']} gagal: {exc}", flush=True)
+                failed += 1
+                failed_files.append({
+                    "file": str(rel),
+                    "asset_type": job["category"],
+                    "detail": job["identifier"],
+                    "photo": job["photo"],
+                    "reason": str(exc),
+                    "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                })
+                continue
             ok += 1
             if stage in stage_counts:
                 stage_counts[stage] += 1
             stage_details.append({
                 "file": str(rel),
                 "stage": stage,
-                "asset_type": category,
-                "detail": identifier,
-                "photo": photo_name,
+                "asset_type": job["category"],
+                "detail": job["identifier"],
+                "photo": job["photo"],
                 "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             })
             # Track unedited fallbacks for Excel log
             if stage == "stage_fallback_skipped":
                 unedited_files.append({
-                    "btp": btp,
-                    "category": category,
-                    "identifier": identifier,
-                    "photo": photo_name,
-                    "source": str(src),
-                    "output": str(dst),
+                    "btp": job["btp"],
+                    "category": job["category"],
+                    "identifier": job["identifier"],
+                    "photo": job["photo"],
+                    "source": str(job["src"]),
+                    "output": str(job["dst"]),
                     "stage": stage,
                     "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 })
-            print(f"  │   ├── {photo_name} -> [{stage}] Watermark diaplikasikan", flush=True)
+            print(f"  │   ├── {job['photo']} -> [{stage}] Watermark diaplikasikan", flush=True)
             print(json.dumps({
                 "type": "stage",
                 "file": str(rel),
                 "stage": stage,
-                "asset_type": category,
-                "detail": identifier,
-                "photo": photo_name
+                "asset_type": job["category"],
+                "detail": job["identifier"],
+                "photo": job["photo"]
             }), flush=True)
-        except Exception as e:
-            print(f"  │   ├── ❌ [ERROR] {photo_name} gagal: {e}", flush=True)
-            failed += 1
-            failed_files.append({
-                "file": str(rel),
-                "asset_type": category,
-                "detail": identifier,
-                "photo": photo_name,
-                "reason": str(e),
-                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            })
-
-    if current_asset_folder is not None:
-        print(f"  └── [OK] Folder selesai diproses\n", flush=True)
 
 
 
@@ -2894,6 +3092,7 @@ def main(override_args=None):
         "success": ok,
         "failed": failed,
         "skipped": skipped,
+        "skipped_edited": skipped_edited,
         "missing_dates": len(unique_missing) if missing_dates else 0,
         "stage_counts": stage_counts,
         "failed_file": "logs/edit_failed.xlsx" if failed_files else None,
@@ -2902,7 +3101,7 @@ def main(override_args=None):
     }
     if total_all_jpgs == 0:
         print(f"⚠️ [WARN] Tidak ada berkas foto .jpg ditemukan di: {input_dir}", flush=True)
-    print(f"📊 Ringkasan Step 4: {ok} berhasil, {skipped} dilewati, {failed} gagal.", flush=True)
+    print(f"📊 Ringkasan Step 4: {ok} berhasil, {skipped} dilewati, {failed} gagal." + (f" ({skipped_edited} dilewati karena sudah diedit)" if skipped_edited else ""), flush=True)
     if _DAEMON_STATS["ok"] or _DAEMON_STATS["fallback"]:
         _total = _DAEMON_STATS["ok"] + _DAEMON_STATS["fallback"]
         print(f"⚡ [Daemon] {_DAEMON_STATS['ok']}/{_total} foto lewat GPU warm, {_DAEMON_STATS['fallback']} fallback lokal.", flush=True)
