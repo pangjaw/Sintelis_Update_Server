@@ -192,7 +192,7 @@ flowchart TD
    - Font: `Roboto-Bold.ttf` (font Timemark Android; ada di `timemark_engine/fonts/`, dengan fallback Arial/Segoe UI Bold), Warna Putih dengan outline/drop shadow hitam tipis.
    - **Ukuran font baku (Bagian M, 2026-11-20): `DATE_FONT_WIDTH_RATIO = 0.040`** — ini adalah **EM**, bukan glyph terlihat. `date_font_size(w) = max(9, min(160, int(w * 0.040)))` di `edit_timemark_ide1.py:52`. Kalibrasi asli User (24px pada foto tampil 788px = 3,05%) mengukur **glyph**; cap height Roboto-Bold ≈ 0,78 EM → `0,0305 / 0,78 ≈ 0,040`. Hasil: 300×300 → EM **12px** (glyph ~9,4px = 3,12%), 3048 → EM **121px** (glyph ~94px = 3,1%). Catatan lama 0,0305/9px sudah usang.
    - **Aturan: patokan adalah glyph terlihat ≈ 3,05–3,12% tinggi gambar, BUKAN watermark kamera.** Foto kamera pada umumnya *condensed* (lebar/cap ≈ 15.3) sehingga tidak mungkin disamakan tinggi **dan** lebarnya sekaligus dengan Roboto (lebar/cap ≈ 17.4). Jangan turunkan/naikkan rasio hanya karena hasil pengukuran foto berbeda dari watermark asli.
-   - **EM vs glyph wajib dibedakan.** `DATE_FONT_WIDTH_RATIO` mengatur EM; glyph yang terlihat ≈ 0,78 × EM. Overlay preview memakai `4%` tinggi gambar tampil (bukan `3.05%`) supaya WYSIWYG dengan cap hasil. `BatchDateEditorPanel.jsx` masih memakai `3.05cqw` dan perlu diselaraskan bila task lanjutan menyentuhnya.
+   - **EM vs glyph wajib dibedakan.** `DATE_FONT_WIDTH_RATIO` mengatur EM; glyph yang terlihat ≈ 0,78 × EM. Overlay preview memakai `4%` tinggi gambar tampil (bukan `3.05%`) supaya WYSIWYG dengan cap hasil; `BatchDateEditorPanel.jsx` juga sudah diselaraskan memakai Virtual Layer + `InlineTimemarkBox` bergaya `GalleryPanel.jsx`.
    - Konsekuensi teknis: `draw_textbox` memakai `target_w = max(fit_w, BOX_WIDTH_RATIO × w)`, jadi pill **melebar mengikuti teks** bila perlu (pada 3048 px: 1463 px untuk string pendek, hingga ±1505 px untuk string terpanjang). Ini perilaku yang benar, bukan bug.
    - Format teks: `{Hari}, {BulanSingkat} {DD} {YYYY} {HH}:{MM}` (Contoh: `Kamis, Jan 08 2026 07:45`).
    - Foto 0% = Waktu Mulai ($T_0$), Foto 50% = Waktu Tengah ($T_{50}$), Foto 100% = Waktu Selesai ($T_{100}$).
@@ -263,7 +263,12 @@ flowchart TD
 2. **Tablo Perawatan Excel (`export_tablo_excel.py`)**:
    - Format matriks kalender bulanan dengan pewarnaan per tim teknisi sintelis.
 3. **Dinasan Harian Excel (`export_dinasan_excel.py`)**:
-   - Format surat perintah penugasan dinas harian pegawai.
+   - Format surat perintah penugasan dinas harian pegawai. Matriks harian memakai `P` bila personil hadir di ceklis dan `L` bila tidak (dasar formula `=COUNTIF(...,"L"/"P")`); mode ringkas lama tetap tersedia via `simple=True`.
+
+### 5.2 Periode Ekspor (Wajib)
+- **Auto-deteksi:** UI memanggil `POST /api/timemark/detect-excel-period` setiap sumber berubah dan otomatis mengisi Tahun & Bulan ke periode dominan (mis. `IMO\2026\6. JUNI` → `JUNI 2026`).
+- **Tolak mismatch:** bila `(year, month)` tidak punya satu pun jadwal cocok padahal sumber berisi jadwal, backend mengembalikan **HTTP 400** dengan pesan periode yang tersedia (`validate_schedule_period()` di `export_tablo_excel.py` & `_validate_dinasan_period()` di `export_dinasan_excel.py`). Jangan mengisi `P` sebulan penuh secara diam-diam.
+- **Default output:** bila *Folder Simpan Output Excel* kosong, berkas disimpan ke **Folder Root Bulan** sumber (`_resolve_month_root_dir()`, mis. `IMO\2026\6. JUNI`), bukan `logs/`. Folder yang dipilih manual tetap diprioritaskan; berkas sementara `temp_*` selalu ditulis ke `logs/`.
 
 ---
 

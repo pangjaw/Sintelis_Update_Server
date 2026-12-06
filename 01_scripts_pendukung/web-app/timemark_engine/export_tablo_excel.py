@@ -63,6 +63,72 @@ DAY_NAMES_ID = {
     4: "Jumat", 5: "Sabtu", 6: "Minggu"
 }
 
+
+def summarize_schedule_periods(schedules: list) -> dict:
+    """Ringkas periode (tahun, bulan) yang benar-benar ada di daftar jadwal.
+
+    Mengembalikan total jadwal, daftar periode terurut dari yang terbanyak, dan
+    periode dominan. Dipakai untuk auto-deteksi periode di UI dan validasi mismatch.
+    """
+    counts: dict[tuple[int, int], int] = {}
+    total = 0
+    for s in schedules or []:
+        if not isinstance(s, dict):
+            continue
+        total += 1
+        iso = s.get("iso_date")
+        if not iso or len(str(iso)) < 7:
+            continue
+        try:
+            dt = datetime.strptime(str(iso)[:10], "%Y-%m-%d")
+        except Exception:
+            continue
+        key = (dt.year, dt.month)
+        counts[key] = counts.get(key, 0) + 1
+
+    periods = [
+        {
+            "year": y,
+            "month": m,
+            "monthName": MONTH_NAMES_ID.get(m, str(m)),
+            "count": c,
+            "label": f"{MONTH_NAMES_ID.get(m, m)} {y}",
+        }
+        for (y, m), c in sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+    ]
+    return {
+        "totalSchedules": total,
+        "periods": periods,
+        "dominant": periods[0] if periods else None,
+    }
+
+
+def validate_schedule_period(schedules: list, year, month) -> None:
+    """Tolak keras periode yang tidak punya satu pun jadwal cocok.
+
+    Mencegah Tablo terisi "P" sebulan penuh akibat salah pilih tahun/bulan
+    (mis. data 2026 diekspor sebagai 2025). No-op bila periode tidak diberikan,
+    jadwal kosong, atau epoch tanggal tidak terbaca sama sekali.
+    """
+    if not year or not month:
+        return
+    summary = summarize_schedule_periods(schedules)
+    if summary["totalSchedules"] == 0 or not summary["periods"]:
+        return
+    try:
+        target = (int(year), int(month))
+    except (TypeError, ValueError):
+        return
+    if any((p["year"], p["month"]) == target for p in summary["periods"]):
+        return
+    dominant = summary["dominant"]
+    labels = ", ".join(p["label"] for p in summary["periods"][:6])
+    raise ValueError(
+        f"Periode {MONTH_NAMES_ID.get(target[1], target[1])} {target[0]} tidak cocok dengan "
+        f"jadwal di sumber. Periode yang tersedia: {labels}. "
+        f"Gunakan {dominant['label']}."
+    )
+
 # 46 Equipment Groups matching official Tablo layout
 TABLO_GROUPS = {
     # 1. BOGOR (1 - 8)
@@ -281,6 +347,11 @@ def match_asset_to_tablo_group(item: dict) -> int:
 
 def generate_tablo_workbook(schedule_data: dict, year: int = None, month: int = None, output_path: Path = None, config: dict = None, config_path: Path = None, pdf_dir: Path | str = None) -> str:
     schedules = schedule_data.get("schedules", [])
+
+    # Tolak keras periode yang tidak cocok sama sekali (mis. tahun 2025 untuk data 2026)
+    # agar Tablo tidak terisi "P" sebulan penuh tanpa peringatan.
+    if year and month:
+        validate_schedule_period(schedules, year, month)
 
     # 1. Detect Year and Month if not provided
     if not year or not month:

@@ -2,6 +2,120 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-04 - Selesai: Review 2 — Virtual Layer Bersih Tanpa OCR Ulang (3 Poin)
+
+Status: **Selesai & Terverifikasi (`py_compile` rc=0).** Perubahan terlokalisasi di blok `stage_manual_override` ([`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L4989-L5062)).
+
+- **Gejala:** Saat user memilih ulang tanggal tanpa bake/erase, output `04` masih berasal dari JPG ber-cap lama (butuh subprocess/OCR ulang), dan `cleanUrl`/`hasClean` bisa menunjuk `.clean.jpg` yang basi di folder lain.
+- **Solusi diterapkan:**
+  1. `want_stamp = process_immediately or erase_behind or (not save_only)` — hapus area tetap memaksa jalur proses walau `saveOnly`.
+  2. Cabang baru `elif (not bake_stamp) and (not bake) and (not erase_behind) and os.path.isfile(clean_cand):` yang `shutil.copy2(clean_cand, out_target)` + `processed_count += 1` → kembali ke Virtual Layer bersih tanpa OCR/daemon.
+  3. Di akhir blok `else:`, `dst_clean = os.path.join(dst_folder, f"{stem}.clean.jpg")` diset ke `clean_cand` bila ada, sehingga `cleanUrl`/`hasClean` pada response JSON menunjuk `.clean.jpg` terbaru di `dst_folder`.
+- **Verifikasi:** `py -3.11 -m py_compile 01_scripts_pendukung\web-app\run_desktop_webview.py` → **OK (rc=0)**. Tidak ada perubahan di luar ketiga poin.
+
+## 2026-12-04 - Selesai: Auto-Deteksi Periode Ekspor Excel, Penolakan Mismatch, Default Root Bulan, & Matriks Dinasan P/L (Tahap B + C)
+
+Status: **Selesai & Terverifikasi (3/3 Task `[x]`).** `py_compile` 3 file rc 0; `verify_export_period.py` **11/11 PASS**; `npm run build` rc 0.
+
+**File diubah:** `timemark_engine/export_tablo_excel.py`, `timemark_engine/export_dinasan_excel.py`, `run_desktop_webview.py`, `src/components/timemark/ExcelExportPanel.jsx`.
+
+**Solusi yang diterapkan:**
+1. **Auto-deteksi periode (`export_tablo_excel.py`)** — helper baru `summarize_schedule_periods()` (total jadwal, periode terurut, periode dominan) dan `validate_schedule_period()` yang melempar `ValueError` informatif bila `(year, month)` tidak punya satu pun jadwal cocok. `generate_tablo_workbook()` memanggil validasi lebih awal, sebelum matriks diisi `"P"`.
+2. **Endpoint baru `POST /api/timemark/detect-excel-period`** (`run_desktop_webview.py`) — membaca `schedule.json` bila ada, atau memindai nama PDF `DD-MM-YYYY` (tanpa `build_schedule` yang berat), lalu mengembalikan `{year, month, monthName, totalSchedules, matchedCount, periods, monthRootDir}`.
+3. **Default output ke Folder Root Bulan** — `_resolve_month_root_dir()` menaik dari file/folder sumber ke folder bulan (`^\d{1,2}\. (JUNI|...)`), fallback folder tahun. `_handle_timemark_export_tablo()` & `_handle_timemark_export_dinasan()` memakainya saat `outputDir` kosong; berkas sementara `temp_*` tetap ditulis ke `logs/` agar folder aset user tidak tercemar.
+4. **Penolakan mismatch jadi HTTP 400** — `except ValueError` ditambahkan pada kedua handler ekspor, sehingga pesan "Periode X tidak cocok ... Gunakan Y" tampil apa adanya di UI.
+5. **Matriks Dinasan dipulihkan (`export_dinasan_excel.py`)** — early-return `_build_simple_dinasan_workbook` dihapus (kini jalur `simple=True` opsional, Zero Regression) dan sel non-ceklis diisi `"L"` (bukan `None`), selaras dengan `=COUNTIF(..., "L")`. Ditambah `_validate_dinasan_period()` yang menolak periode tanpa jadwal cocok.
+6. **UI (`ExcelExportPanel.jsx`)** — pemanggilan `detect-excel-period` otomatis (debounce 350 ms) setiap sumber berubah, langsung mengisi Tahun & Bulan ke periode dominan, menampilkan badge periode terdeteksi + Folder Root Bulan, serta peringatan merah bila user memaksa periode lain. Teks bantuan folder output diperbarui ("Kosong = Folder Root Bulan sumber").
+
+**Bukti uji:**
+- Tablo/Dinasan `2025-06` untuk data `2026-06` → **ditolak** dengan pesan `Periode JUNI 2025 tidak cocok ... Gunakan JUNI 2026.`
+- Tablo `2026-06` → `TABLO JUNI 2026.xlsx` valid; Matriks Dinasan `P`=37, `L`=206, formula COUNTIF utuh.
+- Endpoint detect pada folder nyata: `IMO\2026\6. JUNI` → JUNI 2026 (1027/1027), `8. AGUSTUS\Sudah di tambahkan JAM` → AGUSTUS 2026 (443/443), `2025\DONE NEW\7. JULI` → JULI 2025 (1555/1556); sumber kosong → HTTP 400.
+- `_resolve_month_root_dir()`: `IMO\2026\6. JUNI` ✓, fallback `IMO\2026` ✓, path asing → `None`.
+
+**Catatan operasional:** aplikasi perlu di-restart agar `run_desktop_webview.py` & modul engine baru termuat. Backup `%TEMP%\opencode\plan_period_export_before_20261204_102156\`.
+
+## 2026-12-04 - Analisa (Handover): Auto-Deteksi Periode Ekspor Excel, Penolakan Mismatch, Default Root Bulan, & Matriks Dinasan (Tahap A)
+
+Status: **Tahap A selesai & difinalisasi sesuai arahan User — siap menunggu konfirmasi mulai eksekusi Tahap B.**
+
+- **Sumber Handover & Klarifikasi User:** [`ganti-nama-app/handover.md`](file:///D:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/ganti-nama-app/handover.md):
+  1. **Konfirmasi User (`TABLO JUNI 2026.xlsx`):** Ekspor ulang dengan tahun yang benar (`2026`) menghasilkan Tablo yang tepat; insiden `TABLO JUNI 2025.xlsx` terkonfirmasi akibat pilihan tahun `2025` tidak cocok dengan data `2026-06` tanpa adanya deteksi otomatis atau penolakan dari aplikasi. Keputusan desain: **auto-deteksi bulan & tahun saat memilih sumber** + **tolak keras (HTTP 400)** jika `0` jadwal cocok saat ekspor.
+  2. **Simpan Default:** Bila folder output dikosongkan, simpan ke **Folder Root Bulan** sumber (bukan `logs/`).
+  3. **Matriks Dinasan ([`export_dinasan_excel.py:252-253, 606`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/export_dinasan_excel.py#L252-L253)):** Pulihkan generator matriks harian (hapus *early-return* `_build_simple_dinasan_workbook`) dan isi otomatis `"P"` jika personil ada di ceklis atau `"L"` jika tidak ada di ceklis.
+
+## 2026-12-03 - Selesai: Fix Tombol `Tempel Tanggal` & `🔥 Tempel Tanggal ke JPG` Tidak Menempel ke Foto (Tahap C)
+
+Status: **Selesai & Terverifikasi (3/3 Task `[x]` di `PROGRESS.md`).**
+
+- **Solusi diterapkan:**
+  1. [`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py):
+     - `_ensure_asset_photos_stamped()` (`L281-L360`): menghapus `"stage_consensus_sibling"` dari `bad_stages`, men-scan seluruh file JPG/PNG non-clean di folder aset (selain `0/50/100.jpg`), mendukung `fallback_date_text` & tanggal saudara, serta memperbarui `baked: True` dan `updatedAt` di `meta.json`.
+     - `_handle_timemark_bake_stamp()` (`L6199-L6290`): mendukung `dstFolders`, `cleanRel`, `fallbackDateText`, dan mengupas prefiks wrapper (`03_export_foto`, `04_photos_edited`, `Tim_\d+`) dari `rawRelPath`/`assetRelPaths` sebelum ekspansi folder target.
+  2. [`BatchDateEditorPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx#L1149-L1236): `handleBakeStampAsset()` dan `handleBakeStampBatch()` kini mengirim `dstFolders`, `cleanRel`, dan `fallbackDateText`, menunggu `await fetchPhotos(...)`, serta menampilkan pesan peringatan bila `stampedCount === 0`.
+- **Verifikasi:** `py -3.11 -m py_compile` (`rc=0`), `npm run build` (`2.40s`, `rc=0`, `index-DUb0RPg3.js`), `oxlint -D no-undef` (`0` error lokal), dan uji `%TEMP%` (`draw_textbox` diff pixels + strip `03_export_foto/...`).
+
+## 2026-12-03 - Selesai: Mode Tunggal 3 Kolom (04) + Mini PiP (03) Kanan Bawah pada "Ganti Tanggal Foto" (Tahap C)
+
+Status: **Selesai & Terverifikasi (2/2 Task `[x]` di `PROGRESS.md`).**
+
+- **Gejala:** Kartu foto `Ganti Tanggal Foto` masih menampilkan 2 bingkai berdampingan (`Asli 03 | Editan 04`) per kolom alih-alih tampilan standar **`Galeri & Edit Foto`** (3 kolom tunggal menampilkan foto `04` + thumbnail mini PiP di pojok kanan bawah untuk menukar preview ke `03`).
+- **Solusi diterapkan ([`BatchDateEditorPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx#L794)):**
+  - Menambahkan state `photoViewOverrides` (`{ [coordKey]: 'edited' | 'raw' }`).
+  - Mengubah tiap kolom (`Foto 0% | Foto 50% | Foto 100%`) menjadi bingkai tunggal utama berukuran penuh (default menampilkan foto `04` `.clean.jpg` + box preview hijau presisi / *baked* JPG, atau `03` jika output belum ada).
+  - Menambahkan **Mini PiP Thumbnail (`64×48 px`) di pojok kanan bawah (`bottom: 10px, right: 10px`)** berlabel `03`/`04` serta **Quick Flip Toggle `[✨ 04 | 📷 03]`** di header kolom untuk menukar preview `04 ↔ 03` secara instan, sekaligus menyelaraskan tombol `🔍 Perbesar` ke foto yang sedang tampil.
+- **Verifikasi:**
+  - `node_modules\.bin\oxlint -D no-undef src\components\timemark\BatchDateEditorPanel.jsx` -> **0 error variabel lokal tak terdefinisi**.
+  - `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` -> **lulus (`built in 750ms`, `rc=0`, `index-QeuL_5ue.js`)**.
+  - Render DOM `msedge --headless` pada `http://127.0.0.1:18725/` -> **`DOM_LEN:565810`, `HAS_WRAPPER:True`**.
+
+## 2026-12-03 - Selesai: Fix `run dev blank` (`ReferenceError: localCoord is not defined` di `BatchDateEditorPanel.jsx`) (Tahap C)
+
+Status: **Selesai & Terverifikasi (1/1 Task `[x]` di `PROGRESS.md`).**
+
+- **Gejala:** Aplikasi desktop (`run_dev.bat`) menampilkan layar hitam kosong (*blank screen*) sesaat setelah memuat tab **`🗓️ Ganti Tanggal Foto`**.
+- **Solusi diterapkan:** Mendeklarasikan `const coordKey = ...` dan `const localCoord = photoCoordsMap[coordKey];` di [`BatchDateEditorPanel.jsx:1900-1901`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx#L1900-L1901) serta memakainya pada `overlayX`/`overlayY` maupun prop `<InlineTimemarkBox>`.
+- **Verifikasi:**
+  - `node_modules\.bin\oxlint -D no-undef src\components\timemark\BatchDateEditorPanel.jsx` -> **0 error variabel lokal tak terdefinisi** (`localCoord` hilang).
+  - `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` -> **lulus (`built in 632ms`, `rc=0`)**.
+  - Render DOM `msedge --headless` pada `http://127.0.0.1:18725/` -> `<div id="root"><div class="app-layout-wrapper">...` terender normal.
+
+## 2026-12-03 - Selesai: Samakan Tampilan Kartu & Preview "Ganti Tanggal Foto" dengan "Galeri & Edit Foto" (Tahap C)
+
+Status: **Selesai & Terverifikasi (4/4 Task `[x]` di `PROGRESS.md`).** Dikerjakan melalui kolaborasi Planner (Antigravity) ↔ Eksekutor (`opencode v2.4.3`, model `9router/cmc/deepseek/deepseek-v4.1-flash`).
+
+- **Solusi diterapkan:**
+  1. [`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py): Mengaktifkan *Virtual Layer* default (menghapus `--bake-stamp` paksa di `_handle_timemark_batch_update_date()` & `_handle_timemark_manual_edit()`), mengirim `hasClean` + `cleanUrl` dan mengecualikan `.clean.jpg` di `scan_deep_photo_subfolders()`, menghormati `saveOnly: true` & fallback `shutil.copy2`, menulis `"baked": True` pada `_ensure_asset_photos_stamped()`, serta memperluas `/api/timemark/bake-stamp` untuk `dstFolder`, `targetDir`, `timGroup`, dan batch `assetRelPaths`.
+  2. [`BatchDateEditorPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx): Mengubah total kartu foto agar seragam dengan [`GalleryPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/GalleryPanel.jsx) (header dengan checkbox batch + tombol `Proses Timemark`, `💾 Tempel Tanggal`, `✏️ Edit Timemark Semua Foto`, grid 3 kolom `0% | 50% | 100%` berdampingan `📷 Asli (03) | ✨ Editan (04)`, & kontrol bawah `🧹 Hapus | ✏️ Edit | 🔍`), serta menyelaraskan preview `.clean.jpg` + box hijau (`#10b981`) pada kartu, `BatchTimemarkEditorModal`, Zoom Modal (`previewPhoto.overlayText`), dan tombol batch **`🔥 Tempel Tanggal ke JPG`**.
+  3. **Kalibrasi Box vs `draw_textbox()`:** `InlineTimemarkBox` memakai `useEffect` koordinat `nextPos` tanpa stale state, `minWidth: '32%', width: 'fit-content', maxWidth: '92%'`, `alignItems: 'flex-start'`, `padding: '1px 4px'`, Roboto Bold (`lineHeight: 1.15`), `saveOnly: true` saat drag, & guard `if (meta?.baked) return null`.
+- **Verifikasi:**
+  - `py -3.11 -m py_compile 01_scripts_pendukung\web-app\run_desktop_webview.py` -> **lulus (`rc=0`)**.
+  - `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` -> **lulus (`built in 769ms`, `rc=0`)**.
+  - Uji kalibrasi piksel `draw_textbox()` pada sampel `300×300`: `box=(14, 220, 158, 235)`, `font_px=12`, glyph putih terukur di `y=(222, 231)` & `x=(21, 161)`.
+
+## 2026-12-02 - Analisa: Selaraskan Preview Baris 2 "Ganti Tanggal Foto" dengan "Galeri & Edit Foto" (Clean + Box Hijau Presisi) (Tahap A)
+
+Status: **Tahap A selesai — `PLAN.md` & `PROGRESS.md` (3 Task `[ ]`) ditulis, belum ada kode produksi diubah.**
+
+- **Gejala:** Preview Baris 2 pada `Ganti Tanggal Foto` menampilkan teks tanggal ganda (foto output bertanggal fisik tertumpuk box overlay) serta offset/ukuran box tidak identik dengan `Galeri & Edit Foto`.
+- **Akar Masalah:**
+  1. `_handle_timemark_batch_update_date()` & `_handle_timemark_manual_edit()` masih mengaktifkan `--bake-stamp` secara default, sementara `scan_deep_photo_subfolders()` (`run_desktop_webview.py:3040-3095`) belum mengirim `cleanUrl`/`hasClean`.
+  2. `InlineTimemarkBox` di `BatchDateEditorPanel.jsx:573-593, 707-744` memiliki bug `useEffect` koordinat lama, lebar tetap `42%` (terpotong), `alignItems: 'center'` (beda dengan top-aligned `draw_textbox`), serta wrapper `inline-flex` alih-alih `inline-block`.
+
+## 2026-12-02 - Selesai: Fix Ceklis 1 Folder Tetap Memproses Semua Foto (`_tmp_batch_schedule.json`) (Tahap C)
+
+Status: **Selesai & Terverifikasi (1/1 Task `[x]` di `PROGRESS.md`).**
+
+- **Solusi diterapkan:** Di [`_handle_timemark_batch_update_date()`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L5936-L6075), jadwal `new_scheds` (hanya folder yang dicentang) ditulis ke `logs/_tmp_batch_schedule.json` sebagai `--schedule` untuk `edit_timemark_ide1.py --only-scheduled` (lalu dibersihkan di `finally:`), sementara `schedule.json` utama tetap di-merge non-destruktif.
+- **Verifikasi:** `py -3.11 -m py_compile 01_scripts_pendukung\web-app\run_desktop_webview.py` lulus (rc 0).
+
+## 2026-12-02 - Selesai: Fix Foto Baris 2 Kolaps `0px` (`containerType`) & Tambah Tombol Refresh (Tahap C)
+
+Status: **Selesai & Terverifikasi (1/1 Task `[x]` di `PROGRESS.md`).**
+
+- **Solusi diterapkan:** Menghapus `containerType: 'inline-size'` dari wrapper `inline-flex` thumbnail Baris 2 di [`BatchDateEditorPanel.jsx`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx#L1998-L2008), mengganti `fontSize` `InlineTimemarkBox` menjadi `clamp(8px, 0.72vw, 11px)`, serta menambahkan tombol **`🔄 Refresh`** (`forceRefresh=true` / `&refresh=1`) di samping `Scan Subfolder`.
+- **Verifikasi:** `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` lulus (rc 0).
+
 ## 2026-12-02 - Selesai: Fix Filter `top_entries` (`171 -> 57`), Lookup `Tim_1..4` Baris 2, & Hapus Output `03_export_foto_updated` (Tahap C)
 
 Status: **Selesai & Terverifikasi (2/2 Task `[x]` di `PROGRESS.md`).**

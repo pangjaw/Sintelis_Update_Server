@@ -551,6 +551,43 @@ def _canon_jpl_ident(s):
     return re.sub(r'\bJPL\s+0+(\d+[A-Z]?)\b', r'JPL \1', v).strip()
 
 
+_MONTH_DIR_RE = re.compile(
+    r'^\s*\d{1,2}\s*[.\-]?\s*'
+    r'(JANUARI|FEBRUARI|MARET|APRIL|MEI|JUNI|JULI|AGUSTUS|SEPTEMBER|OKTOBER|NOVEMBER|DESEMBER)\s*$',
+    re.IGNORECASE,
+)
+_YEAR_DIR_RE = re.compile(r'^\s*(?:19|20)\d{2}\s*$')
+
+
+def _resolve_month_root_dir(path_str):
+    """Naik dari sumber ke Folder Root Bulan (mis. `IMO\\2026\\6. JUNI`) bila ada.
+
+    `path_str` boleh berupa file (PDF / schedule.json) atau folder. Dicari folder
+    bernama bulan (`6. JUNI`); bila tidak ada, dipakai folder tahun terdekat.
+    Mengembalikan string path, atau None bila tidak ada yang cocok.
+    """
+    if not path_str:
+        return None
+    try:
+        p = Path(path_str)
+    except Exception:
+        return None
+    if not p.exists():
+        return None
+    cur = p if p.is_dir() else p.parent
+    year_candidate = None
+    for _ in range(10):
+        name = cur.name
+        if _MONTH_DIR_RE.match(name):
+            return str(cur)
+        if year_candidate is None and _YEAR_DIR_RE.match(name):
+            year_candidate = cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return str(year_candidate) if year_candidate else None
+
+
 def _resolve_target_schedule_file(target_dir="", export_root="", schedule_param="", folder=""):
     """Pilih schedule.json secara ketat dari pilihan eksplisit atau DIR PDF Target saja."""
     sp = (schedule_param or "").strip().strip('"\'')
@@ -3407,6 +3444,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_timemark_koreksi_serat_optik()
         elif parsed.path == "/api/timemark/audit-personil":
             self._handle_timemark_audit_personil()
+        elif parsed.path == "/api/timemark/detect-excel-period":
+            self._handle_timemark_detect_excel_period()
         elif parsed.path == "/api/timemark/export-tablo":
             self._handle_timemark_export_tablo()
         elif parsed.path == "/api/timemark/export-dinasan":
@@ -6681,6 +6720,80 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             _log(f"Audit personil error: {e}")
             self._json({"ok": False, "error": str(e)}, 500)
 
+    def _handle_timemark_detect_excel_period(self):
+        """POST /api/timemark/detect-excel-period ÔÇö deteksi periode dominan dari sumber."""
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length)
+            data = json.loads(body) if body else {}
+            folder = data.get("folder")
+            export_dir = data.get("exportDir")
+            source = folder or export_dir
+            if not source:
+                self._json({"ok": False, "error": "Folder/berkas sumber belum ditentukan."}, 400)
+                return
+
+            source_path = Path(source)
+            schedules = []
+            sch_file = None
+            if source_path.is_file() and source_path.suffix.lower() == ".json":
+                sch_file = source_path
+            elif source_path.is_dir():
+                cand = source_path / "schedule.json"
+                if cand.is_file():
+                    sch_file = cand
+
+            if sch_file:
+                try:
+                    with open(sch_file, "r", encoding="utf-8") as f:
+                        schedules = json.load(f).get("schedules", []) or []
+                except Exception:
+                    schedules = []
+            else:
+                # Pindai nama PDF (DD-MM-YYYY) tanpa build_schedule yang berat.
+                scan_dir = source_path if source_path.is_dir() else source_path.parent
+                if scan_dir.is_dir():
+                    for pdf in scan_dir.rglob("*.pdf"):
+                        try:
+                            rel_parts = pdf.relative_to(scan_dir).parts[:-1]
+                        except Exception:
+                            rel_parts = ()
+                        if any(part.lower() in ("backups", "backup", "_temp_merged") for part in rel_parts):
+                            continue
+                        m = re.search(r'(\d{2})-(\d{2})-(\d{4})', pdf.name)
+                        if not m:
+                            continue
+                        d, mo, y = m.groups()
+                        try:
+                            dt = datetime(int(y), int(mo), int(d))
+                        except ValueError:
+                            continue
+                        schedules.append({"iso_date": dt.strftime("%Y-%m-%d"), "file": pdf.name})
+
+            try:
+                from timemark_engine.export_tablo_excel import summarize_schedule_periods
+            except ImportError:
+                sys.path.insert(0, ENGINE_DIR)
+                from export_tablo_excel import summarize_schedule_periods
+
+            summary = summarize_schedule_periods(schedules)
+            dominant = summary.get("dominant")
+            self._json({
+                "ok": True,
+                "year": dominant["year"] if dominant else None,
+                "month": dominant["month"] if dominant else None,
+                "monthName": dominant["monthName"] if dominant else None,
+                "totalSchedules": summary["totalSchedules"],
+                "matchedCount": dominant["count"] if dominant else 0,
+                "periods": summary["periods"],
+                "monthRootDir": _resolve_month_root_dir(source),
+            })
+        except Exception as e:
+            _log(f"Detect excel period error: {e}")
+            import traceback
+            _log(traceback.format_exc())
+            self._json({"ok": False, "error": str(e)}, 500)
+
     def _handle_timemark_export_tablo(self):
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -6694,12 +6807,21 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             output_dir = data.get("outputDir") or data.get("outDir")
 
             from pathlib import Path
-            out_dir = Path(output_dir) if (output_dir and os.path.isdir(output_dir)) else Path(os.path.join(BASE_DIR, "logs"))
+            if output_dir and os.path.isdir(output_dir):
+                out_dir = Path(output_dir)
+            else:
+                # Kosong = simpan ke Folder Root Bulan sumber (mis. IMO\2026\6. JUNI),
+                # bukan lagi logs/.
+                month_root = _resolve_month_root_dir(folder or export_dir)
+                out_dir = Path(month_root) if month_root else Path(os.path.join(BASE_DIR, "logs"))
             os.makedirs(out_dir, exist_ok=True)
+            # Berkas sementara tetap di logs/ agar Folder Root Bulan pengguna tidak tercemar.
+            tmp_dir = Path(os.path.join(BASE_DIR, "logs"))
+            os.makedirs(tmp_dir, exist_ok=True)
             _log(f"Export Tablo request: folder={folder}, year={year}, month={month}, out_dir={out_dir}, preset={preset_id}")
 
             active_cfg, active_preset_name = get_active_pegawai_config(preset_id)
-            active_cfg_path = os.path.join(str(out_dir), "temp_active_pegawai.json")
+            active_cfg_path = os.path.join(str(tmp_dir), "temp_active_pegawai.json")
             try:
                 with open(active_cfg_path, "w", encoding="utf-8") as f:
                     json.dump(active_cfg, f, indent=2, ensure_ascii=False)
@@ -6746,7 +6868,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             jam_selesai=18 * 60,
                             tim_max=3
                         )
-                        temp_sch = os.path.join(str(out_dir), "temp_custom_schedule.json")
+                        temp_sch = os.path.join(str(tmp_dir), "temp_custom_schedule.json")
                         with open(temp_sch, "w", encoding="utf-8") as f:
                             json.dump(sched_data, f, indent=2, ensure_ascii=False)
 
@@ -6767,6 +6889,10 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             )
             _log(f"Export Tablo success: {file_path}")
             self._json({"ok": True, "filePath": str(file_path)})
+        except ValueError as e:
+            # Periode tidak cocok dengan isi sumber -> tolak eksplisit, jangan isi "P".
+            _log(f"Export Tablo rejected: {e}")
+            self._json({"ok": False, "error": str(e)}, 400)
         except Exception as e:
             _log(f"Export tablo error: {e}")
             import traceback
@@ -6787,8 +6913,14 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             output_dir = data.get("outputDir") or data.get("outDir")
 
             from pathlib import Path
-            out_dir = Path(output_dir) if (output_dir and os.path.isdir(output_dir)) else Path(os.path.join(BASE_DIR, "logs"))
+            if output_dir and os.path.isdir(output_dir):
+                out_dir = Path(output_dir)
+            else:
+                month_root = _resolve_month_root_dir(folder or export_dir)
+                out_dir = Path(month_root) if month_root else Path(os.path.join(BASE_DIR, "logs"))
             os.makedirs(out_dir, exist_ok=True)
+            tmp_dir = Path(os.path.join(BASE_DIR, "logs"))
+            os.makedirs(tmp_dir, exist_ok=True)
             _log(f"Export Dinasan request: folder={folder}, year={year}, month={month}, out_dir={out_dir}, preset={preset_id}")
 
             try:
@@ -6800,14 +6932,14 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 from scheduler import build_schedule, load_mapping, load_data_acuan
 
             active_cfg, active_preset_name = get_active_pegawai_config(preset_id)
-            active_cfg_path = os.path.join(str(out_dir), "temp_active_dinasan_cfg.json")
+            active_cfg_path = os.path.join(str(tmp_dir), "temp_active_dinasan_cfg.json")
             try:
                 with open(active_cfg_path, "w", encoding="utf-8") as f:
                     json.dump(active_cfg, f, indent=2, ensure_ascii=False)
             except Exception:
                 active_cfg_path = os.path.join(ENGINE_DIR, "daftar_pegawai.json")
 
-            temp_sch = os.path.join(str(out_dir), "temp_dinasan_schedule.json")
+            temp_sch = os.path.join(str(tmp_dir), "temp_dinasan_schedule.json")
             if folder:
                 if os.path.isfile(folder) and folder.lower().endswith(".json"):
                     temp_sch = folder
@@ -6849,6 +6981,9 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             )
             _log(f"Export Dinasan success: {out_xlsx}")
             self._json({"ok": True, "filePath": str(out_xlsx)})
+        except ValueError as e:
+            _log(f"Export Dinasan rejected: {e}")
+            self._json({"ok": False, "error": str(e)}, 400)
         except Exception as e:
             _log(f"Export dinasan error: {e}")
             import traceback

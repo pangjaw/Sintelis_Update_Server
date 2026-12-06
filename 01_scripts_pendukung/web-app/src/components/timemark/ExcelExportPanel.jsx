@@ -19,11 +19,66 @@ export default function ExcelExportPanel({ targetDir, exportDir }) {
   const [historyFiles, setHistoryFiles] = useState([]);
   const [feedback, setFeedback] = useState(null);
 
+  // Info periode yang terdeteksi otomatis dari sumber (schedule.json / nama PDF)
+  const [detectedPeriod, setDetectedPeriod] = useState(null);
+  const [periodLoading, setPeriodLoading] = useState(false);
+  const [periodError, setPeriodError] = useState('');
+
   useEffect(() => {
     if (!selectedSourceDir && (targetDir || exportDir)) {
       setSelectedSourceDir(targetDir || exportDir || '');
     }
   }, [targetDir, exportDir]);
+
+  // Auto-deteksi periode dominan sumber & isi Tahun/Bulan otomatis
+  useEffect(() => {
+    const folder = selectedSourceDir || targetDir || exportDir;
+    if (!folder) {
+      setDetectedPeriod(null);
+      setPeriodError('');
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        setPeriodLoading(true);
+        const res = await fetch('/api/timemark/detect-excel-period', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ folder, exportDir: exportDir || folder })
+        });
+        const data = await res.json();
+        if (cancelled) return;
+        if (res.ok && data.ok) {
+          setDetectedPeriod(data);
+          if (data.year && data.month) {
+            setExportYear(data.year);
+            setExportMonth(data.month);
+          }
+          setPeriodError('');
+        } else {
+          setDetectedPeriod(null);
+          setPeriodError(data.error || 'Gagal mendeteksi periode sumber.');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setDetectedPeriod(null);
+          setPeriodError('Gagal mendeteksi periode: ' + err.message);
+        }
+      } finally {
+        if (!cancelled) setPeriodLoading(false);
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [selectedSourceDir, targetDir, exportDir]);
+
+  const periodMismatch = Boolean(
+    detectedPeriod && detectedPeriod.year &&
+    (Number(exportYear) !== detectedPeriod.year || Number(exportMonth) !== detectedPeriod.month)
+  );
 
   // Load employee presets on mount
   useEffect(() => {
@@ -302,7 +357,7 @@ export default function ExcelExportPanel({ targetDir, exportDir }) {
             <span>💾</span> Folder Simpan Output Excel:
           </label>
           <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-            {selectedOutputDir ? 'Folder penyimpanan kustom dipilih' : 'Kosong = otomatis disimpan ke folder logs/'}
+            {selectedOutputDir ? 'Folder penyimpanan kustom dipilih' : 'Kosong = otomatis disimpan ke Folder Root Bulan sumber'}
           </span>
         </div>
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -310,7 +365,7 @@ export default function ExcelExportPanel({ targetDir, exportDir }) {
             type="text"
             value={selectedOutputDir}
             onChange={e => setSelectedOutputDir(e.target.value)}
-            placeholder="Default (otomatis disimpan ke folder logs)..."
+            placeholder="Default (otomatis disimpan ke Folder Root Bulan sumber)..."
             style={{
               flex: '1 1 300px',
               padding: '0.55rem 0.85rem',
@@ -503,9 +558,42 @@ export default function ExcelExportPanel({ targetDir, exportDir }) {
               🗓️ Periode Dokumen (Bulan & Tahun):
             </label>
             <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-              Menentukan kop laporan Tablo & rentang kalender dinasan
+              Terisi otomatis dari sumber terpilih
             </span>
           </div>
+
+          {/* Info periode terdeteksi / peringatan */}
+          {periodLoading && (
+            <div style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', marginBottom: '0.6rem' }}>
+              ⏳ Membaca periode jadwal dari sumber...
+            </div>
+          )}
+          {!periodLoading && detectedPeriod && detectedPeriod.year && (
+            <div style={{
+              fontSize: '0.775rem',
+              color: periodMismatch ? '#fca5a5' : '#86efac',
+              background: periodMismatch ? '#7f1d1d' : '#14532d',
+              border: `1px solid ${periodMismatch ? '#ef4444' : '#22c55e'}`,
+              borderRadius: '5px',
+              padding: '0.5rem 0.7rem',
+              marginBottom: '0.6rem',
+              lineHeight: 1.45
+            }}>
+              {periodMismatch
+                ? `⚠️ Periode dipilih tidak ada di sumber. Sumber berisi ${detectedPeriod.monthName} ${detectedPeriod.year} (${detectedPeriod.matchedCount} dari ${detectedPeriod.totalSchedules} jadwal). Ekspor akan ditolak.`
+                : `✓ Terdeteksi: ${detectedPeriod.monthName} ${detectedPeriod.year} — ${detectedPeriod.matchedCount} jadwal`}
+              {detectedPeriod.monthRootDir && (
+                <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.2rem', wordBreak: 'break-all' }}>
+                  Folder Root Bulan: {detectedPeriod.monthRootDir}
+                </div>
+              )}
+            </div>
+          )}
+          {!periodLoading && periodError && (
+            <div style={{ fontSize: '0.775rem', color: '#fca5a5', marginBottom: '0.6rem' }}>
+              ⚠️ {periodError}
+            </div>
+          )}
           
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
             <div>

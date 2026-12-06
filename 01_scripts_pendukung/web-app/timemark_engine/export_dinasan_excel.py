@@ -57,6 +57,52 @@ DAY_NAMES_ID = {
 }
 
 
+def _load_schedule_items(schedule_path: Path) -> list:
+    """Baca daftar `schedules` dari schedule.json tanpa melempar galat."""
+    try:
+        if schedule_path and Path(schedule_path).exists():
+            with open(schedule_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return data.get("schedules", []) or []
+    except Exception:
+        return []
+    return []
+
+
+def _validate_dinasan_period(schedules: list, year, month) -> None:
+    """Tolak keras periode tanpa satu pun jadwal cocok (cegah matriks dinasan kosong)."""
+    if not year or not month or not schedules:
+        return
+    try:
+        target = (int(year), int(month))
+    except (TypeError, ValueError):
+        return
+    found = set()
+    for item in schedules:
+        iso = item.get("iso_date") if isinstance(item, dict) else None
+        if not iso:
+            continue
+        try:
+            dt = datetime.strptime(str(iso)[:10], "%Y-%m-%d")
+        except Exception:
+            continue
+        found.add((dt.year, dt.month))
+    if not found or target in found:
+        return
+    labels = ", ".join(
+        f"{MONTH_NAMES_ID.get(m, m)} {y}" for y, m in sorted(found, reverse=True)[:6]
+    )
+    dominant = sorted(found, key=lambda k: sum(
+        1 for it in schedules
+        if isinstance(it, dict) and str(it.get("iso_date", ""))[:7] == f"{k[0]:04d}-{k[1]:02d}"
+    ), reverse=True)[0]
+    raise ValueError(
+        f"Periode {MONTH_NAMES_ID.get(target[1], target[1])} {target[0]} tidak cocok dengan "
+        f"jadwal di sumber. Periode yang tersedia: {labels}. "
+        f"Gunakan {MONTH_NAMES_ID.get(dominant[1], dominant[1])} {dominant[0]}."
+    )
+
+
 def _build_simple_dinasan_workbook(year: int, month: int, schedule_path: Path, output_path: Path, with_personnel: bool = False, config_path: Path = None):
     """Export compact maintenance list; optional PERSONIL column."""
     wb = openpyxl.Workbook()
@@ -249,8 +295,12 @@ def _build_simple_dinasan_workbook(year: int, month: int, schedule_path: Path, o
     return output_path
 
 
-def build_dinasan_workbook(year: int, month: int, schedule_path: Path, config_path: Path, output_path: Path, with_personnel: bool = False):
-    return _build_simple_dinasan_workbook(year, month, schedule_path, output_path, with_personnel, config_path)
+def build_dinasan_workbook(year: int, month: int, schedule_path: Path, config_path: Path, output_path: Path, with_personnel: bool = False, simple: bool = False):
+    # Pulihkan Matriks Dinasan Harian (P/L). Mode ringkas tetap tersedia via simple=True
+    # (Zero Regression) tetapi bukan lagi jalur default.
+    _validate_dinasan_period(_load_schedule_items(schedule_path), year, month)
+    if simple:
+        return _build_simple_dinasan_workbook(year, month, schedule_path, output_path, with_personnel, config_path)
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = f"Dinasan {MONTH_NAMES_ID[month]} {year}"
@@ -603,7 +653,9 @@ def build_dinasan_workbook(year: int, month: int, schedule_path: Path, config_pa
                     c_day.value = "P"
                     c_day.font = font_bold
                 else:
-                    c_day.value = None
+                    # Hadir di ceklis = "P", tidak ada = "L" (bukan sel kosong), selaras
+                    # dengan formula COUNTIF(..., "L") dan pewarnaan merah.
+                    c_day.value = "L"
 
         # Formulas for TOTAL
         # L
