@@ -278,7 +278,7 @@ def _stamp_clean_photo_direct(clean_path: str, out_path: str, text: str, x_pos=1
         _log(f"Notice in _stamp_clean_photo_direct: {e}")
         return False
 
-def _ensure_asset_photos_stamped(asset_folder: str) -> int:
+def _ensure_asset_photos_stamped(asset_folder: str, fallback_date_text: str = "") -> int:
     """Pastikan foto-foto di folder editan ter-stamp dari clean base sebelum digabung ke PDF."""
     if not os.path.isdir(asset_folder):
         return 0
@@ -290,12 +290,34 @@ def _ensure_asset_photos_stamped(asset_folder: str) -> int:
                 meta_data = json.load(mf)
         except Exception:
             pass
+
+    sibling_date = ""
+    for _mv in meta_data.values():
+        if isinstance(_mv, dict) and _mv.get("dateText"):
+            sibling_date = str(_mv.get("dateText")).strip()
+            break
+
+    photo_names = ["0.jpg", "50.jpg", "100.jpg"]
+    seen_names = {n.lower() for n in photo_names}
+    try:
+        for _fn in sorted(os.listdir(asset_folder)):
+            _fn_l = _fn.lower()
+            if _fn_l in seen_names:
+                continue
+            if _fn_l.endswith((".jpg", ".jpeg", ".png")) and not _fn_l.endswith((".clean.jpg", ".original_backup.jpg", ".orig.jpg", ".unedited")):
+                photo_names.append(_fn)
+                seen_names.add(_fn_l)
+    except Exception:
+        pass
+
     stamped = 0
-    bad_stages = ("stage_fallback", "stage_fallback_skipped", "stage_consensus_sibling")
-    for p_name in ["0.jpg", "50.jpg", "100.jpg"]:
+    bad_stages = ("stage_fallback", "stage_fallback_skipped")
+    for p_name in photo_names:
         stem = os.path.splitext(p_name)[0]
         clean_file = os.path.join(asset_folder, f"{stem}.clean.jpg")
         target_file = os.path.join(asset_folder, p_name)
+        if not os.path.isfile(clean_file) and not os.path.isfile(target_file):
+            continue
         p_info = meta_data.get(p_name, {}) if isinstance(meta_data.get(p_name), dict) else {}
         if p_info.get("detector") == "timpa_tanggal":
             continue
@@ -306,7 +328,7 @@ def _ensure_asset_photos_stamped(asset_folder: str) -> int:
         if failed or os.path.isfile(unedited_marker):
             if not (p_info.get("manualEdit") and os.path.isfile(clean_file)):
                 continue
-        date_text = p_info.get("dateText", "")
+        date_text = str(p_info.get("dateText") or fallback_date_text or sibling_date or "").strip()
         if not date_text:
             continue
         x_pos = p_info.get("xPos", 14)
@@ -314,7 +336,11 @@ def _ensure_asset_photos_stamped(asset_folder: str) -> int:
         if os.path.isfile(clean_file):
             if _stamp_clean_photo_direct(clean_file, target_file, date_text, x_pos, y_pos):
                 stamped += 1
-        elif not failed and not os.path.isfile(unedited_marker):
+                if not isinstance(meta_data.get(p_name), dict):
+                    meta_data[p_name] = {}
+                meta_data[p_name]["baked"] = True
+                meta_data[p_name]["updatedAt"] = datetime.now().isoformat()
+        elif not failed and not os.path.isfile(unedited_marker) and os.path.isfile(target_file):
             # Jalur non-clean: cap hanya bila statusnya benar-benar valid.
             try:
                 from PIL import Image
@@ -322,8 +348,18 @@ def _ensure_asset_photos_stamped(asset_folder: str) -> int:
                     _w, _h = _im.size
                 if _stamp_clean_photo_direct(target_file, target_file, date_text, x_pos, y_pos):
                     stamped += 1
+                    if not isinstance(meta_data.get(p_name), dict):
+                        meta_data[p_name] = {}
+                    meta_data[p_name]["baked"] = True
+                    meta_data[p_name]["updatedAt"] = datetime.now().isoformat()
             except Exception:
                 pass
+    if stamped > 0:
+        try:
+            with open(meta_path, "w", encoding="utf-8") as mf:
+                json.dump(meta_data, mf, indent=2, ensure_ascii=False)
+        except Exception as e_meta_bake:
+            _log(f"Notice saving meta after bake stamp: {e_meta_bake}")
     return stamped
 
 def get_tesseract_cmd():
@@ -3037,7 +3073,7 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                     try:
                         for dfn in os.listdir(dst_folder):
                             dfn_l = dfn.lower()
-                            if dfn_l.endswith((".jpg", ".jpeg", ".png")) and not dfn_l.endswith((".original_backup.jpg", ".orig.jpg", ".unedited")):
+                            if dfn_l.endswith((".jpg", ".jpeg", ".png")) and not dfn_l.endswith((".clean.jpg", ".original_backup.jpg", ".orig.jpg", ".unedited")):
                                 dst_files_map[dfn_l] = dfn
 
                         m_file = os.path.join(dst_folder, "meta.json")
@@ -3068,6 +3104,29 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                 except Exception:
                     p_mtime = 1
                 p_url = f"/api/timemark/photo-file?path={urllib.parse.quote(p_abs)}&t={p_mtime}"
+
+                # Virtual Layer: deteksi basis bersih `<stem>.clean.jpg` di folder tujuan
+                # (fallback ke folder sumber/root) agar UI bisa menampilkan Editan (04)
+                # tanpa teks tanggal tercetak ganda di belakangnya.
+                p_stem = os.path.splitext(p_name)[0]
+                clean_abs = None
+                for c_clean_dir in (dst_folder, root):
+                    if not c_clean_dir:
+                        continue
+                    cand_clean = os.path.join(c_clean_dir, f"{p_stem}.clean.jpg")
+                    if os.path.isfile(cand_clean):
+                        clean_abs = os.path.abspath(cand_clean)
+                        break
+                clean_mtime = 1
+                if clean_abs:
+                    try:
+                        clean_mtime = int(os.path.getmtime(clean_abs))
+                    except Exception:
+                        clean_mtime = 1
+                clean_url = (
+                    f"/api/timemark/photo-file?path={urllib.parse.quote(clean_abs)}&t={clean_mtime}"
+                    if clean_abs else None
+                )
 
                 p_l = p_name.lower()
                 has_out = False
@@ -3132,7 +3191,9 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                     "outputAbsPath": out_abs,
                     "hasOutput": has_out,
                     "outputMeta": out_meta,
-                    "meta": out_meta if has_out else {}
+                    "meta": out_meta if has_out else {},
+                    "hasClean": bool(clean_abs),
+                    "cleanUrl": clean_url,
                 })
 
             has_any_edited = any(p["hasEdited"] for p in photos)
@@ -4946,9 +5007,13 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 sub_env["PYTHONUNBUFFERED"] = "1"
                 sub_env["PYTHONIOENCODING"] = "utf-8"
 
-                save_only = data.get("saveOnly", False)
-                bake = data.get("bake", False)
+                # Virtual Layer default: JANGAN paksa cap fisik. `bakeStamp` hanya
+                # memerintahkan bake ketika klien memintanya secara eksplisit.
+                bake_stamp = bool(data.get("bakeStamp", False))
+                save_only = bool(data.get("saveOnly", False))
+                bake = bool(data.get("bake", False))
                 processed_count = 0
+                baked_any = False
                 for fname in target_fnames:
                     in_cand = os.path.join(src_folder, fname)
                     out_target = os.path.join(dst_folder, fname)
@@ -4960,14 +5025,20 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         if os.path.isfile(cand_s_clean):
                             clean_cand = cand_s_clean
 
-                    want_stamp = process_immediately or not save_only
+                    # saveOnly tanpa permintaan proses/bake → hanya simpan koordinat.
+                    want_stamp = process_immediately or erase_behind or (not save_only)
                     if not want_stamp:
                         # Non-destructive virtual layer: simpan koordinat ke meta.json murni (<1 ms)
                         processed_count += 1
-                    elif bake and os.path.isfile(clean_cand):
-                        # Fast-path in-memory stamp tanpa subprocess (Bagian L: dipakai saat drag kartu)
+                    elif (bake or bake_stamp) and (not erase_behind) and os.path.isfile(clean_cand):
+                        # Fast-path in-memory stamp tanpa subprocess (bake fisik opsional)
                         if _stamp_clean_photo_direct(clean_cand, out_target, date_text, x_pos, y_pos):
                             processed_count += 1
+                    elif (not bake_stamp) and (not bake) and (not erase_behind) and os.path.isfile(clean_cand):
+                        # Kembalikan output ke Virtual Layer bersih tanpa OCR/daemon ulang
+                        os.makedirs(os.path.dirname(out_target), exist_ok=True)
+                        shutil.copy2(clean_cand, out_target)
+                        processed_count += 1
                     else:
                         if not os.path.isfile(in_cand):
                             if os.path.isfile(out_target):
@@ -4990,10 +5061,11 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             "x_override": int(x_pos) if x_pos is not None and str(x_pos) != "" else None,
                             "detector": detector,
                             "erase_behind_box": erase_behind,
-                            "bake_stamp": True,
+                            "bake_stamp": bake_stamp,
                         })
                         if not used_daemon:
-                            cmd_args.append("--bake-stamp")
+                            if bake_stamp:
+                                cmd_args.append("--bake-stamp")
                             cmd = make_script_cmd("edit_timemark_ide1.py", cmd_args)
                             if date_text:
                                 cmd.extend(["--date", date_text])
@@ -5024,6 +5096,18 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         if os.path.isfile(out_target):
                             processed_count += 1
 
+                        dst_clean = os.path.join(dst_folder, f"{stem}.clean.jpg")
+                        if os.path.isfile(dst_clean):
+                            clean_cand = dst_clean
+
+                    prev_meta = dst_meta.get(fname) or {}
+                    prev_meta = prev_meta if isinstance(prev_meta, dict) else {}
+                    if not want_stamp and not erase_behind:
+                        # saveOnly / Virtual Layer: pertahankan status baked lama.
+                        baked_state = bool(prev_meta.get("baked", False))
+                    else:
+                        baked_state = bool(bake_stamp or (bake and os.path.isfile(clean_cand)))
+
                     dst_meta[fname] = {
                         "stage": "stage_manual_override",
                         "detector": "lama_ai" if erase_behind else detector,
@@ -5034,8 +5118,10 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         "ocrFailed": False,
                         "needCorrection": False,
                         "manualEdit": True,
-                        "baked": True
+                        "baked": baked_state,
                     }
+                    if baked_state:
+                        baked_any = True
 
                 try:
                     with open(dst_meta_path, "w", encoding="utf-8") as dmf:
@@ -5043,6 +5129,13 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 except Exception as e_meta_save:
                     _log(f"Notice saving manual edit meta: {e_meta_save}")
 
+                _invalidate_timemark_photos_cache()
+                clean_mtime = 1
+                if clean_cand and os.path.isfile(clean_cand):
+                    try:
+                        clean_mtime = int(os.path.getmtime(clean_cand))
+                    except Exception:
+                        clean_mtime = 1
                 self._json({
                     "ok": True,
                     "message": f"Timemark berhasil disimpan dan diterapkan pada {processed_count} foto di folder tujuan!",
@@ -5051,9 +5144,11 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "meta": dst_meta,
                     "outputUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(out_target)}&t={int(time.time())}"
                                   if os.path.isfile(out_target) else None),
-                    "cleanUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(clean_cand)}"
+                    "cleanUrl": (f"/api/timemark/photo-file?path={urllib.parse.quote(clean_cand)}&t={clean_mtime}"
                                  if os.path.isfile(clean_cand) else None),
-                    "hasClean": os.path.isfile(clean_cand),
+                    "hasClean": bool(clean_cand and os.path.isfile(clean_cand)),
+                    "baked": bool(baked_any),
+                    "bakeStamp": bake_stamp,
                 })
                 return
 
@@ -5973,7 +6068,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 })
 
             # Simpan schedule.json ke induk target_dir (non-destruktif terhadap aset lain)
-            sched_path = os.path.join(os.path.dirname(os.path.normpath(target_dir)), "schedule.json")
+            sched_dir = os.path.dirname(os.path.normpath(target_dir))
+            sched_path = os.path.join(sched_dir, "schedule.json")
             merged_scheds = []
             new_keys = {(s["btp"], s["category"], s["identifier"]): s for s in new_scheds}
             if os.path.isfile(sched_path):
@@ -5989,6 +6085,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             merged_scheds.extend(new_scheds)
             with open(sched_path, "w", encoding="utf-8") as sf:
                 json.dump({"version": 3, "schedules": merged_scheds}, sf, indent=2, ensure_ascii=False)
+
+            # Tulis jadwal sementara HANYA berisi folder yang dicentang untuk --only-scheduled
+            batch_sched_path = os.path.join(sched_dir, "logs", "_tmp_batch_schedule.json")
+            os.makedirs(os.path.dirname(batch_sched_path), exist_ok=True)
+            with open(batch_sched_path, "w", encoding="utf-8") as bsf:
+                json.dump({"version": 3, "schedules": new_scheds}, bsf, indent=2, ensure_ascii=False)
 
             with _BATCH_DATE_LOCK:
                 _BATCH_DATE_STATE.update({
@@ -6028,11 +6130,14 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     cmd_args = [
                         "--input", src_raw,
                         "--output", target_dir,
-                        "--schedule", sched_path,
+                        "--schedule", batch_sched_path,
                         "--detector", detector,
                         "--only-scheduled",
-                        "--bake-stamp",
                     ]
+                    # Virtual Layer default (identik Step 4 & GalleryPanel). Cap fisik
+                    # hanya bila klien secara eksplisit meminta bakeStamp: true.
+                    if bool(data.get("bakeStamp", False)):
+                        cmd_args.append("--bake-stamp")
                     if not include_time:
                         cmd_args.append("--no-time")
 
@@ -6103,6 +6208,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             "error": str(e_bg),
                             "message": f"Galat proses: {e_bg}",
                         })
+                finally:
+                    try:
+                        if os.path.isfile(batch_sched_path):
+                            os.remove(batch_sched_path)
+                    except Exception:
+                        pass
 
             threading.Thread(target=_worker, daemon=True).start()
             self._json({
@@ -6125,27 +6236,107 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             data = json.loads(body) if body else {}
 
             base_dir = data.get("baseExportDir") or data.get("folder") or ""
-            raw_rel = data.get("rawRelPath") or data.get("assetRelPath") or ""
+            raw_rel = data.get("cleanRel") or data.get("rawRelPath") or data.get("assetRelPath") or ""
+            dst_folder = str(data.get("dstFolder") or "").strip()
+            dst_folders = data.get("dstFolders") or []
+            if isinstance(dst_folders, str):
+                dst_folders = [dst_folders]
+            dst_folders = [str(d).strip() for d in dst_folders if str(d or "").strip()]
+            target_dir = str(data.get("targetDir") or "").strip()
+            tim_group = str(data.get("timGroup") or "").strip().replace(" ", "_")
+            fallback_date_text = str(data.get("fallbackDateText") or "").strip()
+            asset_rel_paths = data.get("assetRelPaths") or []
+            if isinstance(asset_rel_paths, str):
+                asset_rel_paths = [asset_rel_paths]
+            asset_rel_paths = [str(a).strip() for a in asset_rel_paths if str(a or "").strip()]
 
             export_root, _, photos_edited = _resolve_photo_directories(base_dir)
-            norm_rel = raw_rel.replace("\\", "/").strip("/")
-            parts = norm_rel.split("/")
-            asset_rel = "/".join(parts[:-1]) if norm_rel.lower().endswith(".jpg") else norm_rel
+
+            # Bangun daftar rel path aset (file .jpg → folder induknya, strip wrapper 03/04/Tim_N), dedupe.
+            _skip_seg = {"03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp", "04_photos_edited", "04_foto_edited", "04_time", "04_koordinat"}
+            rel_list = []
+            for rel in ([raw_rel] if raw_rel else []) + asset_rel_paths:
+                n_rel = str(rel).replace("\\", "/").strip("/")
+                if not n_rel:
+                    continue
+                parts = n_rel.split("/")
+                if n_rel.lower().endswith((".jpg", ".jpeg", ".png")):
+                    parts = parts[:-1]
+                clean_parts = [p for p in parts if p and p.lower() not in _skip_seg and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)]
+                a_rel = "/".join(clean_parts) if clean_parts else "/".join(parts)
+                if a_rel and a_rel not in rel_list:
+                    rel_list.append(a_rel)
+
+            # Urutan subfolder Tim: timGroup (bila ada) lebih dulu, lalu Tim_1..Tim_4.
+            tim_dirs = []
+            if tim_group:
+                tim_dirs.append(tim_group)
+            for _i in range(1, 5):
+                _t = f"Tim_{_i}"
+                if _t not in tim_dirs:
+                    tim_dirs.append(_t)
+
+            roots = []
+            for _r in (dst_folder, photos_edited, target_dir, export_root):
+                if not _r:
+                    continue
+                _nr = os.path.normpath(_r)
+                if not any(os.path.normpath(x).lower() == _nr.lower() for x in roots):
+                    roots.append(_nr)
+
+            cand_dirs = []
+            seen_cand = set()
+
+            def _add_cand(p):
+                if not p:
+                    return
+                np = os.path.normpath(p)
+                key = np.lower()
+                if key in seen_cand:
+                    return
+                seen_cand.add(key)
+                cand_dirs.append(np)
+
+            # dstFolder / dstFolders = folder tujuan langsung (payload BatchDateEditorPanel).
+            if dst_folder:
+                _add_cand(dst_folder)
+            for _df in dst_folders:
+                _add_cand(_df)
+
+            # Cek root langsung + Tim_1..Tim_4 untuk setiap rel path aset.
+            for _root_dir in roots:
+                if dst_folder and _root_dir.lower() == os.path.normpath(dst_folder).lower():
+                    continue
+                if not rel_list:
+                    _add_cand(_root_dir)
+                    continue
+                for _rel in rel_list:
+                    _add_cand(os.path.join(_root_dir, _rel))
+                    for _t_dir in tim_dirs:
+                        _add_cand(os.path.join(_root_dir, _t_dir, _rel))
 
             stamped_total = 0
-            for cand_dir in [
-                os.path.join(photos_edited, asset_rel),
-                os.path.join(photos_edited, "Tim_1", asset_rel),
-                os.path.join(photos_edited, "Tim_2", asset_rel)
-            ]:
+            stamped_folders = []
+            for cand_dir in cand_dirs:
                 if os.path.isdir(cand_dir):
-                    stamped_total += _ensure_asset_photos_stamped(cand_dir)
+                    n_st = _ensure_asset_photos_stamped(cand_dir, fallback_date_text=fallback_date_text)
+                    stamped_total += n_st
+                    stamped_folders.append({"dir": cand_dir, "stamped": n_st})
 
             _invalidate_timemark_photos_cache()
+            if not stamped_folders:
+                self._json({
+                    "ok": True,
+                    "message": "Folder aset tidak ditemukan. Pastikan DST Folder / targetDir sudah benar.",
+                    "stampedCount": 0,
+                    "folders": [],
+                })
+                return
             self._json({
                 "ok": True,
                 "message": f"Berhasil menempelkan tanggal ke {stamped_total} foto fisik JPG!" if stamped_total > 0 else "Foto sudah siap dan bertanggal.",
-                "stampedCount": stamped_total
+                "stampedCount": stamped_total,
+                "folders": stamped_folders,
             })
         except Exception as e:
             _log(f"Bake stamp error: {e}")
@@ -6721,7 +6912,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._json({"ok": False, "error": str(e)}, 500)
 
     def _handle_timemark_detect_excel_period(self):
-        """POST /api/timemark/detect-excel-period ÔÇö deteksi periode dominan dari sumber."""
+        """POST /api/timemark/detect-excel-period — deteksi periode dominan dari sumber."""
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length)
