@@ -48,3 +48,24 @@ config/
 **/logs/*.json
 logs/
 
+# Workspace Lokal / Scratch (bukan bagian aplikasi)
+.bak-*/
+.bak.*
+scratch/
+temp/
+*.tmp
+*.bak-*
+_btc_backtest/
+
+# Catatan kerja AI & dump diagnostik lokal
+PROMPT_*.md
+Temuan_grok*.md
+pdftotext_errors.txt
+*.winmd
+
+# Unduhan browser ber-sufiks "(1)" (bukan aset aplikasi)
+* (1).webp
+* (1).svg
+* (1).png
+* (1).jpg
+
