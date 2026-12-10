@@ -1,10 +1,9 @@
 # PROGRESS
 
-Topik: Ganti Tanggal Foto dengan struktur folder bebas dan preview hasil.
-Status: **Tahap C selesai untuk Task 3.** Semua task berstatus `[x]`; perubahan masih di working tree dan belum dikomit.
+Topik: Resident LaMa lambat dan terus dicoba ulang di Ganti Tanggal Foto.
+Status: **Tahap C selesai.** Kedua task lulus verifikasi. CUDA terukur pada uji sintetis; build biner belum diuji.
 
-- [x] Task 1 — `run_desktop_webview.py`, `src/components/timemark/BatchDateEditorPanel.jsx`: fixture root, subfolder bebas, dan pengecualian tujuan lulus; `py_compile` dan build Vite lulus.
-- [x] Task 2 — `run_desktop_webview.py`, `timemark_engine/edit_timemark_ide1.py`, `timemark_engine/timemark_resident_service.py`: `py_compile` lulus; fixture engine menghasilkan `3/3` (JPG, JPEG, PNG) dengan tanggal per foto dan sumber utuh. Status nol hasil diuji lewat endpoint pada Task 3.
-- [x] Task 3 — `tests/test_batch_date_archive.py`, `run_desktop_webview.py`, `src/components/timemark/BatchDateEditorPanel.jsx`: fixture API lulus (scan relatif, batch 3/3, batch 0/3, manual-edit, bake-stamp, OCR/LaMa simulasi, sumber utuh). `py -3.14` dipakai karena `webview` tersedia di interpreter itu; `py_compile`, Vite build, dan `git diff --check` lulus.
+- [x] Task 1 — `01_scripts_pendukung/web-app/run_desktop_webview.py`, `timemark_engine/{timemark_resident_service,edit_timemark_ide1,pipeline_runner,fast_update_timemark}.py`, `tests/test_batch_date_archive.py`: `py_compile`, check port dinamis/reuse/restart, fixture `py -3.14 01_scripts_pendukung/web-app/tests/test_batch_date_archive.py`.
+- [x] Task 2 — `01_scripts_pendukung/web-app/run_desktop_webview.py`, `timemark_engine/{timemark_resident_service,edit_timemark_ide1}.py`, `src/components/timemark/BatchDateEditorPanel.jsx`: `py_compile`, fixture API, `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"`, uji sintetis provider/warm-up/fallback, dan inferensi sintetis CUDA bila tersedia.
 
-Bukti kejadian: `%TEMP%\sintelis_utility.log`, baris 316665–316698. Task 3 diverifikasi lewat fixture `tests/test_batch_date_archive.py` dengan `py -3.14`; tidak menjalankan build biner/PyInstaller.
+Bukti Tahap A: `logs/resident_daemon.log` mencatat `WinError 10013`; `netsh interface ipv4 show excludedportrange protocol=tcp` dan bind loopback mereproduksi penolakan port `58253`. Dua batch 15/15 masing-masing ±4 menit. Provider ONNX batch lama tidak tercatat.

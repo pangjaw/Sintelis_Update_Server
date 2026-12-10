@@ -57,6 +57,18 @@ _OCR_LOCK = threading.RLock()
 _LAMA_LOCK = threading.RLock()
 _META_LOCK = threading.RLock()
 lama_sess = None
+# Port aktual hasil bind (dipakai saat endpoint file dipublikasikan).
+_ACTIVE_PORT = None
+# Bukti backend yang benar-benar dipakai. Diisi dari sesi ONNX + warm inference,
+# BUKAN dari daftar provider paket (yang hanya berarti "terpasang").
+_BACKEND = {
+    "phase": "warming_up",  # warming_up | cuda | cpu | unavailable
+    "providers": [],        # hasil session.get_providers()
+    "cuda_in_session": False,
+    "warm_inference_ok": False,
+    "warm_seconds": None,
+    "error": None,
+}
 
 
 def _locked_detect(img, arr=None):
@@ -75,14 +87,25 @@ def _warmup():
     print("[Resident Service] Memulai pre-warming worker...", flush=True)
     ensure_ssd_model_cache()
 
-    # Warm-up LaMa Session di GPU VRAM
+    # Warm-up LaMa Session. Provider yang dipakai diambil dari sesi, bukan dari paket.
     t0 = time.perf_counter()
     try:
         lama_sess = get_lama_session()
     except Exception as e:
+        _BACKEND["error"] = f"session gagal dimuat: {e}"
         print(f"[Resident Service] LaMa Session gagal dimuat: {e}", flush=True)
     t1 = time.perf_counter()
-    print(f"[Resident Service] LaMa AI Session siap di GPU VRAM ({t1 - t0:.2f} detik)", flush=True)
+    if lama_sess:
+        try:
+            _BACKEND["providers"] = list(lama_sess.get_providers())
+        except Exception as e:
+            _BACKEND["error"] = f"get_providers gagal: {e}"
+        _BACKEND["cuda_in_session"] = "CUDAExecutionProvider" in _BACKEND["providers"]
+        print(f"[Resident Service] Sesi LaMa aktif | providers={_BACKEND['providers'] or 'tidak ada'} "
+              f"| CUDA={_BACKEND['cuda_in_session']} ({t1 - t0:.2f} detik)", flush=True)
+    else:
+        _BACKEND["error"] = _BACKEND["error"] or "session LaMa tidak tersedia"
+        print(f"[Resident Service] Sesi LaMa tidak tersedia ({t1 - t0:.2f} detik)", flush=True)
 
     # Warm-up PaddleOCR di RAM
     t0 = time.perf_counter()
@@ -93,21 +116,33 @@ def _warmup():
     t1 = time.perf_counter()
     print(f"[Resident Service] PaddleOCR engine siap di RAM ({t1 - t0:.2f} detik)", flush=True)
 
-    # Warm inference LaMa: memindahkan autotune kernel CUDA ke saat app dibuka, bukan ke foto pertama Step 4.
+    # Warm inference LaMa: memindahkan autotune kernel ke saat app dibuka, bukan ke foto pertama.
+    # Hasilnya dipakai sebagai bukti backend siap (bukan sekadar paket terpasang).
     try:
         import numpy as _np
         from timemark_engine.edit_timemark_ide1 import lama_inpaint, _standard_date_box
         _warm_img = _np.zeros((300, 300, 3), dtype=_np.uint8)
         t0 = time.perf_counter()
         with _LAMA_LOCK:
-            lama_inpaint(_warm_img, _standard_date_box(300, 300))
+            _warm_result = lama_inpaint(_warm_img, _standard_date_box(300, 300))
         t1 = time.perf_counter()
-        print(f"[Resident Service] LaMa warm inference selesai ({t1 - t0:.2f} detik)", flush=True)
+        _BACKEND["warm_seconds"] = round(t1 - t0, 3)
+        _BACKEND["warm_inference_ok"] = _warm_result is not None
+        state = "berhasil" if _warm_result is not None else "gagal"
+        if _warm_result is None:
+            _BACKEND["error"] = _BACKEND["error"] or "warm inference mengembalikan None"
+        print(f"[Resident Service] LaMa warm inference {state} ({t1 - t0:.2f} detik)", flush=True)
     except Exception as _e:
+        _BACKEND["error"] = f"warm inference dilewati: {_e}"
         print(f"[Resident Service] LaMa warm inference dilewati: {_e}", flush=True)
 
+    if not lama_sess or not _BACKEND["warm_inference_ok"]:
+        _BACKEND["phase"] = "unavailable"
+    else:
+        _BACKEND["phase"] = "cuda" if _BACKEND["cuda_in_session"] else "cpu"
     _READY.set()
-    print("[Resident Service] Warm-up selesai, daemon siap menerima permintaan.", flush=True)
+    print(f"[Resident Service] Warm-up selesai | backend={_BACKEND['phase']} "
+          f"| providers={_BACKEND['providers'] or 'tidak ada'}", flush=True)
 
 
 class ResidentRequestHandler(BaseHTTPRequestHandler):
@@ -127,18 +162,28 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _not_ready(self):
-        self._json({"ok": False, "error": "warming_up", "status": "warming_up"}, 503)
+        self._json({"ok": False, "error": "warming_up", "status": "warming_up",
+                    "phase": "warming_up"}, 503)
 
     def do_GET(self):
         if self.path == "/health":
             ready = _READY.is_set()
-            providers = lama_sess.get_providers() if lama_sess else ["CPUExecutionProvider"]
+            phase = _BACKEND["phase"] if ready else "warming_up"
             self._json({
                 "ok": True,
                 "status": "ready" if ready else "warming_up",
+                "phase": phase,
+                "backend": phase,
+                "usable": ready and phase in ("cuda", "cpu"),
                 "ready": ready,
-                "providers": providers,
-                "pid": os.getpid()
+                # Provider dari sesi nyata; kosong bila sesi gagal dibuat.
+                "providers": list(_BACKEND["providers"]),
+                "cuda_in_session": bool(_BACKEND["cuda_in_session"]),
+                "warm_inference_ok": bool(_BACKEND["warm_inference_ok"]),
+                "warm_seconds": _BACKEND["warm_seconds"],
+                "error": _BACKEND["error"],
+                "pid": os.getpid(),
+                "port": _ACTIVE_PORT,
             })
         else:
             self._json({"ok": False, "error": "not_found"}, 404)
@@ -237,11 +282,25 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "not_found"}, 404)
 
 
-def run_service(port=58253):
-    # Menggunakan ThreadingHTTPServer agar permintaan paralel tidak saling memblokir.
-    # Bind port lebih dulu, warm-up model berjalan di thread background.
+def run_service(port=58253, endpoint_file=None):
+    """Bind loopback (port 0 = pilih port bebas) lalu publikasikan port aktual.
+
+    Endpoint file ditulis atomik SEBELUM warm-up supaya desktop tidak perlu menebak
+    port dan tidak pernah menyentuh 58253 (rentang port ter-reservasi Windows).
+    """
+    global _ACTIVE_PORT
     server = ThreadingHTTPServer(("127.0.0.1", port), ResidentRequestHandler)
-    print(f"[Resident Service] Server berjalan di http://127.0.0.1:{port} (warm-up background)", flush=True)
+    _ACTIVE_PORT = server.server_address[1]
+    if endpoint_file:
+        try:
+            tmp_path = f"{endpoint_file}.tmp.{os.getpid()}"
+            with open(tmp_path, "w", encoding="ascii") as fh:
+                fh.write(str(_ACTIVE_PORT))
+            os.replace(tmp_path, endpoint_file)
+            print(f"[Resident Service] Endpoint dipublikasikan: {endpoint_file} -> {_ACTIVE_PORT}", flush=True)
+        except Exception as e:
+            print(f"[Resident Service] Gagal menulis endpoint file: {e}", flush=True)
+    print(f"[Resident Service] Server berjalan di http://127.0.0.1:{_ACTIVE_PORT} (warm-up background)", flush=True)
     threading.Thread(target=_warmup, name="warmup", daemon=True).start()
     try:
         server.serve_forever()
@@ -249,11 +308,21 @@ def run_service(port=58253):
         pass
     finally:
         server.server_close()
+        if endpoint_file:
+            try:
+                with open(endpoint_file, "r", encoding="ascii") as fh:
+                    if fh.read().strip() == str(_ACTIVE_PORT):
+                        os.remove(endpoint_file)
+            except Exception:
+                pass
         print("[Resident Service] Server dihentikan.", flush=True)
 
 
 if __name__ == "__main__":
     port = 58253
+    endpoint_file = None
     if len(sys.argv) > 1 and sys.argv[1].isdigit():
         port = int(sys.argv[1])
-    run_service(port)
+    if len(sys.argv) > 2 and sys.argv[2]:
+        endpoint_file = sys.argv[2]
+    run_service(port, endpoint_file)

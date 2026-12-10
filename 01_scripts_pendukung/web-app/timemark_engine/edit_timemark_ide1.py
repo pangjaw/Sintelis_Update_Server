@@ -1851,17 +1851,46 @@ def register_in_process_ocr(fn):
     _IN_PROCESS_OCR_FN = fn
 
 
-# ─── HTTP keep-alive ke resident daemon (port 58253) ───
+# ─── HTTP keep-alive ke resident daemon ───
 DAEMON_HOST = "127.0.0.1"
-DAEMON_PORT = 58253
+
+
+def _configured_daemon_port():
+    """Env dari desktop = port per-worker. 0 = nonaktif; tanpa env = default CLI."""
+    raw = os.environ.get("SINTELIS_RESIDENT_PORT")
+    if raw is None or raw == "":
+        return 58253
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0
+    return value if 0 <= value < 65536 else 0
+
+
+DAEMON_PORT = _configured_daemon_port()
+DAEMON_PROCESS_URL = f"http://{DAEMON_HOST}:{DAEMON_PORT}/process_image"
 _DAEMON_TLS = threading.local()
+
+
+def set_daemon_port(port):
+    """Update port worker milik desktop. 0/None menonaktifkan tanpa jatuh ke 58253."""
+    global DAEMON_PORT, DAEMON_PROCESS_URL
+    DAEMON_PORT = int(port) if port and int(port) > 0 else 0
+    DAEMON_PROCESS_URL = f"http://{DAEMON_HOST}:{DAEMON_PORT}/process_image"
+
+
+def _daemon_enabled():
+    return DAEMON_PORT > 0
 
 
 def _daemon_conn():
     conn = getattr(_DAEMON_TLS, "conn", None)
-    if conn is None:
+    if conn is None or getattr(_DAEMON_TLS, "port", None) != DAEMON_PORT:
+        if not _daemon_enabled():
+            raise RuntimeError("resident daemon tidak aktif")
         conn = http.client.HTTPConnection(DAEMON_HOST, DAEMON_PORT, timeout=180)
         _DAEMON_TLS.conn = conn
+        _DAEMON_TLS.port = DAEMON_PORT
     return conn
 
 
@@ -1881,8 +1910,11 @@ def _daemon_post(path: str, payload: dict, timeout: float = 180.0):
             conn.close()
         except Exception:
             pass
+        if not _daemon_enabled():
+            raise RuntimeError("resident daemon tidak aktif")
         conn = http.client.HTTPConnection(DAEMON_HOST, DAEMON_PORT, timeout=timeout)
         _DAEMON_TLS.conn = conn
+        _DAEMON_TLS.port = DAEMON_PORT
         conn.request("POST", path, body=body, headers=headers)
         resp = conn.getresponse()
         raw = resp.read()
@@ -1901,8 +1933,11 @@ def _daemon_get(path: str, timeout: float = 5.0):
             conn.close()
         except Exception:
             pass
+        if not _daemon_enabled():
+            raise RuntimeError("resident daemon tidak aktif")
         conn = http.client.HTTPConnection(DAEMON_HOST, DAEMON_PORT, timeout=timeout)
         _DAEMON_TLS.conn = conn
+        _DAEMON_TLS.port = DAEMON_PORT
         conn.request("GET", path)
         resp = conn.getresponse()
         raw = resp.read()
@@ -1980,16 +2015,15 @@ def detect_timemark_via_paddle_ocr(image_path: Path, w: int, h: int, arr=None) -
 
 CURRENT_DETECTOR = "paddle_ocr"
 
-# ─── Resident Daemon (LaMa CUDA warm) ───
-DAEMON_PROCESS_URL = "http://127.0.0.1:58253/process_image"
+# ─── Resident Daemon (backend sesuai bukti sesi, bukan klaim GPU) ───
 _DAEMON_DISABLED = False
 _DAEMON_STATS = {"ok": 0, "fallback": 0}
 
 
 def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None, bake_stamp: bool = False, archive: bool = False) -> str | None:
-    """Proses 1 foto lewat resident daemon (session CUDA sudah warm). None = harus jalan lokal."""
+    """Proses 1 foto lewat worker milik desktop. None = jalan lokal."""
     global _DAEMON_DISABLED
-    if _DAEMON_DISABLED:
+    if _DAEMON_DISABLED or not _daemon_enabled():
         return None
     if detector == "google_vision":
         return None  # menunggu prompt stdin kuota — tidak bisa di daemon

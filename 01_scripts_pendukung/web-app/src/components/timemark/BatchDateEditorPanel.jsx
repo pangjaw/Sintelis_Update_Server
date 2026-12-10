@@ -471,7 +471,7 @@ function BatchTimemarkEditorModal({
                   onChange={e => setEraseBehindBox(e.target.checked)}
                   style={{ width: '15px', height: '15px', cursor: 'pointer' }}
                 />
-                🧹 Hapus objek/tulisan lama di belakang tanggal (LaMa GPU)
+                🧹 Hapus objek/tulisan lama di belakang tanggal (LaMa AI)
               </label>
             </div>
 
@@ -1077,18 +1077,25 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
       const data = await res.json();
       if (res.ok && data.ok && data.started) {
         setBatchProgress({ done: 0, total: data.total || totalPhotos, phase: 'starting_daemon' });
+        setProgressMsg(`${scopeLabel}⏳ Menyiapkan backend AI...`);
         let finished = false;
         while (!finished) {
           await new Promise(r => setTimeout(r, 700));
           const stRes = await fetch('/api/timemark/batch-date-status');
           if (!stRes.ok) continue;
           const st = await stRes.json();
-          setBatchProgress({ done: st.done || 0, total: st.total || totalPhotos, phase: st.phase || 'processing' });
-          setProgressMsg(
-            st.phase === 'starting_daemon'
-              ? '⏳ Menyalakan Resident Daemon LaMa GPU...'
-              : `${scopeLabel}⚡ LaMa GPU: ${st.done || 0} / ${st.total || totalPhotos} foto (${st.currentFolder || '...'})`
-          );
+          const phase = st.phase || 'processing';
+          const backend = st.resident || {};
+          const bp = backend.phase;
+          // Label mengikuti bukti backend dari health sesi, bukan klaim GPU.
+          const tag = phase === 'starting_daemon'
+            ? (bp === 'warming_up' ? '⏳ Memanaskan model AI' : '⏳ Menyiapkan worker AI')
+            : (bp === 'cuda' ? '⚡ CUDA aktif' : bp === 'cpu' ? '⚡ CPU aktif'
+              : (bp === 'unavailable' || bp === 'failed') ? '⚠️ Fallback lokal'
+              : '⏳ Menyiapkan backend AI');
+          const reuse = backend.reused && phase !== 'starting_daemon' ? '♻️ ' : '';
+          setBatchProgress({ done: st.done || 0, total: st.total || totalPhotos, phase });
+          setProgressMsg(`${scopeLabel}${reuse}${tag}: ${st.done || 0} / ${st.total || totalPhotos} foto (${st.currentFolder || '...'})`);
           if (!st.running) {
             finished = true;
             await fetchPhotos(sourceDir, targetDir, true);
@@ -1096,12 +1103,13 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
               setPhotoViewOverrides({});
               setPhotoCoordsMap({});
             }
+            const backendNote = backend.message ? ` — backend: ${backend.message}` : '';
             if (st.phase === 'error' || st.error) {
-              setFeedback({ type: 'error', text: st.error || st.message || 'Proses gagal.' });
+              setFeedback({ type: 'error', text: (st.error || st.message || 'Proses gagal.') + backendNote });
             } else {
               setFeedback({
                 type: st.processedPhotos === totalPhotos ? 'success' : 'error',
-                text: scopeLabel + (st.message || `${st.processedPhotos}/${totalPhotos} foto berhasil diproses.`)
+                text: scopeLabel + (st.message || `${st.processedPhotos}/${totalPhotos} foto berhasil diproses.`) + backendNote
               });
             }
           }

@@ -156,7 +156,21 @@ _RESIDENT_TLS = threading.local()
 _RESIDENT_STATE = {"disabled": False, "fail": 0}
 
 
+def _resident_port():
+    """Port worker milik desktop dari env. 0 = nonaktif; tanpa env = default CLI."""
+    raw = os.environ.get("SINTELIS_RESIDENT_PORT")
+    if raw is None or raw == "":
+        return 58253
+    try:
+        value = int(raw)
+    except ValueError:
+        return 0
+    return value if 0 <= value < 65536 else 0
+
+
 def _resident_conn(port: int, timeout: float):
+    if port <= 0:
+        raise RuntimeError("resident daemon tidak aktif")
     conn = getattr(_RESIDENT_TLS, "conn", None)
     if conn is None or getattr(_RESIDENT_TLS, "port", None) != port:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
@@ -165,8 +179,9 @@ def _resident_conn(port: int, timeout: float):
     return conn
 
 
-def _resident_post(path: str, payload: dict, port: int = 58253, timeout: float = 25.0):
-    """POST JSON keep-alive ke resident daemon. Return (status, data) atau raise."""
+def _resident_post(path: str, payload: dict, port: int | None = None, timeout: float = 25.0):
+    """POST JSON keep-alive ke worker milik desktop. Return (status, data) atau raise."""
+    port = _resident_port() if port is None else port
     body = json.dumps(payload)
     headers = {"Content-Type": "application/json"}
     conn = _resident_conn(port, timeout)
@@ -189,10 +204,11 @@ def _resident_post(path: str, payload: dict, port: int = 58253, timeout: float =
         return resp.status, (json.loads(raw.decode("utf-8")) if raw else {})
 
 
-def _try_resident_lama(src_photo: Path, dest_file: Path, target_text: str, port: int = 58253) -> tuple[bool, str]:
-    """Minta daemon LaMa membuat clean base. Kembalikan (ok, stage) — stage penting
+def _try_resident_lama(src_photo: Path, dest_file: Path, target_text: str, port: int | None = None) -> tuple[bool, str]:
+    """Minta worker LaMa membuat clean base. Kembalikan (ok, stage) — stage penting
     agar `stage_fallback_skipped` tidak dianggap sebagai inpainting sukses (A4)."""
-    if _RESIDENT_STATE["disabled"]:
+    port = _resident_port() if port is None else port
+    if _RESIDENT_STATE["disabled"] or port <= 0:
         return False, ""
     payload = {
         "image_path": str(src_photo),

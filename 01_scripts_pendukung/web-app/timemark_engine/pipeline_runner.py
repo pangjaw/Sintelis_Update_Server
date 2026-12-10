@@ -235,18 +235,31 @@ _GPU_PY_PROBE = "import pdfplumber, pypdf, pymupdf, pyzbar, numpy, cv2, openpyxl
 
 
 def _wait_daemon_ready(timeout=90):
-    """Tunggu resident daemon (port 58253) selesai warm-up sebelum Step 4.
+    """Tunggu worker resident milik desktop selesai warm-up sebelum Step 4.
 
-    Tanpa ini, Step 4 bisa menabrak daemon yang masih warming_up lalu jatuh ke
-    proses lokal yang jauh lebih lambat untuk seluruh batch.
+    Tanpa ini, Step 4 bisa menabrak worker yang masih warming_up lalu jatuh ke
+    proses lokal yang jauh lebih lambat untuk seluruh batch. Tanpa env (CLI
+    mandiri) tetap memakai default 58253; env 0 = tidak ada worker -> lewati.
     """
     import urllib.request
+    raw = os.environ.get("SINTELIS_RESIDENT_PORT")
+    if raw is None or raw == "":
+        port = 58253
+    else:
+        try:
+            port = int(raw)
+        except ValueError:
+            port = 0
+        if port <= 0:
+            return False
     deadline = time.time() + max(0, timeout)
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen("http://127.0.0.1:58253/health", timeout=2) as resp:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             if data.get("ready") or data.get("status") == "ready":
+                if data.get("usable") is False or data.get("phase") in ("unavailable", "failed"):
+                    return False  # backend gagal/CPU-only tak terpakai -> jangan retry 6 detik
                 return True
         except Exception:
             pass
@@ -254,7 +267,7 @@ def _wait_daemon_ready(timeout=90):
     return False
 
 def _gpu_python():
-    """Interpreter yang punya CUDA + seluruh dependensi pipeline. None = pakai sys.executable."""
+    """Interpreter valid dengan CUDA bila ada; CPU valid jadi fallback."""
     global _GPU_PY_CACHE
     if _GPU_PY_CACHE is not None:
         return _GPU_PY_CACHE or None
@@ -271,16 +284,24 @@ def _gpu_python():
     if lad:
         candidates.append(os.path.join(lad, "Programs", "Python", "Python311", "python.exe"))
     candidates.append(r"C:\Python311\python.exe")
+    cuda_probe = _GPU_PY_PROBE + "; import onnxruntime as _o; assert 'CUDAExecutionProvider' in _o.get_available_providers()"
+    cpu_fallback = None
     for cand in candidates:
         if not cand or not os.path.isfile(cand):
             continue
         try:
-            r = subprocess.run([cand, "-c", _GPU_PY_PROBE], capture_output=True, timeout=60)
-            if r.returncode == 0:
+            if subprocess.run([cand, "-c", _GPU_PY_PROBE], capture_output=True, timeout=60).returncode != 0:
+                continue
+            if cpu_fallback is None:
+                cpu_fallback = cand
+            if subprocess.run([cand, "-c", cuda_probe], capture_output=True, timeout=60).returncode == 0:
                 _GPU_PY_CACHE = cand
                 return cand
         except Exception:
             continue
+    if cpu_fallback:
+        _GPU_PY_CACHE = cpu_fallback
+        return cpu_fallback
     _GPU_PY_CACHE = ""
     return None
 

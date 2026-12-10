@@ -49,7 +49,7 @@ graph TD
     B -->|NVIDIA GPU + CUDA 11.8| C[CUDAExecutionProvider<br/>Kecepatan: ~0.7s - 1.2s]
     B -->|Non-NVIDIA / CPU Standard| D[CPUExecutionProvider<br/>Kecepatan: ~3.5s - 7.0s]
     
-    C --> E[Resident Service Port 58253]
+    C --> E[Resident Service: loopback port dinamis via endpoint file]
     D --> E
 ```
 
@@ -65,10 +65,12 @@ graph TD
 
 ## 4. Resident Service Worker (`timemark_resident_service.py`)
 Untuk menghindari *cold-start penalty* (loading model berulang yang memakan waktu 15–20 detik per foto):
-- Background resident daemon dijalankan pada `127.0.0.1:58253`.
-- Model PaddleOCR dan sesi ONNX (LaMa FP32/INT8) dimuat sekali ke memori saat startup aplikasi.
+- **Port dinamis, bukan hardcode:** worker bind `127.0.0.1:0` (port dipilih OS) lalu menulis port aktual ke *endpoint file* unik per peluncuran. Ini menghindari port cadangan Windows `58205–58304` (termasuk `58253` lama yang memicu `WinError 10013`). Port dipropagasi ke klien via `SINTELIS_RESIDENT_PORT`; nilai `0` berarti tidak ada worker milik desktop dan klien dilarang jatuh ke `58253`. CLI mandiri tanpa env tetap memakai default `58253` untuk kompatibilitas.
+- **Satu worker per aplikasi:** desktop mengelola worker dengan `_RESIDENT_START_LOCK` — dua pemanggil bersamaan hanya satu `Popen`; worker hidup dipakai ulang (termasuk saat bind/warm-up), child mati dibersihkan lalu di-restart. Worker sehat tidak dimatikan tiap batch.
+- Model PaddleOCR dan sesi ONNX (LaMa FP32/INT8) dimuat sekali ke memori saat startup aplikasi; warm-up kini ditunggu hingga **90 detik** (batas lama 25 detik terlalu pendek).
+- **Status backend berbukti:** `/health` melaporkan `phase` (`warming_up|cuda|cpu|unavailable`), `usable`, `providers`, `warm_inference_ok`, dan `error` dari `session.get_providers()` + hasil warm inference — bukan sekadar daftar provider paket. Runtime dengan CUDA valid diutamakan, CPU tetap fallback. Frontend menampilkan fase nyata (`CUDA aktif` / `CPU aktif` / `Fallback lokal` / `Memanaskan model AI`), tanpa klaim GPU sebelum terkonfirmasi.
 - Komunikasi menggunakan HTTP JSON/Base64 berkecepatan tinggi dengan sinkronisasi `threading.RLock()` re-entrant.
-- **SSD Cache C:**: Model LaMa AI otomatis disalin ke `%LOCALAPPDATA%\Sintelis\models\lama_fp32.onnx` untuk kecepatan baca I/O SSD nvme instan.
+- **SSD Cache C:** Model LaMa AI otomatis disalin ke `%LOCALAPPDATA%\Sintelis\models\lama_fp32.onnx` untuk kecepatan baca I/O SSD nvme instan.
 
 ---
 

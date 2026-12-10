@@ -36,6 +36,9 @@ def run_engine(command, **_):
 
 
 def check_archive_paths():
+    # Port tiruan untuk worker: /health di-patch di bawah, jadi tidak ada bind nyata.
+    original_port = desktop._RESIDENT_DAEMON_PORT
+    desktop._RESIDENT_DAEMON_PORT = 58253
     with tempfile.TemporaryDirectory() as temporary:
         source = Path(temporary) / "Foto bebas"
         target = source / "04_edited_photos"
@@ -56,7 +59,7 @@ def check_archive_paths():
               patch("urllib.request.urlopen", side_effect=get_url),
               patch.object(desktop, "subprocess", SimpleNamespace(Popen=run_engine, PIPE=-1, STDOUT=-2)),
               patch.object(desktop, "make_script_cmd", side_effect=lambda name, args: [name, *args]),
-              patch.object(desktop, "_start_timemark_resident_daemon"),
+              patch.object(desktop, "_start_timemark_resident_daemon", return_value=58253),
               patch.object(desktop, "_log"),
               patch.object(engine, "_daemon_process", return_value=None),
               patch.object(engine, "detect_timemark_via_paddle_ocr",
@@ -133,6 +136,7 @@ def check_archive_paths():
         assert {p.relative_to(source).as_posix() for p in source.rglob("*")
                 if p.is_file() and not p.is_relative_to(target)} == set(relatives)
         assert not (Path(temporary) / "schedule.json").exists() and not (target / "Tim_1").exists()
+    desktop._RESIDENT_DAEMON_PORT = original_port
 
 
 if __name__ == "__main__":

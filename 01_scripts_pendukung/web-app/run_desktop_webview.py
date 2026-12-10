@@ -72,8 +72,23 @@ if not os.path.isdir(ENGINE_DIR):
     ENGINE_DIR = os.path.join(BASE_DIR, "timemark_engine")
 
 def _find_gpu_python():
-    """Find a Python interpreter capable of GPU CUDA acceleration (e.g. Python 3.11 with onnxruntime-gpu)."""
-    # Check if sys.executable already has CUDA
+    """Pilih interpreter AI valid: utamakan yang menawar CUDA, CPU valid sbg fallback.
+
+    Provider yang terpasang hanyalah kemampuan paket; keputusan dipakai untuk
+    memilih runtime, bukan untuk mengklaim GPU di UI.
+    """
+    probe_modules = "import onnxruntime, cv2, numpy"
+    probe_cuda = ("import onnxruntime as ort; "
+                  "assert 'CUDAExecutionProvider' in ort.get_available_providers()")
+
+    def _valid(candidate, cuda_only=False):
+        code = probe_cuda if cuda_only else probe_modules
+        try:
+            return subprocess.run([candidate, "-c", code], capture_output=True, timeout=25).returncode == 0
+        except Exception:
+            return False
+
+    # sys.executable lebih dulu (mode frozen / environment aktif).
     try:
         import onnxruntime as ort
         if "CUDAExecutionProvider" in ort.get_available_providers():
@@ -89,19 +104,19 @@ def _find_gpu_python():
         os.path.join(local_app_data, "Programs", "Python", "Python310", "python.exe") if local_app_data else "",
         r"C:\Python310\python.exe",
     ]
+    cpu_fallback = None
     for c in candidates:
-        if c and os.path.isfile(c):
-            # Pastikan interpreter benar-benar punya modul AI (dulu kandidat pertama
-            # yang ada langsung dipakai walau onnxruntime tidak terpasang).
-            try:
-                probe = subprocess.run([c, "-c", "import onnxruntime, cv2, numpy"],
-                                       capture_output=True, timeout=25)
-                if probe.returncode == 0:
-                    return c
-            except Exception:
-                continue
+        if not c or not os.path.isfile(c):
+            continue
+        if not _valid(c):
+            continue
+        if cpu_fallback is None:
+            cpu_fallback = c
+        if _valid(c, cuda_only=True):
+            return c
+    if cpu_fallback:
+        return cpu_fallback
 
-    # Fallback to py launcher if available
     py_launcher = shutil.which("py")
     if py_launcher:
         return [py_launcher, "-3.11"]
@@ -125,9 +140,26 @@ def make_script_cmd(script_name, script_args):
             return py_runner + [script_path] + script_args
         return [py_runner, script_path] + script_args
 
-_RESIDENT_DAEMON_PORT = 58253
+# Worker resident dikelola desktop sendiri. Port 58253 berada di rentang yang
+# di-reservasi Windows (WinError 10013), jadi worker bind 127.0.0.1:0 dan
+# mempublikasikan port aktual lewat file unik per launch.
+_RESIDENT_DAEMON_PORT = None  # port aktual milik worker desktop; None = belum ada
 _RESIDENT_DAEMON_PROC = None
-_RESIDENT_DAEMON_LOG_FH = None  # V5: handle log daemon, ditutup saat worker dihentikan
+_RESIDENT_DAEMON_LOG_FH = None  # handle log worker, ditutup saat worker dihentikan
+_RESIDENT_ENDPOINT_FILE = os.path.join(
+    tempfile.gettempdir(),
+    f"sintelis_resident_{os.getpid()}_{_DESKTOP_READ_TOKEN[:10]}.port",
+)
+_RESIDENT_START_LOCK = threading.RLock()
+# Status backend berdasarkan bukti health sesi, dikirim ke frontend lewat
+# batch-date-status. Tidak pernah mengklaim GPU sebelum terkonfirmasi.
+_RESIDENT_INFO = {
+    "phase": "idle",     # idle | starting | warming_up | cuda | cpu | unavailable
+    "backend": "unknown",
+    "message": "",
+    "providers": [],
+    "reused": False,
+}
 
 _BATCH_DATE_STATE = {
     "running": False,
@@ -144,84 +176,23 @@ _BATCH_DATE_STATE = {
 _BATCH_DATE_LOCK = threading.Lock()
 _ARCHIVE_WRITE_LOCK = threading.Lock()
 
-def _start_timemark_resident_daemon():
-    """Start background Timemark Resident Worker (LaMa AI on GPU + PaddleOCR in RAM) asynchronously."""
-    global _RESIDENT_DAEMON_PROC, _RESIDENT_DAEMON_LOG_FH
+def _resident_published_port():
+    """Port yang dipublikasikan worker milik desktop sendiri. None bila belum ada."""
     try:
-        import urllib.request
-        try:
-            req = urllib.request.Request(f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/health")
-            with urllib.request.urlopen(req, timeout=1.0) as resp:
-                if resp.status == 200:
-                    msg = f"[Resident Daemon] Worker sudah aktif dan siap di port {_RESIDENT_DAEMON_PORT}."
-                    _log(msg)
-                    pipeline_runner.add_log("success", msg)
-                    return
-        except Exception:
-            msg = f"[Resident Daemon] /health port {_RESIDENT_DAEMON_PORT} tidak aktif — worker akan diluncurkan."
-            _log(msg)
-            pipeline_runner.add_log("info", msg)
-
-        gpu_py = _find_gpu_python()
-        if not gpu_py:
-            gpu_py = sys.executable
-        if isinstance(gpu_py, list):
-            cmd = list(gpu_py)
-        else:
-            cmd = [gpu_py]
-
-        daemon_script = os.path.join(ENGINE_DIR, "timemark_resident_service.py")
-        if not os.path.isfile(daemon_script):
-            _log(f"[Resident Daemon] Script {daemon_script} tidak ditemukan.")
-            return
-
-        cmd.extend([daemon_script, str(_RESIDENT_DAEMON_PORT)])
-        _log(f"[Resident Daemon] Meluncurkan background AI worker: {cmd}")
-
-        # V5: stdout/stderr DEVNULL menyembunyikan traceback saat daemon mati.
-        # Redirect ke logs/resident_daemon.log (append, line-buffered) agar
-        # penyebab kematian tetap terbaca setelah UI di-restart.
-        daemon_log = os.path.join(BASE_DIR, "logs", "resident_daemon.log")
-        try:
-            os.makedirs(os.path.dirname(daemon_log), exist_ok=True)
-            _RESIDENT_DAEMON_LOG_FH = open(daemon_log, "a", encoding="utf-8", buffering=1)
-        except Exception as e:
-            _RESIDENT_DAEMON_LOG_FH = None
-            pipeline_runner.add_log("warn", f"[Resident Daemon] Gagal buka log {daemon_log}: {e}")
-
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-        _RESIDENT_DAEMON_PROC = subprocess.Popen(
-            cmd,
-            stdout=_RESIDENT_DAEMON_LOG_FH if _RESIDENT_DAEMON_LOG_FH else subprocess.DEVNULL,
-            stderr=subprocess.STDOUT,
-            creationflags=creationflags,
-            cwd=BASE_DIR
-        )
-        msg = (f"[Resident Daemon] Worker AI berhasil diluncurkan "
-               f"(PID: {_RESIDENT_DAEMON_PROC.pid}). Log: {daemon_log}")
-        _log(msg)
-        pipeline_runner.add_log("success", msg)
-    except Exception as e:
-        _log(f"[Resident Daemon] Gagal memulai worker: {e}")
-
-def _stop_timemark_resident_daemon():
-    global _RESIDENT_DAEMON_PROC, _RESIDENT_DAEMON_LOG_FH
-    try:
-        import urllib.request
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/shutdown",
-            data=b"{}",
-            headers={"Content-Type": "application/json"}
-        )
-        urllib.request.urlopen(req, timeout=1.0)
+        with open(_RESIDENT_ENDPOINT_FILE, "r", encoding="ascii") as fh:
+            value = int(fh.read().strip())
+        return value if 0 < value < 65536 else None
     except Exception:
-        pass
-    if _RESIDENT_DAEMON_PROC is not None:
-        try:
-            _RESIDENT_DAEMON_PROC.terminate()
-        except Exception:
-            pass
-        _RESIDENT_DAEMON_PROC = None
+        return None
+
+
+def _resident_proc_alive():
+    return _RESIDENT_DAEMON_PROC is not None and _RESIDENT_DAEMON_PROC.poll() is None
+
+
+def _release_resident_worker_handles():
+    """Lepaskan handle worker milik desktop; jangan menyentuh proses user lain."""
+    global _RESIDENT_DAEMON_PROC, _RESIDENT_DAEMON_LOG_FH, _RESIDENT_DAEMON_PORT
     if _RESIDENT_DAEMON_LOG_FH is not None:
         try:
             _RESIDENT_DAEMON_LOG_FH.flush()
@@ -229,6 +200,211 @@ def _stop_timemark_resident_daemon():
         except Exception:
             pass
         _RESIDENT_DAEMON_LOG_FH = None
+    _RESIDENT_DAEMON_PROC = None
+    _RESIDENT_DAEMON_PORT = None
+
+
+def _set_engine_resident_port(port):
+    """Propagasi port ke klien in-process & subprocess.
+
+    Port 0 berarti tidak ada worker milik desktop: klien DILARANG diam-diam
+    kembali ke 58253 (port ter-reservasi Windows).
+    """
+    global _RESIDENT_DAEMON_PORT
+    _RESIDENT_DAEMON_PORT = port if port and port > 0 else None
+    os.environ["SINTELIS_RESIDENT_PORT"] = str(port) if port and port > 0 else "0"
+    try:
+        from timemark_engine import edit_timemark_ide1 as _engine
+        _engine.set_daemon_port(port)
+    except Exception:
+        pass
+    if not port or port <= 0:
+        _RESIDENT_INFO.update(phase="unavailable", backend="unavailable",
+                              message="Worker tidak aktif; fallback lokal.",
+                              providers=[], reused=False)
+
+
+_PHASE_LABELS = {
+    "cuda": "CUDA aktif (terkonfirmasi dari sesi)",
+    "cpu": "CPU aktif (CUDA tidak tersedia)",
+    "warming_up": "Memansaskan model AI",
+    "unavailable": "Backend tidak tersedia",
+    "starting": "Menyiapkan worker AI",
+    "idle": "Worker belum disiapkan",
+}
+
+
+def _sync_resident_info(data):
+    """Ambil fase/pesan dari health worker (bukan dari daftar provider paket)."""
+    phase = data.get("phase") or ("ready" if data.get("ready") else "warming_up")
+    providers = list(data.get("providers") or [])
+    message = _PHASE_LABELS.get(phase, phase)
+    if providers:
+        message += " | providers: " + ", ".join(providers)
+    if data.get("error"):
+        message += f" | alasan: {data['error']}"
+    _RESIDENT_INFO.update(phase=phase, backend=phase, providers=providers, message=message)
+
+
+def _poll_resident_health(port, timeout):
+    """Tunggu health worker milik desktop. Return True bila benar-benar usable.
+
+    Berhenti lebih awal bila child sudah mati; batas 90 detik menampung warm-up
+    CUDA/CPU terukur 47–62 detik (Step 4 memakai batas sama).
+    """
+    if not port:
+        _RESIDENT_INFO.update(phase="unavailable", backend="unavailable",
+                              message="Tidak ada worker milik desktop; fallback lokal.",
+                              providers=[])
+        return False
+    import urllib.request as _ureq
+    deadline = time.time() + max(0.0, timeout)
+    last = None
+    while time.time() < deadline:
+        if not _resident_proc_alive():
+            break
+        try:
+            with _ureq.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as hr:
+                last = json.loads(hr.read().decode("utf-8"))
+            _sync_resident_info(last)
+            phase = last.get("phase")
+            if phase and phase != "warming_up":
+                return bool(last.get("usable", last.get("ready")))
+            if not phase and last.get("ready"):
+                return True
+        except Exception:
+            pass
+        time.sleep(0.5)
+    if last and last.get("phase") == "warming_up":
+        _RESIDENT_INFO.update(phase="warming_up", backend="warming_up",
+                              message="Worker masih memanaskan model; fallback lokal dipakai.")
+    elif not last:
+        _RESIDENT_INFO.update(phase="unavailable", backend="unavailable",
+                              message="Worker tidak merespon; fallback lokal dipakai.")
+    return False
+
+
+def _start_timemark_resident_daemon():
+    """Mulai atau reuse SATU worker resident milik desktop. Return port aktual/None.
+
+    Dua pemanggil simultan hanya memicu satu spawn (lock), dan worker yang masih
+    hidup dipakai ulang walau sedang bind/warm-up.
+    """
+    global _RESIDENT_DAEMON_PROC, _RESIDENT_DAEMON_LOG_FH
+    with _RESIDENT_START_LOCK:
+        if _resident_proc_alive() and _RESIDENT_DAEMON_PORT:
+            msg = (f"[Resident Daemon] Reuse worker PID {_RESIDENT_DAEMON_PROC.pid} "
+                   f"di port {_RESIDENT_DAEMON_PORT}.")
+            _log(msg)
+            pipeline_runner.add_log("info", msg)
+            _RESIDENT_INFO["reused"] = True
+            return _RESIDENT_DAEMON_PORT
+
+        if _RESIDENT_DAEMON_PROC is not None and not _resident_proc_alive():
+            _log(f"[Resident Daemon] Worker PID {_RESIDENT_DAEMON_PROC.pid} sudah mati; akan diganti.")
+        _release_resident_worker_handles()
+        try:
+            os.remove(_RESIDENT_ENDPOINT_FILE)
+        except Exception:
+            pass
+        _set_engine_resident_port(0)
+        _RESIDENT_INFO.update(phase="starting", backend="starting",
+                              message=_PHASE_LABELS["starting"], providers=[], reused=False)
+
+        try:
+            gpu_py = _find_gpu_python()
+            if not gpu_py:
+                gpu_py = sys.executable
+            cmd = list(gpu_py) if isinstance(gpu_py, list) else [gpu_py]
+
+            daemon_script = os.path.join(ENGINE_DIR, "timemark_resident_service.py")
+            if not os.path.isfile(daemon_script):
+                _log(f"[Resident Daemon] Script {daemon_script} tidak ditemukan.")
+                return None
+
+            # 0 = OS memilih port loopback bebas; worker menulis port aktual ke
+            # endpoint file tepat setelah bind, sebelum warm-up dimulai.
+            cmd.extend([daemon_script, "0", _RESIDENT_ENDPOINT_FILE])
+            _log(f"[Resident Daemon] Meluncurkan worker: {cmd}")
+
+            daemon_log = os.path.join(BASE_DIR, "logs", "resident_daemon.log")
+            try:
+                os.makedirs(os.path.dirname(daemon_log), exist_ok=True)
+                _RESIDENT_DAEMON_LOG_FH = open(daemon_log, "a", encoding="utf-8", buffering=1)
+            except Exception as e:
+                _RESIDENT_DAEMON_LOG_FH = None
+                pipeline_runner.add_log("warn", f"[Resident Daemon] Gagal buka log {daemon_log}: {e}")
+
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc = subprocess.Popen(
+                cmd,
+                stdout=_RESIDENT_DAEMON_LOG_FH if _RESIDENT_DAEMON_LOG_FH else subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,
+                creationflags=creationflags,
+                cwd=BASE_DIR,
+            )
+            _RESIDENT_DAEMON_PROC = proc
+
+            deadline = time.time() + 12.0
+            port = None
+            while time.time() < deadline:
+                if proc.poll() is not None:
+                    _log(f"[Resident Daemon] Worker keluar cepat (rc={proc.returncode}).")
+                    break
+                port = _resident_published_port()
+                if port:
+                    break
+                time.sleep(0.1)
+            if not port:
+                _release_resident_worker_handles()
+                _set_engine_resident_port(0)
+                msg = "[Resident Daemon] Worker gagal mempublikasikan port; fallback lokal dipakai."
+                _log(msg)
+                pipeline_runner.add_log("warning", msg)
+                return None
+
+            _set_engine_resident_port(port)
+            msg = (f"[Resident Daemon] Worker diluncurkan (PID: {proc.pid}, port: {port}). "
+                   f"Log: {daemon_log}")
+            _log(msg)
+            pipeline_runner.add_log("success", msg)
+            return port
+        except Exception as e:
+            _release_resident_worker_handles()
+            _set_engine_resident_port(0)
+            _log(f"[Resident Daemon] Gagal memulai worker: {e}")
+            return None
+
+
+def _stop_timemark_resident_daemon():
+    """Hentikan HANYA worker yang dikelola desktop (bukan service milik user)."""
+    global _RESIDENT_DAEMON_PROC
+    with _RESIDENT_START_LOCK:
+        port = _RESIDENT_DAEMON_PORT
+        proc = _RESIDENT_DAEMON_PROC
+        if port:
+            try:
+                import urllib.request
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/shutdown",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json"},
+                )
+                urllib.request.urlopen(req, timeout=1.0)
+            except Exception:
+                pass
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+            except Exception:
+                pass
+        _release_resident_worker_handles()
+        _set_engine_resident_port(0)
+        try:
+            os.remove(_RESIDENT_ENDPOINT_FILE)
+        except Exception:
+            pass
 
 import atexit
 _EXIT_CLEANED = False
@@ -246,12 +422,15 @@ def _cleanup_on_exit():
     _stop_timemark_resident_daemon()
 
 def _try_daemon_process_image(payload, timeout=25.0):
-    """Kirim permintaan /process_image ke Resident Daemon GPU; True bila sukses."""
+    """Kirim /process_image ke worker milik desktop; True bila sukses."""
+    port = _RESIDENT_DAEMON_PORT
+    if not port or not _resident_proc_alive():
+        return False
     try:
         import urllib.request
         endpoint = "process_archive_image" if payload.get("archive") else "process_image"
         d_req = urllib.request.Request(
-            f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/{endpoint}",
+            f"http://127.0.0.1:{port}/{endpoint}",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
@@ -3512,7 +3691,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
         elif parsed.path == "/api/timemark/photos":
             self._handle_timemark_photos(parsed)
         elif parsed.path == "/api/timemark/batch-date-status":
-            self._json({"ok": True, **_BATCH_DATE_STATE})
+            self._json({"ok": True, **_BATCH_DATE_STATE, "resident": dict(_RESIDENT_INFO)})
         elif parsed.path == "/api/fs/tree":
             self._handle_fs_tree(parsed)
         elif parsed.path == "/api/timemark/asset-status":
@@ -6293,24 +6472,33 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json", delete=False) as manifest_file:
                         manifest = Path(manifest_file.name)
                         json.dump(archive_dates, manifest_file, ensure_ascii=False)
-                    _start_timemark_resident_daemon()
-                    import urllib.request as _ureq
-                    _w_deadline = time.time() + 25.0
-                    while time.time() < _w_deadline:
-                        try:
-                            with _ureq.urlopen(f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/health", timeout=1.0) as _hr:
-                                if json.loads(_hr.read().decode("utf-8")).get("ready"):
-                                    break
-                        except Exception:
-                            pass
-                        time.sleep(0.5)
+                    daemon_port = None
+                    if detector in ("paddle_ocr", "lama_ai"):
+                        daemon_port = _start_timemark_resident_daemon()
+                        if daemon_port and not _poll_resident_health(daemon_port, 90.0):
+                            # Worker gagal / warm-up terlalu lama / backend unavailable:
+                            # matikan endpoint agar klien tidak melakukan retry 6 detik.
+                            _set_engine_resident_port(0)
+                            daemon_port = None
+                    else:
+                        _RESIDENT_INFO.update(
+                            phase="unavailable", backend="unavailable",
+                            message=f"Detektor {detector} berjalan lokal; worker tidak dipakai.",
+                            providers=[])
+                    backend_msg = "[Resident Daemon] " + _RESIDENT_INFO["message"]
+                    _log(backend_msg)
+                    pipeline_runner.add_log("info", backend_msg)
 
                     with _BATCH_DATE_LOCK:
                         _BATCH_DATE_STATE["phase"] = "processing"
+                        _BATCH_DATE_STATE["resident"] = dict(_RESIDENT_INFO)
 
                     sub_env = os.environ.copy()
                     sub_env["PYTHONUNBUFFERED"] = "1"
                     sub_env["PYTHONIOENCODING"] = "utf-8"
+                    # Endpoint per-worker diberikan eksplisit. 0 = tidak ada worker
+                    # milik desktop; klien tidak boleh jatuh ke 58253.
+                    sub_env["SINTELIS_RESIDENT_PORT"] = str(daemon_port) if daemon_port else "0"
 
                     cmd_args = [
                         "--input", str(source),
