@@ -2,9 +2,31 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-20 - Selesai (Tahap B/C): Galeri tidak reset setelah klik Hapus
+
+Status: **Task 1 `[x]`; Vite build + `git diff --check` lulus; belum commit.**
+
+- **Gejala/permintaan:** di **Ganti Tanggal Foto**, klik **Hapus** pada kartu mengembalikan galeri ke halaman 1 dan ke atas, padahal foto target dan filter tetap sama.
+- **Akar masalah:** `BatchDateEditorPanel.jsx` memanggil `fetchPhotos(sourceDir, targetDir, true)` setelah `manual-edit` (`eraseBehindBox: true`, `bakeStamp: false`) sukses. `fetchPhotos` menyalakan `loading` (kartu dilepas dari kontainer gulir) dan respons sukses mereset `setCurrentPage(1)`. Respons API sebenarnya sudah membawa `meta[nama file]`, `outputUrl`, `cleanUrl`, `hasClean`, `baked` yang cukup untuk memperbarui satu foto.
+- **Solusi (`BatchDateEditorPanel.jsx`):** gabungkan hasil Hapus ke satu kartu lewat `applyPhotoUpdate`, tanpa scan galeri. Preview memakai gambar bersih terbaru, atau `outputUrl` baru jika `cleanUrl` eksplisit kosong. Tanggal virtual tetap tampil. Refresh modal yang tertunda mempertahankan hasil Hapus yang lebih baru dan menerapkan perubahan modal pada foto lain. Kunci tulis mencegah POST ganda serta simpan drag/modal bertumpuk pada foto yang sama. Indikator **Menghapus…** tetap aktif pada tiap foto hingga prosesnya selesai. Respons dari folder lama diabaikan.
+- **Verifikasi:** build Vite dan `git diff --check` lulus. Chromium dengan 20 folder sintetis: halaman 1 (`scrollTop=4510`) dan halaman 2 (`2258`) tetap pada posisi yang sama; tiap Hapus mengirim satu POST dan nol GET galeri. Preview baru termuat, filter OCR tetap aktif, dan halaman dibatasi saat hasil menyusut. Lulus pula untuk klik ganda, Hapus pada dua foto, konflik drag/modal, gagal dan coba lagi, pergantian folder saat POST tertunda, refresh modal lama, serta scan eksplisit. Fixture sementara dihapus. Backend produksi, foto asli, dan `.exe` belum diuji.
+
+## 2026-12-10 - Selesai (Tahap B/C): Galeri tetap di posisi setelah geser/simpan tanggal
+
+Status: **Task 1 `[x]`; build Vite lulus; fixture browser sementara sudah dihapus; belum commit.**
+
+- **Solusi:** `BatchDateEditorPanel.jsx` mencatat setiap drag sukses sebagai update lokal ber-timestamp (`localPhotoUpdatesRef`). Refresh modal menggabungkan hasil server dengan update lokal yang lebih baru dari awal request, hanya menghapus override yang sudah digantikan respons, dan mempertahankan hasil modal foto lain. Refresh gagal tidak lagi mengosongkan galeri. Halaman dibatasi hanya bila hasil filter menyusut. Drag baru diblokir selama simpan foto yang sama masih berjalan (`savingRef`), sehingga simpan tidak bertumpuk.
+- **Verifikasi:** `npm --prefix 01_scripts_pendukung\web-app run build` lulus. Fixture browser sintetis 20 folder: drag di halaman 1 dan 2 mempertahankan halaman, posisi gulir, dan filter tanpa scan ulang; simpan gagal mengembalikan kotak ke koordinat tersimpan; modal menyegarkan tanpa melepas galeri; refresh gagal mempertahankan galeri lama dengan error; race tahan-GET (modal) + drag foto sama dan foto lain lalu lepaskan respons lama: koordinat terbaru tetap tampil, hasil modal foto lain ikut diterapkan; dua drag beruntun pada foto yang sama hanya menghasilkan satu simpan; scan ulang memakai koordinat tersimpan.
+- **Batas bukti:** fixture sintetis tanpa backend/DB dan tanpa file foto asli; angka uji bukan performa produksi. Tidak ada build biner.
+
+## 2026-12-10 - Analisis (Tahap A): Galeri reset setelah posisi tanggal digeser
+
+- Setelah drag pada kartu di **Ganti Tanggal Foto**, pengguna harus menggulir lagi untuk menemukan foto yang diedit. Simpan sukses memanggil `fetchPhotos`; `loading` melepas kartu dari kontainer gulir, lalu `setCurrentPage(1)` mereset halaman. Simpan dari modal memakai alur refresh penuh yang sama.
+- Rencana di `PLAN.md`: perbarui satu foto dari respons simpan drag; untuk modal, segarkan hasil tanpa mengganti halaman atau melepas galeri. Belum ada perubahan kode.
+
 ## 2026-12-10 - Eksekusi (Tahap B/C selesai): Resident LaMa reuse, port dinamis, status backend berbukti
 
-Status: **Task 1 & 2 `[x]`; belum di-commit; build biner tidak dijalankan.**
+Status: **Task 1 & 2 `[x]`; commit `16cd887`; build biner tidak dijalankan.**
 
 - **Task 1 — port sehat & satu worker:** `run_desktop_webview.py` kini mengelola worker sendiri dengan `_RESIDENT_START_LOCK`: dua pemanggil bersamaan hanya satu `Popen`, worker hidup dipakai ulang (termasuk saat bind/warm-up), child mati dibersihkan lalu di-restart. Worker bind `127.0.0.1:0` dan menulis port aktual ke endpoint file unik per launch (atomik, sebelum warm-up). Endpoint dipropagasi lewat `SINTELIS_RESIDENT_PORT` + `set_daemon_port()` ke Step 4, Fast Update, edit manual, dan batch. Nilai `0` = tidak ada worker milik desktop, sehingga klien DILARANG jatuh ke `58253`. CLI mandiri tanpa env tetap memakai default lama. Hanya worker yang diluncurkan desktop yang di-shutdown.
 - **Task 2 — kecepatan & bukti backend:** interpreter AI dipilih dengan memprioritaskan kandidat valid yang benar-benar menawar CUDA, CPU valid jadi fallback. `/health` melaporkan `phase` (`warming_up|cuda|cpu|unavailable`), `usable`, dan `providers` dari `session.get_providers()` + hasil warm inference — bukan dari daftar provider paket. Batch menunggu warm-up hingga 90 detik (menggantikan 25 detik), berhenti lebih awal bila child mati atau detector lokal; worker sehat tidak dimatikan tiap batch. Frontend menampilkan fase nyata (`CUDA aktif` / `CPU aktif` / `Fallback lokal` / `Memanaskan model AI`) tanpa klaim GPU sebelum terkonfirmasi.

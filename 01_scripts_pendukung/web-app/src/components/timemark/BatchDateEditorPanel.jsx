@@ -4,6 +4,9 @@ import { MASTER_CATEGORIES, CATEGORY_LABEL_MAP, normalizeCategory } from '../../
 const DAYS_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 const MONTHS_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
+// Kunci path relatif foto (pemisah '/' tanpa garis miring di ujung).
+const normalizePathKey = (s) => String(s || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+
 function formatDateIndo(dateStr) {
   if (!dateStr) return '';
   const parts = dateStr.split('-');
@@ -29,6 +32,7 @@ function BatchTimemarkEditorModal({
   targetDir,
   batchDateText,
   defaultDetector = 'paddle_ocr',
+  writeLocks,
   onSaved
 }) {
   if (!isOpen || !asset || !photo) return null;
@@ -109,6 +113,12 @@ function BatchTimemarkEditorModal({
       setErrorMsg('Folder tujuan penyimpanan belum ditentukan!');
       return;
     }
+    const lockKey = normalizePathKey(`${asset.relDir}/${photo.name}`);
+    if (writeLocks?.current?.has(lockKey)) {
+      setErrorMsg('Foto ini sedang diproses aksi lain (Hapus/simpan). Tunggu sebentar lalu coba lagi.');
+      return;
+    }
+    writeLocks?.current?.set(lockKey, 'save');
 
     setSaving(true);
     setErrorMsg('');
@@ -151,6 +161,7 @@ function BatchTimemarkEditorModal({
       setErrorMsg(err.message || 'Terjadi kesalahan sistem saat menyimpan');
     } finally {
       setSaving(false);
+      writeLocks?.current?.delete(lockKey);
     }
   };
 
@@ -553,6 +564,7 @@ function InlineTimemarkBox({
   targetDir,
   activeDetector = 'paddle_ocr',
   lastTimemarkPos,
+  writeLocks,
   onPosChange,
   onSaved,
   onOpenModal
@@ -571,6 +583,7 @@ function InlineTimemarkBox({
   const [dragging, setDragging] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
+  const savingRef = useRef(false); // cegah simpan drag bertumpuk pada foto yang sama
 
   useEffect(() => {
     let nextPos;
@@ -597,6 +610,9 @@ function InlineTimemarkBox({
 
   const handlePointerDown = (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const lockKey = normalizePathKey(targetKey || `${asset.relDir}/${photoName}`);
+    if (savingRef.current) return;
+    if (writeLocks?.current?.has(lockKey)) return; // foto sedang ditulis aksi lain
     e.stopPropagation();
     e.preventDefault();
 
@@ -649,6 +665,7 @@ function InlineTimemarkBox({
         return;
       }
 
+      const previousPos = { x: pos.x, y: pos.y };
       setPos({ x: lastNormX, y: lastNormY });
       if (boxRef.current) {
         boxRef.current.style.left = `${(lastNormX / 300) * 100}%`;
@@ -659,6 +676,18 @@ function InlineTimemarkBox({
       }
 
       const dateText = meta.dateText || asset.targetDateText || '';
+      if (writeLocks?.current?.has(lockKey)) {
+        // Aksi tulis lain mulai saat drag berjalan: batalkan tanpa POST bertumpuk.
+        setPos(previousPos);
+        if (boxRef.current) {
+          boxRef.current.style.left = `${(previousPos.x / 300) * 100}%`;
+          boxRef.current.style.top = `${(previousPos.y / 300) * 100}%`;
+        }
+        if (onPosChange) onPosChange(targetKey, previousPos);
+        return;
+      }
+      writeLocks?.current?.set(lockKey, 'save');
+      savingRef.current = true;
       setSaving(true);
       try {
         const rawRelPath = targetKey || `${asset.relDir}/${photoName}`;
@@ -680,15 +709,39 @@ function InlineTimemarkBox({
           })
         });
         const data = await res.json();
-        if (res.ok && data.ok) {
-          setSavedFlash(true);
-          setTimeout(() => setSavedFlash(false), 1200);
-          if (onSaved) onSaved({ targetKey: rawRelPath, xPos: lastNormX, yPos: lastNormY, dateText });
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || 'Gagal menyimpan posisi timemark');
+        }
+        setSavedFlash(true);
+        setTimeout(() => setSavedFlash(false), 1200);
+        // Tidak scan ulang: kirim metadata dari respons agar kartu memakai koordinat tersimpan.
+        if (onSaved) {
+          onSaved({
+            ok: true,
+            targetKey: rawRelPath,
+            xPos: lastNormX,
+            yPos: lastNormY,
+            dateText,
+            sourceDir,
+            targetDir,
+            response: data
+          });
         }
       } catch (err) {
         console.error('Error saving inline box pos:', err);
+        // Posisi gagal disimpan harus kembali ke koordinat tersimpan, bukan tampil sebagai sukses.
+        setSavedFlash(false);
+        setPos(previousPos);
+        if (boxRef.current) {
+          boxRef.current.style.left = `${(previousPos.x / 300) * 100}%`;
+          boxRef.current.style.top = `${(previousPos.y / 300) * 100}%`;
+        }
+        if (onPosChange) onPosChange(targetKey, previousPos);
+        if (onSaved) onSaved({ ok: false, targetKey, sourceDir, targetDir });
       } finally {
+        savingRef.current = false;
         setSaving(false);
+        writeLocks?.current?.delete(lockKey);
       }
     };
 
@@ -800,17 +853,116 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   const [previewPhoto, setPreviewPhoto] = useState(null); // { url, name, title }
   const [editingModal, setEditingModal] = useState(null); // { asset, photo }
   const [photoViewOverrides, setPhotoViewOverrides] = useState({}); // { [coordKey]: 'edited' | 'raw' }
+  const [erasingKeys, setErasingKeys] = useState({}); // { [coordKey]: true } foto yang sedang dihapus (bisa bersamaan)
+  const setErasingFor = (tKey, on) => {
+    setErasingKeys(prev => {
+      if (Boolean(prev[tKey]) === on) return prev;
+      const next = { ...prev };
+      if (on) next[tKey] = true;
+      else delete next[tKey];
+      return next;
+    });
+  };
 
   // Peta Koordinat Lokal Per-Foto Terkunci (Mencegah Foto 0 Terpengaruh Foto 50/100)
   const [photoCoordsMap, setPhotoCoordsMap] = useState({});
+  // Sumber kebenaran lokal dengan waktu simpan; dipakai agar respons refresh lama tidak menimpa drag yang lebih baru.
+  const localPhotoUpdatesRef = useRef({}); // { [key]: { x, y, ts, dateText?, meta?, outputUrl?, cleanUrl? } }
+  // Kunci tulis per foto (path -> 'save' | 'erase'): cegah Hapus ganda dan simpan drag/modal bertumpuk.
+  const photoWriteLocksRef = useRef(new Map());
 
   const updatePhotoLocalPos = (tKey, coords) => {
     if (!tKey || !coords) return;
     const norm = tKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const upd = { ...coords, ts: Date.now() };
+    localPhotoUpdatesRef.current[tKey] = upd;
+    localPhotoUpdatesRef.current[norm] = upd;
     setPhotoCoordsMap(prev => ({
       ...prev,
-      [tKey]: { ...coords, ts: Date.now() },
-      [norm]: { ...coords, ts: Date.now() }
+      [tKey]: { ...coords, ts: upd.ts },
+      [norm]: { ...coords, ts: upd.ts }
+    }));
+  };
+
+  // Guard race: identitas galeri aktif dan nomor permintaan terbaru.
+  const galleryIdentityRef = useRef(`${sourceDir}|||${targetDir}`);
+  useEffect(() => {
+    galleryIdentityRef.current = `${sourceDir}|||${targetDir}`;
+  }, [sourceDir, targetDir]);
+  const gallerySeqRef = useRef(0); // semua pembaruan isi galeri
+  const scanSeqRef = useRef(0); // hanya scan eksplisit yang menguasai state loading
+
+  const normalizeRel = normalizePathKey;
+
+  // Gabungkan pembaruan lokal satu foto (drag/Hapus) ke objek foto dari galeri.
+  const applyPhotoUpdate = (p, upd) => {
+    if (!upd) return p;
+    const base = p.outputMeta || p.meta || {};
+    const xNum = Number(upd.x);
+    const yNum = Number(upd.y);
+    const merged = {
+      ...base,
+      ...(upd.meta || {}),
+      ...(Number.isFinite(xNum) ? { xPos: xNum } : {}),
+      ...(Number.isFinite(yNum) ? { yPos: yNum } : {}),
+      ...(upd.dateText ? { dateText: upd.dateText } : {}),
+      ...(upd.baked !== undefined && upd.baked !== null ? { baked: upd.baked } : {}),
+      updatedAt: upd.updatedAt || base.updatedAt || new Date().toISOString()
+    };
+    const next = {
+      ...p,
+      meta: merged,
+      outputMeta: merged
+    };
+    // Bedakan properti tidak diberikan (pertahankan nilai kartu) vs eksplisit null dari server.
+    if ('outputUrl' in upd) {
+      next.outputUrl = upd.outputUrl || null;
+      if (upd.outputUrl) next.hasOutput = true;
+    }
+    if ('cleanUrl' in upd) next.cleanUrl = upd.cleanUrl || null;
+    if ('hasClean' in upd) next.hasClean = Boolean(upd.hasClean);
+    return next;
+  };
+
+  // Drag sukses: gabungkan metadata satu foto dari respons tanpa scan ulang atau reset halaman.
+  const applyInlineSaveResult = (result) => {
+    if (!result) return;
+    if (result.sourceDir !== undefined &&
+        `${result.sourceDir}|||${result.targetDir}` !== galleryIdentityRef.current) {
+      return; // folder berganti ketika simpan masih berjalan
+    }
+    if (!result.ok) {
+      setFeedback({ type: 'error', text: 'Gagal menyimpan posisi timemark. Posisi belum tersimpan.' });
+      return;
+    }
+    const parts = normalizeRel(result.targetKey).split('/').filter(Boolean);
+    const fname = parts[parts.length - 1];
+    const relDir = parts.slice(0, -1).join('/');
+    if (!fname) return;
+    const respMeta = (result.response && result.response.meta && result.response.meta[fname]) || {};
+    const xPos = Number.isFinite(Number(result.xPos)) ? Number(result.xPos) : null;
+    const yPos = Number.isFinite(Number(result.yPos)) ? Number(result.yPos) : null;
+    const resp = result.response || {};
+    const upd = {
+      ts: Date.now(),
+      meta: respMeta,
+      updatedAt: respMeta.updatedAt,
+      ...(xPos !== null ? { x: xPos } : {}),
+      ...(yPos !== null ? { y: yPos } : {}),
+      ...(result.dateText ? { dateText: result.dateText } : {}),
+      // Hanya bawa properti yang benar-benar ada di respons; nilai null tetap dihormati.
+      ...('outputUrl' in resp ? { outputUrl: resp.outputUrl } : {}),
+      ...('cleanUrl' in resp ? { cleanUrl: resp.cleanUrl } : {}),
+      ...('hasClean' in resp ? { hasClean: resp.hasClean } : {}),
+      ...('baked' in resp ? { baked: resp.baked } : {})
+    };
+    localPhotoUpdatesRef.current[`${relDir}/${fname}`] = upd;
+    setAssets(prev => prev.map(a => {
+      if (normalizeRel(a.relDir) !== relDir) return a;
+      return {
+        ...a,
+        photos: (a.photos || []).map(p => (p.name === fname ? applyPhotoUpdate(p, upd) : p))
+      };
     }));
   };
 
@@ -882,6 +1034,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
       setFeedback({ type: 'error', text: 'Harap masukkan jalur folder sumber foto.' });
       return;
     }
+    const gSeq = ++gallerySeqRef.current;
+    const sSeq = ++scanSeqRef.current;
     setLoading(true);
     setFeedback(null);
     try {
@@ -889,6 +1043,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
       const refreshParam = forceRefresh ? '&refresh=1' : '';
       const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(dir.trim())}&deep=1&archive=1${targetParam}${refreshParam}`);
       const data = await res.json();
+      if (gSeq !== gallerySeqRef.current) return; // scan lama tidak boleh menimpa folder baru
       if (res.ok) {
         if (data.resolvedPath && data.resolvedPath !== dir) {
           setSourceDir(data.resolvedPath);
@@ -915,9 +1070,60 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         setFeedback({ type: 'error', text: data.error || 'Gagal membaca berkas foto dari folder sumber.' });
       }
     } catch (err) {
-      setFeedback({ type: 'error', text: 'Koneksi gagal: ' + err.message });
+      if (gSeq === gallerySeqRef.current) {
+        setFeedback({ type: 'error', text: 'Koneksi gagal: ' + err.message });
+      }
     } finally {
-      setLoading(false);
+      if (sSeq === scanSeqRef.current) setLoading(false);
+    }
+  };
+
+  // Segarkan hasil simpan modal tanpa melepas galeri dari kontainer gulir.
+  // Galeri lama dipertahankan bila refresh gagal; halaman aktif tidak di-reset.
+  const refreshAssetsSoft = async (dirToFetch, targetDirToFetch, clearLocal = false) => {
+    const dir = dirToFetch ?? sourceDir;
+    const tDir = targetDirToFetch ?? targetDir;
+    if (!dir || !dir.trim()) return;
+    const gSeq = ++gallerySeqRef.current;
+    const startedAt = Date.now();
+    try {
+      const targetParam = tDir ? `&targetFolder=${encodeURIComponent(tDir.trim())}` : '';
+      const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(dir.trim())}&deep=1&archive=1${targetParam}&refresh=1`);
+      const data = await res.json();
+      if (gSeq !== gallerySeqRef.current) return; // folder/scan baru sudah berjalan
+      if (`${dir}|||${tDir}` !== galleryIdentityRef.current) return; // folder berganti saat refresh berjalan
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: data.error || 'Gagal menyegarkan galeri setelah menyimpan.' });
+        return; // pertahankan galeri lama
+      }
+      // Hanya update lokal yang lebih baru dari awal refresh yang boleh menang.
+      const newer = {};
+      Object.entries(localPhotoUpdatesRef.current).forEach(([k, upd]) => {
+        if (upd && upd.ts >= startedAt) newer[k] = upd;
+      });
+      localPhotoUpdatesRef.current = newer;
+      const assetList = (data.assets || []).map(a => ({
+        ...a,
+        photos: (a.photos || []).map(p =>
+          applyPhotoUpdate(p, newer[`${normalizeRel(a.relDir)}/${p.name}`])
+        )
+      }));
+      setAssets(assetList);
+      if (clearLocal) {
+        const refreshedKeys = new Set();
+        assetList.forEach(a => (a.photos || []).forEach(p => refreshedKeys.add(normalizeRel(`${a.relDir}/${p.name}`))));
+        setPhotoViewOverrides(prev => Object.fromEntries(
+          Object.entries(prev).filter(([k]) => !refreshedKeys.has(normalizeRel(k)))
+        ));
+        setPhotoCoordsMap(Object.fromEntries(
+          Object.entries(newer).map(([k, u]) => [k, { x: u.x, y: u.y, ts: u.ts }])
+        ));
+      }
+      setFeedback({ type: 'success', text: data.message || `Berhasil menyegarkan ${assetList.length} folder aset foto.` });
+    } catch (err) {
+      if (gSeq === gallerySeqRef.current) {
+        setFeedback({ type: 'error', text: 'Gagal menyegarkan galeri: ' + err.message });
+      }
     }
   };
 
@@ -973,6 +1179,12 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   }, [selectedStation, selectedCategory, searchQuery]);
 
   const totalPages = Math.ceil(filteredAssets.length / (pageSize || 1)) || 1;
+
+  // Batasi halaman bila hasil filter/refresh menyusut (termasuk perubahan status OCR).
+  useEffect(() => {
+    setCurrentPage(p => Math.min(p, totalPages));
+  }, [totalPages]);
+
   const paginatedAssets = useMemo(() => {
     if (pageSize === 0) return filteredAssets;
     const start = (currentPage - 1) * pageSize;
@@ -1241,15 +1453,26 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     }
   };
 
-  // Hapus objek/tanggal lama di belakang posisi kotak langsung dari kartu per foto (LaMa GPU)
+  // Hapus objek/tanggal lama di belakang posisi kotak langsung dari kartu per foto (LaMa GPU).
+  // Hasil diterapkan per foto dari respons API: tanpa scan galeri, halaman/gulir/filter tetap.
   const handleEraseBehindCard = async (asset, photo) => {
     if (!sourceDir || !targetDir) return;
     const tKey = `${asset.relDir}/${photo.name}`;
+    const lockKey = normalizeRel(tKey);
+    const lockOwner = photoWriteLocksRef.current.get(lockKey);
+    if (lockOwner === 'erase') return; // cegah POST Hapus ganda
+    if (lockOwner) {
+      setFeedback({ type: 'error', text: 'Foto ini sedang menyimpan perubahan lain. Tunggu sebentar lalu coba lagi.' });
+      return;
+    }
+    const identity = `${sourceDir}|||${targetDir}`;
     const localCoord = photoCoordsMap[tKey];
     const meta = photo.outputMeta || photo.meta || {};
     const xPos = localCoord?.x ?? meta.xPos ?? 14;
     const yPos = localCoord?.y ?? meta.yPos ?? 220;
     const effText = meta.dateText || dateText || '';
+    photoWriteLocksRef.current.set(lockKey, 'erase');
+    setErasingFor(tKey, true);
     try {
       const res = await fetch('/api/timemark/manual-edit', {
         method: 'POST',
@@ -1257,7 +1480,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         body: JSON.stringify({
           sourceDir,
           targetDir,
-          rawRelPath: `${asset.relDir}/${photo.name}`,
+          rawRelPath: tKey,
           archive: true,
           dateText: effText,
           xPos: Number(xPos),
@@ -1269,14 +1492,44 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         })
       });
       const data = await res.json();
+      if (identity !== galleryIdentityRef.current) return; // folder berganti saat POST tertunda
       if (res.ok && data.ok) {
+        const parts = lockKey.split('/').filter(Boolean);
+        const fname = parts[parts.length - 1];
+        const relDir = parts.slice(0, -1).join('/');
+        if (!fname) return;
+        const respMeta = (data.meta && data.meta[fname]) || {};
+        const upd = {
+          x: Number(respMeta.xPos ?? xPos),
+          y: Number(respMeta.yPos ?? yPos),
+          ts: Date.now(),
+          dateText: respMeta.dateText || effText,
+          meta: respMeta,
+          updatedAt: respMeta.updatedAt,
+          outputUrl: data.outputUrl || null,
+          cleanUrl: data.cleanUrl || null,
+          hasClean: data.hasClean,
+          baked: data.baked
+        };
+        localPhotoUpdatesRef.current[`${relDir}/${fname}`] = upd;
+        setAssets(prev => prev.map(a => {
+          if (normalizeRel(a.relDir) !== relDir) return a;
+          return {
+            ...a,
+            photos: (a.photos || []).map(p => (p.name === fname ? applyPhotoUpdate(p, upd) : p))
+          };
+        }));
         setFeedback({ type: 'success', text: `🧹 Berhasil menghapus area belakang tanggal pada ${asset.detail || asset.identifier}/${photo.name}!` });
-        fetchPhotos(sourceDir, targetDir, true);
       } else {
         setFeedback({ type: 'error', text: data.error || 'Gagal menghapus area tanggal.' });
       }
     } catch (err) {
-      setFeedback({ type: 'error', text: 'Galat hapus LaMa GPU: ' + err.message });
+      if (identity === galleryIdentityRef.current) {
+        setFeedback({ type: 'error', text: 'Galat hapus LaMa GPU: ' + err.message });
+      }
+    } finally {
+      if (photoWriteLocksRef.current.get(lockKey) === 'erase') photoWriteLocksRef.current.delete(lockKey);
+      setErasingFor(tKey, false);
     }
   };
 
@@ -2092,11 +2345,12 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                                     targetDir={targetDir}
                                     activeDetector={detector}
                                     lastTimemarkPos={lastTimemarkPos}
+                                    writeLocks={photoWriteLocksRef}
                                     onPosChange={(k, c) => {
                                       updatePhotoLocalPos(k, c);
                                       updateLastTimemarkPos(c);
                                     }}
-                                    onSaved={() => fetchPhotos(sourceDir, targetDir)}
+                                    onSaved={applyInlineSaveResult}
                                     onOpenModal={() => setEditingModal({ asset, photo: p })}
                                   />
                                 </div>
@@ -2186,11 +2440,11 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                               <button
                                 type="button"
                                 onClick={() => handleEraseBehindCard(asset, p)}
-                                disabled={!hasOut}
-                                style={{ padding: '0.35rem 0.5rem', background: 'rgba(239, 68, 68, 0.16)', color: hasOut ? '#fca5a5' : '#64748b', border: '1px solid rgba(239, 68, 68, 0.45)', borderRadius: '6px', cursor: hasOut ? 'pointer' : 'not-allowed', fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
+                                disabled={!hasOut || Boolean(erasingKeys[coordKey])}
+                                style={{ padding: '0.35rem 0.5rem', background: 'rgba(239, 68, 68, 0.16)', color: hasOut ? '#fca5a5' : '#64748b', border: '1px solid rgba(239, 68, 68, 0.45)', borderRadius: '6px', cursor: hasOut && !erasingKeys[coordKey] ? 'pointer' : 'not-allowed', fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
                                 title="Hapus tanggal/objek lama di belakang posisi kotak ini pakai LaMa GPU"
                               >
-                                🧹 Hapus
+                                {erasingKeys[coordKey] ? '⏳ Menghapus...' : '🧹 Hapus'}
                               </button>
                               <button
                                 type="button"
@@ -2627,11 +2881,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           targetDir={targetDir}
           batchDateText={dateText}
           defaultDetector={detector}
-          onSaved={() => {
-            setPhotoViewOverrides({});
-            setPhotoCoordsMap({});
-            fetchPhotos(sourceDir, targetDir, true);
-          }}
+          writeLocks={photoWriteLocksRef}
+          onSaved={() => refreshAssetsSoft(sourceDir, targetDir, true)}
         />
       )}
 
