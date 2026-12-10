@@ -166,7 +166,7 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
             res["duration_sec"] = round(dt, 4)
             self._json(res)
 
-        elif self.path == "/process_image":
+        elif self.path in ("/process_image", "/process_archive_image"):
             # Endpoint proses foto lengkap (LaMa GPU inpainting + in-memory OCR ~1.0 detik)
             if not _READY.is_set():
                 self._not_ready()
@@ -212,7 +212,8 @@ class ResidentRequestHandler(BaseHTTPRequestHandler):
                     precomputed_box=precomputed_box,
                     precomputed_stage=precomputed_stage,
                     precomputed_full_box=precomputed_full_box,
-                    bake_stamp=bake_stamp
+                    bake_stamp=bake_stamp,
+                    archive=self.path == "/process_archive_image",
                 )
                 dt = time.perf_counter() - t0
                 self._json({

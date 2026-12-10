@@ -3,6 +3,7 @@
 // =============================================================================
 
 import * as pdfjs from 'pdfjs-dist';
+import { readPdfFile } from './fsHandler';
 
 // Lazy-load Tesseract.js — hanya saat fallback OCR dibutuhkan
 let _Tesseract = null;
@@ -167,6 +168,12 @@ export async function computeSha256(arrayBuffer) {
   return (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16) + '_' + bytes.length;
 }
 
+export async function hashFile(file) {
+  const source = await readPdfFile(file);
+  const buffer = await source.arrayBuffer();
+  return computeSha256(buffer);
+}
+
 /**
  * Ekstrak layer teks digital langsung dari PDF (halaman 1) via PDF.js.
  * @param {ArrayBuffer} arrayBuffer
@@ -224,7 +231,8 @@ export async function processSingleFile(file, detectFn) {
   }
 
   try {
-    const arrayBuffer = file._arrayBuffer || await file.arrayBuffer();
+    const sourceFile = await readPdfFile(file);
+    const arrayBuffer = file._arrayBuffer || await sourceFile.arrayBuffer();
 
     // 1. Prioritaskan ekstraksi digital text layer langsung (jauh lebih cepat & 100% akurat)
     let textCrop = '';
@@ -259,12 +267,9 @@ export async function processSingleFile(file, detectFn) {
     const prefixPeriode = `${thnAngka}-${blnAngka}`;
 
     const { kode, kategori, assets } = detectFn(textFlat, textCrop, nameOnly);
-    const safeBytes = (arrayBuffer && arrayBuffer.byteLength > 0) ? arrayBuffer : await file.arrayBuffer();
-
     return {
       status: 'success',
       filename: fname,
-      fileBytes: safeBytes,
       kode,
       kategori,
       assets,

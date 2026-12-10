@@ -1986,7 +1986,7 @@ _DAEMON_DISABLED = False
 _DAEMON_STATS = {"ok": 0, "fallback": 0}
 
 
-def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None, bake_stamp: bool = False) -> str | None:
+def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_override, x_override, consensus_gy1, is_collage, detector: str, ignore_manual: bool, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None, bake_stamp: bool = False, archive: bool = False) -> str | None:
     """Proses 1 foto lewat resident daemon (session CUDA sudah warm). None = harus jalan lokal."""
     global _DAEMON_DISABLED
     if _DAEMON_DISABLED:
@@ -2018,7 +2018,8 @@ def _daemon_process(image_path: Path, output_path: Path, timemark_text: str, y_o
     deadline = time.time() + 6.0
     while True:
         try:
-            status, res = _daemon_post("/process_image", payload, timeout=180.0)
+            endpoint = "/process_archive_image" if archive else "/process_image"
+            status, res = _daemon_post(endpoint, payload, timeout=180.0)
         except Exception as e:
             if time.time() < deadline:
                 time.sleep(0.5)
@@ -2086,11 +2087,13 @@ def _snap_ocr_left_margin(p_box, w: int):
 
 
 # ─── Process Single Image ───
-def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None, bake_stamp: bool = False) -> str:
+def process_image(image_path: Path, output_path: Path, timemark_text: str, y_override: int | None = None, x_override: int | None = None, schedule_lookup=None, asset_key=None, consensus_gy1: int | None = None, is_collage: bool = False, detector: str = "paddle_ocr", ignore_manual: bool = False, erase_behind_box: bool = False, precomputed_box=None, precomputed_stage=None, precomputed_full_box=None, bake_stamp: bool = False, archive: bool = False) -> str:
     global CURRENT_DETECTOR
     image_path = Path(image_path)
     output_path = Path(output_path)
-    actual_input_path = _resolve_cropped_temp_path(image_path)
+    actual_input_path = image_path if archive else _resolve_cropped_temp_path(image_path)
+    clean_stem = output_path.name if archive and output_path.suffix.lower() != ".jpg" else output_path.stem
+    clean_path = output_path.with_name(f"{clean_stem}.clean.jpg")
 
     img_orig = Image.open(actual_input_path).convert("RGB")
     w, h = img_orig.size
@@ -2133,7 +2136,6 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 print(f"  │   ├── [WARN] Fallback diffuse_fill gagal: {e_diff}", flush=True)
                 arr_clean = arr_orig.copy()
 
-        clean_path = output_path.parent / (output_path.stem + ".clean.jpg")
         clean_path.parent.mkdir(parents=True, exist_ok=True)
         img_clean = Image.fromarray(arr_clean)
         img_clean.save(clean_path, quality=95, subsampling=0)
@@ -2143,6 +2145,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         if bake_stamp and timemark_text:
             img_baked = draw_textbox(img_clean, (ex1, ey1, ex2, ey2), timemark_text, no_bg=True)
             img_baked.save(output_path, quality=95, subsampling=0)
+        elif archive and output_path.suffix.lower() == ".png":
+            img_clean.save(output_path)
         elif clean_path != output_path:
             shutil.copy2(clean_path, output_path)
         else:
@@ -2219,9 +2223,10 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         stage = "stage_0_override"
         initial_box, initial_stage = box, stage
         # Simpan/perbarui koordinat manual ke .txt di folder sumber agar menjadi stok foto permanen
-        _write_yolo_label(image_path, (w, h), box)
-        if actual_input_path != image_path:
-            _write_yolo_label(actual_input_path, (w, h), box)
+        if not archive:
+            _write_yolo_label(image_path, (w, h), box)
+            if actual_input_path != image_path:
+                _write_yolo_label(actual_input_path, (w, h), box)
 
     # Prioritas 2: Deteksi otomatis (Google Vision / PaddleOCR)
     else:
@@ -2254,7 +2259,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 else:
                     # OCR gagal → konsensus saudara HANYA dari data tervalidasi (03/04).
                     # Tidak ada asumsi urutan 0 → 100 → 50.
-                    sibling_box = _find_valid_sibling_box(
+                    sibling_box = None if archive else _find_valid_sibling_box(
                         image_path, actual_input_path, output_path, w, h)
                     if sibling_box is not None:
                         initial_box, initial_stage = sibling_box, "stage_consensus_sibling"
@@ -2294,7 +2299,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         sys.exit(42)
                 else:
                     # Cek konsensus koordinat saudara yang benar-benar valid (03/04).
-                    sibling_box = _find_valid_sibling_box(
+                    sibling_box = None if archive else _find_valid_sibling_box(
                         image_path, actual_input_path, output_path, w, h)
                     if sibling_box is not None:
                         initial_box = sibling_box
@@ -2311,7 +2316,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         box, stage = initial_box, initial_stage
         # Simpan hasil deteksi ke 0.txt / 50.txt / 100.txt hanya untuk deteksi langsung
         # atau manual override. stage_consensus_sibling dilarang menulis .txt palsu (C3).
-        if stage not in ("stage_fallback", "stage_consensus_sibling") and box is not None:
+        if not archive and stage not in ("stage_fallback", "stage_consensus_sibling") and box is not None:
             _write_yolo_label(image_path, (w, h), box)
 
     detector_meta = {
@@ -2323,12 +2328,14 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
 
     # ── Fallback: no date detected → copy as-is, no edit (only for non-cropped photos) ──
     if stage == "stage_fallback" and (ocr_failed or (not is_collage and actual_input_path == image_path)):
+        flag_path = output_path.with_suffix(output_path.suffix + ".unedited")
+        if archive and output_path.is_file() and not flag_path.exists():
+            return "stage_fallback_skipped"  # Pertahankan hasil edit sebelumnya saat OCR ulang gagal.
         output_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(actual_input_path, output_path)
         if y_override is not None or x_override is not None:
             output_path.with_suffix(output_path.suffix + ".detector.json").write_text(json.dumps(detector_meta), encoding="utf-8")
         # Flag file: per-photo marker for merge step
-        flag_path = output_path.with_suffix(output_path.suffix + ".unedited")
         flag_path.write_text("")
         try:
             meta_path = output_path.parent / "meta.json"
@@ -2349,12 +2356,14 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 ocr_failed or eff_detector in ("paddle_ocr", "lama_ai", "timpa_tanggal", "google_vision"))
             # .clean.jpg usang jangan sampai disangka clean base yang valid.
             try:
-                stale_clean = output_path.parent / (pname.replace(".jpg", "") + ".clean.jpg")
+                stale_clean = clean_path if archive else output_path.parent / (pname.replace(".jpg", "") + ".clean.jpg")
                 if stale_clean.is_file():
                     stale_clean.unlink()
             except Exception:
                 pass
             folder_meta[pname]["detector"] = eff_detector if eff_detector in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal") else "paddle_ocr"
+            if archive:
+                folder_meta[pname]["baked"] = False
             folder_meta[pname]["dateText"] = timemark_text
             folder_meta[pname]["updatedAt"] = datetime.now().isoformat()
             folder_meta[pname]["xPos"] = 14
@@ -2390,9 +2399,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
     x2 = min(w, x1 + box_w)
     box = (x1, y1, x2, y2)
 
-    clean_path = output_path.parent / (output_path.stem + ".clean.jpg")
-    if not clean_path.exists() and image_path is not None:
-        cand_c = image_path.parent / (image_path.stem + ".clean.jpg")
+    if not archive and not clean_path.exists() and image_path is not None:
+        cand_c = image_path.with_name(f"{image_path.stem}.clean.jpg")
         if cand_c.exists():
             clean_path = cand_c
     is_lama_mode = (eff_detector in ("paddle_ocr", "lama_ai") or detector in ("paddle_ocr", "lama_ai"))
@@ -2451,6 +2459,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 # mask kotak solid; bila gagal, foto asli dibiarkan utuh (tanpa
                 # diffuse_fill kotak penuh yang menghasilkan noda blur raksasa).
                 if ai_inp is None:
+                    if archive:
+                        raise RuntimeError("LaMa gagal menghapus tanggal lama.")
                     print(f"  │   ├── ⚠️ [LaMa Gagal] fallback ke foto asli {fill_box}", flush=True)
                     residue_need_correction = True
                     if clean_path.exists():
@@ -2465,7 +2475,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                         clean_path.parent.mkdir(parents=True, exist_ok=True)
                         Image.fromarray(arr_clean).save(clean_path, quality=95, subsampling=0)
                     except Exception:
-                        pass
+                        if archive:
+                            raise
 
                 final_erase_box = fill_box
             arr_work = arr_clean
@@ -2510,7 +2521,11 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if eff_detector in ("paddle_ocr", "lama_ai") and not bake_stamp and clean_path.exists() and clean_path != output_path:
         # Virtual Layer: output = clean base yang sama. copy2 menghindari encode JPEG kedua.
-        shutil.copy2(clean_path, output_path)
+        if archive and output_path.suffix.lower() == ".png":
+            with Image.open(clean_path) as clean_image:
+                clean_image.save(output_path)
+        else:
+            shutil.copy2(clean_path, output_path)
     else:
         img_out.save(output_path, quality=95, subsampling=0)
     unedited_flag = output_path.with_suffix(output_path.suffix + ".unedited")
@@ -2536,6 +2551,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         folder_meta[pname]["ocrFailed"] = False
         folder_meta[pname]["detector"] = eff_detector if eff_detector in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal") else ("paddle_ocr" if stage == "stage_paddle_ocr" else "google_vision")
         folder_meta[pname]["dateText"] = timemark_text
+        if archive:
+            folder_meta[pname]["baked"] = bool(bake_stamp or eff_detector not in ("paddle_ocr", "lama_ai") or not clean_path.exists())
         folder_meta[pname]["updatedAt"] = datetime.now().isoformat()
         norm_x = int(round((box[0] / float(w)) * 300)) if w > 0 else box[0]
         norm_y = int(round((box[1] / float(h)) * 300)) if h > 0 else box[1]
@@ -2561,7 +2578,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         # menunjuk baris alamat, bukan tanggal. Tulis ulang dengan box hapus final
         # (sudah dilebarkan ke atas oleh retry) supaya consensus run berikutnya
         # mengambil y-guide yang benar dan LaMa bebas pada percobaan pertama.
-        if residue_need_correction and final_erase_box is not None:
+        if not archive and residue_need_correction and final_erase_box is not None:
             try:
                 _write_yolo_label(image_path, (w, h), final_erase_box)
                 if actual_input_path != image_path:
@@ -2573,7 +2590,8 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
         with open(meta_path, "w", encoding="utf-8") as mf:
             json.dump(folder_meta, mf, indent=2, ensure_ascii=False)
     except Exception:
-        pass
+        if archive:
+            raise
 
     return stage
 
@@ -2647,9 +2665,11 @@ def main(override_args=None):
         parser.add_argument("--skip-edited", action="store_true", help="Lewati foto yang sudah diedit Step 4 dan masih valid (tidak reset/OCR ulang)")
         parser.add_argument("--bake-stamp", action="store_true", help="Bakar langsung teks tanggal baru ke output JPG (mode Ganti Tanggal Foto)")
         parser.add_argument("--only-scheduled", action="store_true", help="Hanya proses & reset aset yang terdaftar pada --schedule")
+        parser.add_argument("--archive-manifest", type=Path, help="Daftar file relatif dan tanggal Ganti Tanggal Foto")
+        parser.add_argument("--archive", action="store_true", help="Baca foto langsung tanpa mengubah label sumber")
         args = parser.parse_args()
 
-        if not args.single_out and args.input.is_dir():
+        if not args.archive_manifest and not args.single_out and args.input.is_dir():
             from export_pdf_foto import discover_period_workspaces, split_export_base_and_subdir
             inp = args.input.resolve()
             export_base, _ = split_export_base_and_subdir(inp, "03_export_foto")
@@ -2677,12 +2697,15 @@ def main(override_args=None):
 
     input_dir = args.input
     output_dir = args.output
+    manifest_path = getattr(args, "archive_manifest", None)
+    archive = bool(manifest_path or getattr(args, "archive", False))
+    archive_dates = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path else None
 
-    if args.clear_output and output_dir.exists():
+    if not archive and args.clear_output and output_dir.exists():
         shutil.rmtree(output_dir, ignore_errors=True)
 
     schedule_lookup = None
-    if args.schedule and args.schedule.exists():
+    if not archive and args.schedule and args.schedule.exists():
         schedule_data = load_schedule(args.schedule)
         schedule_lookup = build_schedule_lookup(schedule_data, args.tim_filter, include_time=(not getattr(args, 'no_time', False)))
 
@@ -2691,7 +2714,9 @@ def main(override_args=None):
     if _excluded:
         print(f"[Seleksi] {len(_excluded)} aset dikecualikan", flush=True)
 
-    if input_dir.is_file():
+    if archive_dates is not None:
+        all_jpgs = [input_dir / relative for relative in archive_dates]
+    elif input_dir.is_file():
         all_jpgs = [input_dir]
     else:
         # *.clean.jpg adalah base virtual (bukan foto sumber) -> jangan diproses/direset.
@@ -2699,7 +2724,7 @@ def main(override_args=None):
 
     # Reset per-aset di semua folder Tim_1..Tim_4 pada 04_photos_edited untuk aset yang diproses ulang.
     # --skip-edited: JANGAN reset, supaya foto yang sudah valid tidak dihapus.
-    if not args.single_out and not args.clear_output and not getattr(args, "skip_edited", False) and input_dir.is_dir() and all_jpgs and output_dir.exists():
+    if not archive and not args.single_out and not args.clear_output and not getattr(args, "skip_edited", False) and input_dir.is_dir() and all_jpgs and output_dir.exists():
         _reset_asset_rels = set()
         for _jpg_p in all_jpgs:
             try:
@@ -2779,9 +2804,21 @@ def main(override_args=None):
     pending_jobs = []
 
     for idx_jpg, src in enumerate(all_jpgs, 1):
+        if archive_dates is not None:
+            rel = src.relative_to(input_dir)
+            pending_jobs.append({
+                "idx": idx_jpg, "src": src, "dst": output_dir / rel, "rel": rel,
+                "timemark_text": archive_dates[rel.as_posix()], "photo": src.name,
+                "btp": "", "category": "", "identifier": rel.parent.as_posix(),
+                "y": None, "x": None, "consensus": None, "is_coll": False,
+                "erase": False, "asset_key": None,
+            })
+            continue
         src_resolved = src.resolve()
         parts = src_resolved.parts
-        if "03_photos_export" in parts:
+        if archive and args.single_out:
+            rel = Path(src.name)
+        elif "03_photos_export" in parts:
             idx = parts.index("03_photos_export")
             rel = Path(*parts[idx+1:])
         elif "03_export_foto" in parts:
@@ -2948,7 +2985,8 @@ def main(override_args=None):
         _groups = {}
         for job in pending_jobs:
             _groups.setdefault(str(job["dst"].parent), []).append(job)
-        print(f"[Step 4] Memproses {_total_pending} foto dalam {len(_groups)} folder ({skipped_edited} dilewati)...", flush=True)
+        label = "Ganti Tanggal Foto" if archive else "Step 4"
+        print(f"[{label}] Memproses {_total_pending} foto dalam {len(_groups)} folder ({skipped_edited} dilewati)...", flush=True)
 
         # ══ FASE 1: seluruh OCR GPU diselesaikan lebih dulu ══
         # Box hasil OCR dikumpulkan, lalu dikirim ke Fase 2 sebagai precomputed_box
@@ -2963,7 +3001,7 @@ def main(override_args=None):
                 try:
                     # Resolve 03_photos_cropped_temp dulu: OCR Fase 1 harus melihat
                     # foto yang SAMA dengan yang nanti dipakai LaMa di Fase 2.
-                    _src = _resolve_cropped_temp_path(Path(job["src"]))
+                    _src = job["src"] if archive else _resolve_cropped_temp_path(Path(job["src"]))
                     with Image.open(_src) as _im:
                         _w, _h = _im.size
                     # Decode hanya berguna bila OCR jalan in-process. Lewat HTTP
@@ -2975,7 +3013,7 @@ def main(override_args=None):
                     _box, _stage, _full = detect_timemark_via_paddle_ocr(_src, _w, _h, _arr)
                     if _box is not None:
                         _box = _snap_ocr_left_margin(_box, _w)
-                    if _box is not None and _stage not in ("stage_fallback", "stage_consensus_sibling"):
+                    if not archive and _box is not None and _stage not in ("stage_fallback", "stage_consensus_sibling"):
                         _write_yolo_label(job["src"], (_w, _h), _box)
                         if _src != Path(job["src"]):
                             _write_yolo_label(_src, (_w, _h), _box)
@@ -3038,9 +3076,9 @@ def main(override_args=None):
                         _sib_stage = "stage_consensus_sibling"
                         break
                 # 2) fallback .txt / meta.json lama
-                if _sib is None:
+                if _sib is None and not archive:
                     try:
-                        _src = _resolve_cropped_temp_path(Path(job["src"]))
+                        _src = job["src"] if archive else _resolve_cropped_temp_path(Path(job["src"]))
                         with Image.open(_src) as _im:
                             _w, _h = _im.size
                         _sib = _find_valid_sibling_box(job["src"], _src, job["dst"], _w, _h)
@@ -3066,7 +3104,7 @@ def main(override_args=None):
                 precomputed_box=job.get("pre_box"),
                 precomputed_stage=job.get("pre_stage"),
                 precomputed_full_box=job.get("pre_full"),
-                bake_stamp=_bake)
+                bake_stamp=_bake, archive=archive)
             if stage is None:
                 stage = process_image(
                     job["src"], job["dst"], job["timemark_text"], job["y"], job["x"],
@@ -3077,7 +3115,7 @@ def main(override_args=None):
                     precomputed_box=job.get("pre_box"),
                     precomputed_stage=job.get("pre_stage"),
                     precomputed_full_box=job.get("pre_full"),
-                    bake_stamp=_bake)
+                    bake_stamp=_bake, archive=archive)
             return stage, None
         except Exception as _e:
             return None, _e
@@ -3155,6 +3193,11 @@ def main(override_args=None):
                 })
 
 
+
+    if archive:
+        if failed and not ok:
+            sys.exit(1)
+        return
 
     logs_dir = Path("logs")
     logs_dir.mkdir(parents=True, exist_ok=True)

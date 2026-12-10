@@ -119,14 +119,13 @@ function BatchTimemarkEditorModal({
         sourceDir,
         targetDir,
         rawRelPath: `${asset.relDir}/${photo.name}`,
-        cleanRel: asset.cleanRel || asset.relDir,
+        archive: true,
         dateText: dateText.trim(),
         xPos: Number(xPos),
         yPos: Number(yPos),
         detector,
         eraseBehindBox,
         bakeStamp: false,
-        timGroup: asset.tim || 'Tim_1',
         applyToFolder
       };
 
@@ -670,15 +669,14 @@ function InlineTimemarkBox({
             sourceDir,
             targetDir,
             rawRelPath,
-            cleanRel: asset.cleanRel || asset.relDir,
+            archive: true,
             dateText,
             yPos: lastNormY,
             xPos: lastNormX,
             applyToFolder: false,
             detector: activeDetector,
             saveOnly: true,
-            bakeStamp: false,
-            timGroup: asset.tim || 'Tim_1'
+            bakeStamp: false
           })
         });
         const data = await res.json();
@@ -762,7 +760,17 @@ function InlineTimemarkBox({
 export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   // Folder states
   const [sourceDir, setSourceDir] = useState(defaultSourceDir || '');
-  const [targetDir, setTargetDir] = useState('');
+  const [customTargetDir, setTargetDir] = useState('');
+  const defaultTargetFor = (source) => {
+    const path = source.trim().replace(/[\\/]+$/, '');
+    if (!path) return '';
+    const lastSeparator = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+    const isShareRoot = /^\\\\[^\\/]+[\\/][^\\/]+$/.test(path);
+    const alreadyOutput = /[\\/]04_edited_photos$/i.test(path);
+    const parent = lastSeparator < 0 || isShareRoot || alreadyOutput ? path : path.slice(0, lastSeparator);
+    return `${parent}\\04_edited_photos`;
+  };
+  const targetDir = customTargetDir || defaultTargetFor(sourceDir);
 
   // Assets and gallery data
   const [assets, setAssets] = useState([]);
@@ -844,14 +852,6 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     setDateText(formatDateIndo(val));
   };
 
-  // Sync default target folder when sourceDir changes (selalu ke 04_photos_edited)
-  useEffect(() => {
-    if (sourceDir && (!targetDir || /[\\/]04_photos_edited$/i.test(targetDir))) {
-      const baseRoot = sourceDir.replace(/[\\/](03_export_foto|03_photos_export|04_photos_edited|04_foto_edited).*$/i, '');
-      setTargetDir(baseRoot + '\\04_photos_edited');
-    }
-  }, [sourceDir]);
-
   // Pick folder dialog helper
   const handlePickFolder = async (setter, isSource = false) => {
     try {
@@ -862,7 +862,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         if (chosen) {
           setter(chosen);
           if (isSource) {
-            fetchPhotos(chosen, targetDir);
+            fetchPhotos(chosen, customTargetDir || defaultTargetFor(chosen));
           } else {
             fetchPhotos(sourceDir, chosen);
           }
@@ -875,8 +875,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
 
   // Fetch photos from sourceDir with deep=1 and targetFolder parameter
   const fetchPhotos = async (dirToFetch, targetDirToFetch, forceRefresh = false) => {
-    const dir = dirToFetch !== undefined ? dirToFetch : sourceDir;
-    const tDir = targetDirToFetch !== undefined ? targetDirToFetch : targetDir;
+    const dir = dirToFetch ?? sourceDir;
+    const tDir = targetDirToFetch ?? targetDir;
 
     if (!dir || !dir.trim()) {
       setFeedback({ type: 'error', text: 'Harap masukkan jalur folder sumber foto.' });
@@ -887,11 +887,14 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     try {
       const targetParam = tDir ? `&targetFolder=${encodeURIComponent(tDir.trim())}` : '';
       const refreshParam = forceRefresh ? '&refresh=1' : '';
-      const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(dir.trim())}&deep=1${targetParam}${refreshParam}`);
+      const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(dir.trim())}&deep=1&archive=1${targetParam}${refreshParam}`);
+      const data = await res.json();
       if (res.ok) {
-        const data = await res.json();
         if (data.resolvedPath && data.resolvedPath !== dir) {
           setSourceDir(data.resolvedPath);
+          if (!customTargetDir && tDir === defaultTargetFor(dir) && tDir !== defaultTargetFor(data.resolvedPath)) {
+            return await fetchPhotos(data.resolvedPath, defaultTargetFor(data.resolvedPath), forceRefresh);
+          }
         }
         const assetList = data.assets || [];
         setAssets(assetList);
@@ -908,7 +911,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           });
         }
       } else {
-        setFeedback({ type: 'error', text: 'Gagal membaca berkas foto dari folder sumber.' });
+        setAssets([]);
+        setFeedback({ type: 'error', text: data.error || 'Gagal membaca berkas foto dari folder sumber.' });
       }
     } catch (err) {
       setFeedback({ type: 'error', text: 'Koneksi gagal: ' + err.message });
@@ -1059,12 +1063,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         detector,
         folders: list.map(a => ({
           relDir: a.relDir,
-          cleanRel: a.cleanRel || a.relDir,
-          absPath: a.absPath,
-          station: a.station,
           category: a.category,
-          identifier: a.detail || a.identifier,
-          tim: a.tim,
           photos: (a.photos || []).map(p => p.name)
         }))
       };
@@ -1092,15 +1091,18 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           );
           if (!st.running) {
             finished = true;
+            await fetchPhotos(sourceDir, targetDir, true);
+            if (st.processedPhotos > 0) {
+              setPhotoViewOverrides({});
+              setPhotoCoordsMap({});
+            }
             if (st.phase === 'error' || st.error) {
               setFeedback({ type: 'error', text: st.error || st.message || 'Proses gagal.' });
             } else {
-              const errNote = st.errors && st.errors.length > 0 ? ` (${st.errors.length} foto gagal)` : '';
               setFeedback({
-                type: 'success',
-                text: scopeLabel + (st.message || `Berhasil memperbarui ${st.processedFolders} folder (${st.processedPhotos} foto)!`) + errNote
+                type: st.processedPhotos === totalPhotos ? 'success' : 'error',
+                text: scopeLabel + (st.message || `${st.processedPhotos}/${totalPhotos} foto berhasil diproses.`)
               });
-              fetchPhotos(sourceDir, targetDir, true);
             }
           }
         }
@@ -1155,17 +1157,15 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          baseExportDir: sourceDir,
+          archive: true,
+          sourceDir,
           targetDir,
-          dstFolder: asset.dstFolder,
-          rawRelPath: asset.relDir,
-          cleanRel: asset.cleanRel || asset.relDir,
-          timGroup: asset.tim,
-          fallbackDateText: asset.targetDateText || dateText || ''
+          assetRelPaths: [asset.relDir]
         })
       });
       const data = await res.json();
       if (res.ok && data.ok) {
+        await fetchPhotos(sourceDir, targetDir, true);
         if (Number(data.stampedCount || 0) > 0) {
           setFeedback({
             type: 'success',
@@ -1174,10 +1174,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         } else {
           setFeedback({
             type: 'error',
-            text: data.message || `⚠️ Tidak ada foto yang tertempel pada ${asset.detail || asset.identifier}. Pastikan folder sudah diproses ke 04_photos_edited.`
+            text: data.message || `Tidak ada foto yang tertempel pada ${asset.detail || asset.identifier}.`
           });
         }
-        await fetchPhotos(sourceDir, targetDir, true);
       } else {
         setFeedback({ type: 'error', text: data.error || 'Gagal menempelkan tanggal ke JPG fisik.' });
       }
@@ -1204,15 +1203,15 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          baseExportDir: sourceDir,
+          archive: true,
+          sourceDir,
           targetDir,
-          dstFolders: selectedFoldersList.map(a => a.dstFolder).filter(Boolean),
-          assetRelPaths: selectedFoldersList.map(a => a.cleanRel || a.relDir),
-          fallbackDateText: dateText || ''
+          assetRelPaths: selectedFoldersList.map(a => a.relDir)
         })
       });
       const data = await res.json();
       if (res.ok && data.ok) {
+        await fetchPhotos(sourceDir, targetDir, true);
         if (Number(data.stampedCount || 0) > 0) {
           setFeedback({
             type: 'success',
@@ -1221,10 +1220,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         } else {
           setFeedback({
             type: 'error',
-            text: data.message || '⚠️ Tidak ada foto yang tertempel. Pastikan folder terpilih sudah diproses ke 04_photos_edited.'
+            text: data.message || 'Tidak ada foto yang tertempel. Proses folder terpilih terlebih dahulu.'
           });
         }
-        await fetchPhotos(sourceDir, targetDir, true);
       } else {
         setFeedback({ type: 'error', text: data.error || 'Gagal menempelkan tanggal ke JPG fisik (batch).' });
       }
@@ -1238,7 +1236,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
   // Hapus objek/tanggal lama di belakang posisi kotak langsung dari kartu per foto (LaMa GPU)
   const handleEraseBehindCard = async (asset, photo) => {
     if (!sourceDir || !targetDir) return;
-    const tKey = `${asset.cleanRel || asset.relDir}/${photo.name}`;
+    const tKey = `${asset.relDir}/${photo.name}`;
     const localCoord = photoCoordsMap[tKey];
     const meta = photo.outputMeta || photo.meta || {};
     const xPos = localCoord?.x ?? meta.xPos ?? 14;
@@ -1252,7 +1250,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           sourceDir,
           targetDir,
           rawRelPath: `${asset.relDir}/${photo.name}`,
-          cleanRel: asset.cleanRel || asset.relDir,
+          archive: true,
           dateText: effText,
           xPos: Number(xPos),
           yPos: Number(yPos),
@@ -1260,7 +1258,6 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           detector: 'paddle_ocr',
           eraseBehindBox: true,
           bakeStamp: false,
-          timGroup: asset.tim || 'Tim_1',
         })
       });
       const data = await res.json();
@@ -1298,14 +1295,15 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         {/* Folder Sumber */}
         <div>
           <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-            📁 Folder Sumber Foto (Mendukung Folder 3, Folder 4 & Subfolder Bebas)*
+            📁 Folder Sumber Foto (termasuk subfolder)*
           </label>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <input
               type="text"
-              placeholder="Pilih folder sumber (misal 03_export_foto atau 04_photos_edited)..."
+              placeholder="Pilih folder foto sumber..."
               value={sourceDir}
-              onChange={e => setSourceDir(e.target.value)}
+              disabled={loading || processing}
+              onChange={e => { setSourceDir(e.target.value); setAssets([]); }}
               onKeyDown={e => { if (e.key === 'Enter') fetchPhotos(); }}
               style={{
                 flex: 1,
@@ -1319,6 +1317,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
             />
             <button
               type="button"
+              disabled={loading || processing}
               onClick={() => handlePickFolder(setSourceDir, true)}
               style={{
                 padding: '0.45rem 0.85rem',
@@ -1340,14 +1339,16 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         {/* Folder Tujuan */}
         <div>
           <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
-            💾 Folder Tujuan (Format Folder 3: [BTP]/[Kategori]/[Aset]/, tanpa folder Tim)*
+            💾 Folder Tujuan (struktur sama dengan sumber)*
           </label>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <input
               type="text"
               placeholder="Pilih folder tujuan penyimpanan..."
               value={targetDir}
-              onChange={e => setTargetDir(e.target.value)}
+              disabled={loading || processing}
+              onChange={e => { setTargetDir(e.target.value); setAssets([]); }}
+              onKeyDown={e => { if (e.key === 'Enter') fetchPhotos(); }}
               style={{
                 flex: 1,
                 padding: '0.45rem 0.65rem',
@@ -1360,6 +1361,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
             />
             <button
               type="button"
+              disabled={loading || processing}
               onClick={() => handlePickFolder(setTargetDir, false)}
               style={{
                 padding: '0.45rem 0.85rem',
@@ -1646,14 +1648,14 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           }}>
             {loading && (
               <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                <span>Memindai seluruh subfolder foto secara mendalam (Folder 3 & Folder 4)...</span>
+                <span>Memindai foto di folder sumber dan subfoldernya...</span>
               </div>
             )}
 
             {!loading && filteredAssets.length === 0 && (
               <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
                 {assets.length === 0
-                  ? 'Belum ada foto yang terdeteksi. Silakan pilih folder sumber yang memuat folder 03_export_foto, 04_photos_edited, atau subfolder foto lainnya.'
+                  ? 'Belum ada foto yang terdeteksi. Pilih folder yang berisi foto atau subfolder foto.'
                   : 'Tidak ada folder aset yang cocok dengan filter pencarian.'}
               </div>
             )}
@@ -1913,15 +1915,15 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                         const rawUrl = p.url || p.rawUrl;
                         const isBaked = Boolean((p.outputMeta || p.meta)?.baked);
                         const outUrl = isBaked ? p.outputUrl : (p.cleanUrl || p.outputUrl);
-                        const hasOut = Boolean((p.hasOutput || p.hasClean) && outUrl);
+                        const hasOut = Boolean(p.hasOutput && outUrl);
                         const ocrFailed = Boolean((p.outputMeta || p.meta)?.ocrFailed);
                         const overlayMeta = p.outputMeta || p.meta || {};
-                        const coordKey = `${asset.cleanRel || asset.relDir}/${p.name}`;
+                        const coordKey = `${asset.relDir}/${p.name}`;
                         const localCoord = photoCoordsMap[coordKey];
                         const currentSingleView = photoViewOverrides[coordKey] || (hasOut ? 'edited' : 'raw');
                         const outVer = p.outputMeta?.updatedAt ? new Date(p.outputMeta.updatedAt).getTime() : 1;
                         const outSrc = outUrl ? `${outUrl}${outUrl.includes('?') ? '&' : '?'}_v=${outVer}` : null;
-                        const overlayText = (!isBaked && outUrl) ? (overlayMeta.dateText || asset.targetDateText || dateText || '') : '';
+                        const overlayText = hasOut && !isBaked ? (overlayMeta.dateText || '') : '';
                         const overlayX = (localCoord?.x !== undefined && localCoord?.x !== null && Number.isFinite(Number(localCoord.x)))
                           ? Number(localCoord.x)
                           : (Number.isFinite(Number(overlayMeta.xPos)) ? Number(overlayMeta.xPos) : 14);
@@ -2072,7 +2074,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
 
                                   {/* Kotak Timemark Interaktif yang Terkunci Tepat pada Foto */}
                                   <InlineTimemarkBox
-                                    key={coordKey}
+                                    key={`${coordKey}-${outVer}`}
                                     asset={asset}
                                     photo={p}
                                     photoName={p.name}
@@ -2299,7 +2301,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
                   marginBottom: timeMode !== 'none' ? '0.45rem' : 0
                 }}
               >
-                <option value="auto">Jam Step 4 (06:00–18:00 + Tim_1..3)</option>
+                <option value="auto">Jam Otomatis (06:00–18:00)</option>
                 <option value="fixed">Jam Tetap (Sama Semua)</option>
                 <option value="none">Tanpa Jam (Tanggal Saja)</option>
               </select>
@@ -2415,7 +2417,7 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
             </button>
 
             <span style={{ fontSize: '0.72rem', color: '#10b981', display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-              ✓ Output disimpan ke 04_photos_edited (Format Step 4 Tim_1–Tim_3 + schedule.json)
+              ✓ Hasil disimpan di folder tujuan dengan struktur subfolder yang sama.
             </span>
             {progressMsg && (
               <span style={{ fontSize: '0.75rem', color: 'var(--accent)', textAlign: 'center' }}>
@@ -2618,7 +2620,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           batchDateText={dateText}
           defaultDetector={detector}
           onSaved={() => {
-            fetchPhotos();
+            setPhotoViewOverrides({});
+            setPhotoCoordsMap({});
+            fetchPhotos(sourceDir, targetDir, true);
           }}
         />
       )}

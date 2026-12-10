@@ -1,53 +1,28 @@
-# PLAN — Auto-Deteksi Periode Ekspor Excel, Penolakan Mismatch, Default Root Bulan, & Matriks Dinasan (P/L)
+# PLAN — Ganti Tanggal Foto dengan Struktur Folder Bebas
+
+**Kasus:** 2026-12-09 · **Revisi:** 2026-12-10 · **Status:** rencana saja, eksekusi dihentikan sesuai arahan terbaru.
 
 ## Goal
-Menindaklanjuti [`ganti-nama-app/handover.md`](file:///D:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/ganti-nama-app/handover.md) serta konfirmasi keputusan User (2026-12-04):
-1. **Auto-deteksi Bulan & Tahun dari sumber** (`schedule.json` / file PDF) agar dropdown Tahun & Bulan UI terisi otomatis saat sumber dipilih, **plus tolak keras (HTTP 400)** jika saat ekspor `0` jadwal cocok padahal sumber berisi jadwal periode lain (mencegah Tablo terisi `"P"` seluruh bulan).
-   - *Catatan verifikasi User:* Hasil ekspor ulang `TABLO JUNI 2026.xlsx` dengan tahun yang benar (`2026`) terbukti sudah akurat — mesin hitung Tablo normal, akar insiden adalah salah pilih tahun `2025` tanpa proteksi UI/backend.
-2. **Simpan Default di Folder Root Bulan:** Jika *Folder Simpan Output Excel* dikosongkan, simpan file hasil ke **Folder Root Bulan** sumber (mis. `IMO\2026\6. JUNI`), menggantikan fallback `logs/`.
-3. **Pulihkan Matriks Dinasan Harian (`P` / `L`)** di [`export_dinasan_excel.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/export_dinasan_excel.py#L252-L253): hadir di ceklis = `"P"`, tidak ada di ceklis = `"L"` (tidak menebak `S`/`M`/`CT` otomatis).
 
----
+Pindai folder sumber bebas secara rekursif, simpan hasil sesuai path relatif yang sama pada tujuan terpisah. Default tujuan `04_edited_photos` di induk sumber; pengguna bisa memilih tujuan lain. Jika folder yang dipilih langsung berisi foto, hasilnya masuk langsung ke akar tujuan. Aturan jam dan Virtual Layer tetap ada, tanpa folder Tim dan tanpa kewajiban membuat jadwal pipeline. Cap fisik tetap lewat tombol **Tempel Tanggal ke JPG**.
 
-## Akar Masalah & Bukti di `Sintelis_Update_Server`
-1. **Tanpa Auto-Deteksi & Tanpa Penolakan Mismatch (`ExcelExportPanel.jsx:136-143`, `export_tablo_excel.py:286-298, 383, 523-536`):**
-   - UI selalu mengirim `exportYear` & `exportMonth` tanpa membaca periode file sumber terlebih dahulu.
-   - Saat `(year, month)` keliru (`2025-06` vs `2026-06`), `export_tablo_excel.py:383, 444` menghasilkan `0` jadwal cocok lalu mengisi `"P"` sebulan penuh (`L523-536`) tanpa error.
-2. **Default Output ke `logs/` (`run_desktop_webview.py:6888, 6981`):**
-   - Saat `outputDir` kosong, backend jatuh ke `BASE_DIR/logs` alih-alih folder root bulan sumber.
-3. **Early-Return & Sel Kosong di `export_dinasan_excel.py:252-253, 606`:**
-   - [`build_dinasan_workbook()`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/export_dinasan_excel.py#L252-L253) langsung memanggil `_build_simple_dinasan_workbook(...)`, memotong matriks harian `L254–780`. Pada matriks tersebut (`L606`), personil non-ceklis juga masih ditulis `None` alih-alih `"L"`.
+## Akar masalah & bukti
 
----
+- Screenshot v1.9.0: kartu `BTP BD / ASET / WS S23 BOP` menampilkan tiga foto `Mentah (03)` dan `0 / 3 Foto Output`; panel kanan menampilkan `Rabu, Des 09, 2026 06:00`. Path pada log cocok dengan `03_export_foto/BTP BD/WAYSTATION 3 BULANAN/WS S23 BOP`.
+- `%TEMP%\sintelis_utility.log` baris 316665–316698, 9 Desember 2026: scan awal 20:23:42 masih membawa target Oktober. Dua `POST /api/timemark/batch-update-date` diterima pukul 20:23:54 dan 20:25:42, selesai 20:24:02 dan 20:25:45 dengan `rc=0, folders=1, photos=0`. Setelah masing-masing percobaan, `refresh=1` memindai tujuan **Desember** (HTTP 200). Jadi salah target Oktober pada scan awal tidak menjelaskan dua hasil `photos=0`; refresh sudah terjadi.
+- `01_scripts_pendukung/web-app/run_desktop_webview.py:3088–3158,6126–6188,6251–6259`: ketika folder aset dipilih langsung, path relatif terhadap folder scan adalah `.`. Pemindai mengisi kategori generik `ASET`, membangun `cleanRel = BTP BD/ASET/WS S23 BOP`, dan mencari hasil memakai path itu. Pembuat jadwal batch juga memakai `cleanRel` dan menjalankan engine dengan `--only-scheduled`.
+- `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py:1352–1365,2781–2831`: engine mengambil kategori dari path setelah `03_export_foto`, yaitu `WAYSTATION 3 BULANAN`. Kunci jadwal mencakup kategori. Uji logika repo `c0a8366` di memori memakai path sintetis: kategori jadwal `ASET` lolos `0/3`, kategori `WAYSTATION 3 BULANAN` lolos `3/3`. Filter melewati foto sebelum OCR/LaMa dan tidak menambah catatan `not in schedule`; keluar normal tetap mungkin (baris 3293–3302). Log desktop mencatat hasil batch, bukan kunci per foto.
+- `01_scripts_pendukung/web-app/run_desktop_webview.py:6288–6322`: `photos` menghitung event `stage`; `rc=0` saat ini dianggap sukses meski tidak ada event. `folders=1` berarti satu entri jadwal, bukan satu folder berhasil. `POST /api/timemark/manual-edit` pukul 20:25:55 juga HTTP 200, tanpa jumlah output pada log. Ada jalur kode yang bisa memberi respons sukses meski `processed_count=0` ketika path sumber salah (baris 5106–5116,5163–5168,5253–5269).
+- `01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx:840–845,1909–1924,2035–2091,2339–2342`: panel kanan memformat teks input. Kartu sumber hanya merender gambar asli. Overlay kartu baru dirender pada mode edit jika tersedia `outputUrl` atau `cleanUrl` dengan status hasil yang sesuai. Root cause batch: identitas kategori tidak konsisten. Gejala UI: kartu tetap pada foto mentah karena hasil edit tidak tersedia dalam scan.
 
-## Daftar Task Berurutan
+## Usulan pekerjaan — hanya jika diminta pada sesi berikutnya
 
-1. **Task 1 — Auto-Deteksi Periode, Validasi Tolak Mismatch, & Resolver Root Bulan (`export_tablo_excel.py`, `run_desktop_webview.py`)**
-   - Target: [`export_tablo_excel.py:282-304, 377-399`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/export_tablo_excel.py#L282-L304) dan [`run_desktop_webview.py:6875-7048`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L6875-L7048)
-   - Perubahan:
-     - Di `export_tablo_excel.py`: tambah helper ringkasan periode jadwal (periode dominan + daftar `(year, month)` yang ada). Jika `year` & `month` diberikan tetapi `0` item cocok padahal `len(schedules) > 0`, **tolak** dengan `ValueError` informatif berisi periode asli di sumber.
-     - Di `run_desktop_webview.py`: tambah helper `_resolve_month_root_dir(path_str)` (naik ke folder bulan `^\d{1,2}\.\s+(?:JANUARI|...|DESEMBER)$` atau induk sumber yang relevan) dan gunakan sebagai tujuan saat `outputDir` kosong di `_handle_timemark_export_tablo()` & `_handle_timemark_export_dinasan()`.
-     - Tambah endpoint `POST /api/timemark/detect-excel-period` (baca `schedule.json` / PDF dari `folder`/`exportDir`, kembalikan `{ year, month, totalSchedules, matchedCount, periods, monthRootDir }`) dan tangkap `ValueError` mismatch sebagai HTTP `400`.
-   - Verifikasi: `py -3.11 -m py_compile` pada `export_tablo_excel.py` & `run_desktop_webview.py`.
+1. **Scan dan tujuan relatif khusus menu ini.** `01_scripts_pendukung/web-app/run_desktop_webview.py:3040–3339,3787–3826` dan `01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx:762–925,1301–1406`. Gunakan `relDir` terhadap sumber; lookup output tepat pada tujuan + `relDir`. Refresh pertama memakai tujuan terbaru. Uji root foto langsung, folder bersarang, nama folder bebas, dan pengecualian tujuan dari scan.
+2. **Jalankan batch berdasarkan daftar file dan tanggal.** `01_scripts_pendukung/web-app/run_desktop_webview.py:6051–6348`, `01_scripts_pendukung/web-app/timemark_engine/edit_timemark_ide1.py:2636–3083` dan `timemark_resident_service.py:175–215`. Beri engine daftar foto terpilih + tanggal per file. Gunakan path itu langsung dan pertahankan OCR/LaMa serta progres. Verifikasi hasil `3/3`, nol hasil, dan tidak ada penulisan ke sumber atau `schedule.json` pipeline.
+3. **Selaraskan edit manual, tempel, dan kartu.** `01_scripts_pendukung/web-app/run_desktop_webview.py:5046–5272,6353–6464`, `01_scripts_pendukung/web-app/src/components/timemark/BatchDateEditorPanel.jsx:117–147,662–689,1149–1274,1909–2091,2290–2418`. Gunakan mapping relatif yang sama dan batasi tulis/cap ke tujuan. Uji overlay dan cap terpisah, jalankan kompilasi dan build, perbarui vault Tahap C.
 
-2. **Task 2 — Auto-Isi Tahun/Bulan Sumber & Info Folder Root Bulan di UI (`ExcelExportPanel.jsx`)**
-   - Target: [`ExcelExportPanel.jsx:7-194, 300-410`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/src/components/timemark/ExcelExportPanel.jsx#L7-L194)
-   - Perubahan:
-     - Panggil `/api/timemark/detect-excel-period` secara otomatis saat `effectiveFolder` berubah / dipilih via `handlePickFolder` / `handlePickFile` atau saat komponen termuat dengan folder sumber terisi -> otomatis set `exportYear` & `exportMonth` ke periode dominan sumber + tampilkan info periode terdeteksi di panel.
-     - Tampilkan pesan penolakan periode dari server secara jelas jika user tetap memaksa periode yang tidak cocok.
-     - Perbarui keterangan kolom *Folder Simpan Output Excel* bahwa jika kosong otomatis disimpan di **Folder Root Bulan** sumber.
-   - Verifikasi: `cmd /c "npm --prefix 01_scripts_pendukung\web-app run build"` & `oxlint -D no-undef`.
+## Mitigasi risiko
 
-3. **Task 3 — Pulihkan Matriks Dinasan (`P` / `L`) & Guard Periode (`export_dinasan_excel.py`, Vault Tahap C)**
-   - Target: [`export_dinasan_excel.py:252-310, 591-615`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/timemark_engine/export_dinasan_excel.py#L252-L310)
-   - Perubahan:
-     - Hapus *early-return* `return _build_simple_dinasan_workbook(...)` di baris `253` (pertahankan `_build_simple_dinasan_workbook` tetap utuh sebagai fungsi opsional `simple=False` untuk *Zero Regression*).
-     - Di baris `605-606`, isi sel non-ceklis dengan `"L"` (sehingga di ceklis = `"P"`, tidak ada di ceklis = `"L"`, selaras dengan formula `=COUNTIF(..., "L")` & pewarnaan merah; user tetap dapat mengubah manual ke `S`/`M`/`CT` di Excel).
-     - Tambah validasi tolak periode (`ValueError`) bila `len(schedules) > 0` namun `0` item cocok dengan `(year, month)`.
-   - Verifikasi: `py -3.11 -m py_compile export_dinasan_excel.py` + dry-run Python ke `%TEMP%` memverifikasi: (a) penolakan `ValueError` saat mismatch (`2025` vs `2026`), (b) output Tablo valid, dan (c) output Matriks Dinasan mengisi `"P"` & `"L"` dengan formula total benar. Tutup dokumentasi Vault (`Tahap C`).
-
----
-
-## Mitigasi Risiko
-- **Zero Regression:** `_build_simple_dinasan_workbook` tetap dipertahankan; `outputDir` yang dipilih manual oleh user tetap diprioritaskan di atas fallback Folder Root Bulan.
-- **Anti *Silent Data Drop*:** Salah pilih bulan/tahun di UI kini dicegah dua lapis: otomatis disinkronkan saat memilih sumber dan ditolak eksplisit jika masih terjadi `0` kecocokan jadwal.
+- Gunakan log sebagai data kejadian; Tahap A hanya membaca log, kode relevan, dan menguji logika path sintetis. Tidak membuka JPG, metadata output, atau jadwal live.
+- Uji dengan foto sintetis. Batasi path operasi ke sumber/tujuan masing-masing, kecualikan tujuan dari scan, dan jangan menjalankan reset folder Step 4 atau menulis sidecar ke sumber pada mode ini.
+- Identitas BTP/kategori hanya untuk tampilan atau perhitungan durasi; pencocokan file selalu memakai jalur relatif lengkap.

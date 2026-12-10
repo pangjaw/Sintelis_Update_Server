@@ -110,7 +110,7 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
   const [selectedPresetId, setSelectedPresetId] = useState('');
   const [isSavingPreset, setIsSavingPreset] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
-  const [filterHasil, setFilterHasil] = useState('baik'); // 'baik' | 'tidak_baik' | 'semua'
+  const [filterHasil, setFilterHasil] = useState('baik'); // 'baik' | 'null' (semua) | 'tidak baik'
   const [filterResort, setFilterResort] = useState('170'); // '170' = UPT STL 1.21 BOO | '' = Semua Resor
 
   const parsedAssetList = parseAssetNumbers(rawAssetText);
@@ -700,45 +700,47 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
             </div>
           </div>
 
+          <div className="form-row" style={{ marginTop: '10px' }}>
+            <div className="field-group">
+              <label htmlFor="filterHasilSelect" className="field-label">
+                Hasil Penilaian:
+                <InfoTooltip text="Filter status hasil checklist: ✅ Baik (default), 📋 Semua (termasuk yang belum dinilai '-'), atau ⚠️ Tidak Baik." />
+              </label>
+              <select
+                id="filterHasilSelect"
+                className="select-input"
+                value={filterHasil}
+                onChange={(e) => setFilterHasil(e.target.value)}
+                disabled={isDownloading}
+              >
+                <option value="baik">✅ Baik</option>
+                <option value="null">📋 Semua Hasil</option>
+                <option value="tidak baik">⚠️ Tidak Baik</option>
+              </select>
+            </div>
+
+            {downloadMode === 'report_asset' && (
+              <div className="field-group">
+                <label htmlFor="filterResortSelect" className="field-label">
+                  UPT Resor Sintelis:
+                  <InfoTooltip text="Default UPT STL 1.21 BOO (170), atau pilih Semua Resor jika aset berada di luar resor BOO." />
+                </label>
+                <select
+                  id="filterResortSelect"
+                  className="select-input"
+                  value={filterResort}
+                  onChange={(e) => setFilterResort(e.target.value)}
+                  disabled={isDownloading}
+                >
+                  <option value="170">UPT STL 1.21 BOO (170)</option>
+                  <option value="">Semua Resor (DAOP 1)</option>
+                </select>
+              </div>
+            )}
+          </div>
+
           {downloadMode === 'report_asset' && (
             <>
-              <div className="form-row" style={{ marginTop: '10px' }}>
-                <div className="field-group">
-                  <label htmlFor="filterHasilSelect" className="field-label">
-                    Hasil Penilaian:
-                    <InfoTooltip text="Filter status hasil checklist pada halaman report_asset P3-STE." />
-                  </label>
-                  <select
-                    id="filterHasilSelect"
-                    className="select-input"
-                    value={filterHasil}
-                    onChange={(e) => setFilterHasil(e.target.value)}
-                    disabled={isDownloading}
-                  >
-                    <option value="baik">✅ Baik</option>
-                    <option value="semua">📋 Semua Hasil</option>
-                    <option value="tidak_baik">⚠️ Tidak Baik</option>
-                  </select>
-                </div>
-
-                <div className="field-group">
-                  <label htmlFor="filterResortSelect" className="field-label">
-                    UPT Resor Sintelis:
-                    <InfoTooltip text="Default UPT STL 1.21 BOO (170), atau pilih Semua Resor jika aset berada di luar resor BOO." />
-                  </label>
-                  <select
-                    id="filterResortSelect"
-                    className="select-input"
-                    value={filterResort}
-                    onChange={(e) => setFilterResort(e.target.value)}
-                    disabled={isDownloading}
-                  >
-                    <option value="170">UPT STL 1.21 BOO (170)</option>
-                    <option value="">Semua Resor (DAOP 1)</option>
-                  </select>
-                </div>
-              </div>
-
               <div className="field-group" style={{ marginTop: '12px' }}>
                 <label htmlFor="assetNumbersInput" className="field-label">
                   Daftar Nomor Aset (Multi-Aset):

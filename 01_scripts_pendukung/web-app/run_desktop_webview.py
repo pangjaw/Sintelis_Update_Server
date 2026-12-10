@@ -9,6 +9,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 import base64
 import concurrent.futures
 import http.server
+import ipaddress
 import io
 import json
 import os
@@ -16,6 +17,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 import re
+import secrets
 import socketserver
 import sys
 import tempfile
@@ -23,6 +25,24 @@ import threading
 import urllib.parse
 import shutil
 import subprocess
+
+_DESKTOP_READ_TOKEN = secrets.token_urlsafe(32)
+
+
+def _is_authorized_local_pdf_request(peer, token):
+    try:
+        return ipaddress.ip_address(peer).is_loopback and secrets.compare_digest(str(token or ""), _DESKTOP_READ_TOKEN)
+    except ValueError:
+        return False
+
+
+if "--self-check-local-pdf-guard" in sys.argv:
+    assert _is_authorized_local_pdf_request("127.0.0.1", _DESKTOP_READ_TOKEN)
+    assert _is_authorized_local_pdf_request("::1", _DESKTOP_READ_TOKEN)
+    assert not _is_authorized_local_pdf_request("192.168.1.10", _DESKTOP_READ_TOKEN)
+    assert not _is_authorized_local_pdf_request("127.0.0.1", "wrong-token")
+    print("local PDF guard self-check passed")
+    raise SystemExit(0)
 
 import webview
 from pdf2image import convert_from_path
@@ -39,6 +59,13 @@ else:
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DIST_DIR = os.path.join(BUNDLE_DIR, "dist")
 PORT = 18725
+
+
+def _self_check_local_pdf_guard():
+    assert _is_authorized_local_pdf_request("127.0.0.1", _DESKTOP_READ_TOKEN)
+    assert _is_authorized_local_pdf_request("::1", _DESKTOP_READ_TOKEN)
+    assert not _is_authorized_local_pdf_request("192.168.1.10", _DESKTOP_READ_TOKEN)
+    assert not _is_authorized_local_pdf_request("127.0.0.1", "wrong-token")
 
 ENGINE_DIR = os.path.join(BUNDLE_DIR, "timemark_engine")
 if not os.path.isdir(ENGINE_DIR):
@@ -115,6 +142,7 @@ _BATCH_DATE_STATE = {
     "error": None,
 }
 _BATCH_DATE_LOCK = threading.Lock()
+_ARCHIVE_WRITE_LOCK = threading.Lock()
 
 def _start_timemark_resident_daemon():
     """Start background Timemark Resident Worker (LaMa AI on GPU + PaddleOCR in RAM) asynchronously."""
@@ -221,8 +249,9 @@ def _try_daemon_process_image(payload, timeout=25.0):
     """Kirim permintaan /process_image ke Resident Daemon GPU; True bila sukses."""
     try:
         import urllib.request
+        endpoint = "process_archive_image" if payload.get("archive") else "process_image"
         d_req = urllib.request.Request(
-            f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/process_image",
+            f"http://127.0.0.1:{_RESIDENT_DAEMON_PORT}/{endpoint}",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
@@ -278,7 +307,7 @@ def _stamp_clean_photo_direct(clean_path: str, out_path: str, text: str, x_pos=1
         _log(f"Notice in _stamp_clean_photo_direct: {e}")
         return False
 
-def _ensure_asset_photos_stamped(asset_folder: str, fallback_date_text: str = "") -> int:
+def _ensure_asset_photos_stamped(asset_folder: str, fallback_date_text: str = "", archive_photos=None) -> int:
     """Pastikan foto-foto di folder editan ter-stamp dari clean base sebelum digabung ke PDF."""
     if not os.path.isdir(asset_folder):
         return 0
@@ -312,13 +341,15 @@ def _ensure_asset_photos_stamped(asset_folder: str, fallback_date_text: str = ""
 
     stamped = 0
     bad_stages = ("stage_fallback", "stage_fallback_skipped")
-    for p_name in photo_names:
-        stem = os.path.splitext(p_name)[0]
-        clean_file = os.path.join(asset_folder, f"{stem}.clean.jpg")
+    for p_name in photo_names if archive_photos is None else archive_photos:
+        clean_name = f"{os.path.splitext(p_name)[0]}.clean.jpg" if archive_photos is None else _archive_clean_name(p_name)
+        clean_file = os.path.join(asset_folder, clean_name)
         target_file = os.path.join(asset_folder, p_name)
         if not os.path.isfile(clean_file) and not os.path.isfile(target_file):
             continue
         p_info = meta_data.get(p_name, {}) if isinstance(meta_data.get(p_name), dict) else {}
+        if archive_photos is not None and (not p_info.get("dateText") or p_info.get("baked")):
+            continue
         if p_info.get("detector") == "timpa_tanggal":
             continue
         # B5: foto gagal OCR / butuh koreksi / fallback / ber-marker .unedited
@@ -359,6 +390,8 @@ def _ensure_asset_photos_stamped(asset_folder: str, fallback_date_text: str = ""
             with open(meta_path, "w", encoding="utf-8") as mf:
                 json.dump(meta_data, mf, indent=2, ensure_ascii=False)
         except Exception as e_meta_bake:
+            if archive_photos is not None:
+                raise
             _log(f"Notice saving meta after bake stamp: {e_meta_bake}")
     return stamped
 
@@ -422,7 +455,7 @@ os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
     "--disable-gpu "
     "--disable-features=CalculateNativeWinOcclusion "
     "--renderer-process-limit=1 "
-    "--js-flags=--max-old-space-size=384 "
+    "--js-flags=--max-old-space-size=768 "
     "--disk-cache-size=10485760 "
     "--media-cache-size=10485760 "
     "--disable-dev-shm-usage "
@@ -962,6 +995,27 @@ def _resolve_p3ste_type_slug(type_val, raw_text=""):
     return "perawatan"
 
 
+def _normalize_p3ste_hasil(value):
+    """Petakan nilai filter 'hasil' dari UI ke nilai yang dikenal server P3-STE.
+
+    Server hanya mengenal 3 nilai radio (name="hasil"):
+      - "baik"       -> checklist dengan hasil Baik
+      - "tidak baik" -> checklist dengan hasil Tidak Baik
+      - "null"       -> Pilih Semua (termasuk yang belum dinilai / "-")
+
+    Nilai lain (mis. "semua") akan dibuang server dan jatuh ke default "baik",
+    sehingga menyebabkan WO berstatus "-" tidak ikut terunduh.
+    """
+    raw = str(value or "").strip().lower()
+    if raw in ("", "baik", "good"):
+        return "baik"
+    if raw in ("semua", "all", "null", "-", "pilih semua"):
+        return "null"
+    if raw in ("tidak baik", "tidak_baik", "tidakbaik", "bad", "kurang"):
+        return "tidak baik"
+    return "baik"
+
+
 def _build_p3ste_report_asset_url(awal, akhir, type_val, asset_no, daop="1", resort="170", hasil="baik"):
     """Bangun URL query /report_asset dengan parameter yang aman untuk satu Nomor Aset."""
     from urllib.parse import quote
@@ -971,7 +1025,7 @@ def _build_p3ste_report_asset_url(awal, akhir, type_val, asset_no, daop="1", res
     asset_q = quote(str(asset_no or ""), safe="")
     daop_q = quote(str(daop or "1"), safe="")
     resort_q = quote("" if resort is None else str(resort), safe="")
-    hasil_q = quote(str(hasil or "baik"), safe="")
+    hasil_q = quote(_normalize_p3ste_hasil(hasil), safe="")
     return (
         f"https://p3-ste.kai.id/report_asset"
         f"?awal={awal_q}&akhir={akhir_q}&type={type_q}&assetno={asset_q}"
@@ -1556,6 +1610,7 @@ def _run_p3ste_download_task(
         session.cookies.update(cookies)
 
         type_name = _resolve_p3ste_type_slug(type_val)
+        hasil_norm = _normalize_p3ste_hasil(hasil)
         is_asset_mode = (str(mode or "rekap").strip().lower() == "report_asset")
         parsed_assets = _parse_p3ste_asset_numbers(asset_numbers) if is_asset_mode else []
 
@@ -1714,8 +1769,10 @@ def _run_p3ste_download_task(
                 )
                 _add_p3ste_log("info", f"Membuka portal P3-STE Mode Per Aset ({len(parsed_assets)} aset, {type_name.upper()})...")
             else:
-                query_url = f"https://p3-ste.kai.id/rekap_checklist?awal={awal.replace('/', '%2F')}&akhir={akhir.replace('/', '%2F')}&type={type_val}&asset=0&category=0&daop=1&resort=170&nipp=0&noasset=0&hasil=baik&status=done"
+                from urllib.parse import quote as _q
+                query_url = f"https://p3-ste.kai.id/rekap_checklist?awal={awal.replace('/', '%2F')}&akhir={akhir.replace('/', '%2F')}&type={type_val}&asset=0&category=0&daop=1&resort=170&nipp=0&noasset=0&hasil={_q(hasil_norm, safe='')}&status=done"
                 _add_p3ste_log("info", f"Membuka portal P3-STE ({type_name.upper()})...")
+                _add_p3ste_log("info", f"Filter hasil: {hasil_norm}")
             
             page.goto(query_url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_timeout(2500)
@@ -1898,7 +1955,7 @@ def _run_p3ste_download_task(
             # 1. Terapkan nilai filter pada form dan klik tombol filter
             _add_p3ste_log("info", "Memasukkan filter tanggal & jenis laporan...")
             _safe_evaluate(page, """(args) => {
-                const { awal, akhir, typeVal } = args;
+                const { awal, akhir, typeVal, hasilVal } = args;
                 const awalInp = document.querySelector('input[name="awal"], #awal, input[placeholder*="Awal"]');
                 if (awalInp) {
                     awalInp.value = awal;
@@ -1918,7 +1975,31 @@ def _run_p3ste_download_task(
                     typeSel.value = typeVal;
                     typeSel.dispatchEvent(new Event('change', { bubbles: true }));
                 }
-            }""", {"awal": awal, "akhir": akhir, "typeVal": type_val})
+
+                // Filter hasil: di halaman rekap berupa RADIO (name="hasil"),
+                // bukan select. Nilai valid: "baik" | "tidak baik" | "null".
+                const radios = document.querySelectorAll('input[type="radio"][name="hasil"]');
+                if (radios.length && hasilVal) {
+                    let matched = null;
+                    radios.forEach(r => { if (r.value === hasilVal) matched = r; });
+                    if (matched) {
+                        matched.checked = true;
+                        matched.dispatchEvent(new Event('input', { bubbles: true }));
+                        matched.dispatchEvent(new Event('change', { bubbles: true }));
+                    }
+                } else {
+                    // Fallback untuk halaman per-Aset yang memakai select.
+                    const hasilSel = document.querySelector('select[name="hasil"], #hasil, #filterHasilSelect');
+                    if (hasilSel && hasilVal) {
+                        const opts = Array.from(hasilSel.options || []).map(o => o.value);
+                        if (opts.includes(hasilVal)) {
+                            hasilSel.value = hasilVal;
+                            hasilSel.dispatchEvent(new Event('input', { bubbles: true }));
+                            hasilSel.dispatchEvent(new Event('change', { bubbles: true }));
+                        }
+                    }
+                }
+            }""", {"awal": awal, "akhir": akhir, "typeVal": type_val, "hasilVal": hasil_norm})
 
             clicked_filter = _safe_evaluate(page, """() => {
                 const btn = document.querySelector('#submited, button[type="submit"], input[type="submit"], button.btn-primary');
@@ -2031,6 +2112,36 @@ def _run_p3ste_download_task(
 
             if checkpoint_data:
                 _add_p3ste_log("info", f"📌 Ditemukan checkpoint {len(checkpoint_data)} file. Fitur Resume otomatis aktif.")
+
+            # Gunakan halaman besar agar rekap 205 data hanya butuh dua transisi.
+            _safe_evaluate(page, """() => {
+                try {
+                    const tbl = Array.from(document.querySelectorAll('table')).find(t =>
+                        typeof $ !== 'undefined' && $.fn && $.fn.DataTable && $.fn.DataTable.isDataTable(t));
+                    if (!tbl) return false;
+                    const dt = $(tbl).DataTable();
+                    if (dt.page.len() !== 100) dt.page.len(100).draw('page');
+                    const len = document.querySelector("select[name$='_length']");
+                    if (len) len.value = '100';
+                    return true;
+                } catch (e) { return false; }
+            }""")
+            for _ in range(30):
+                if _p3ste_state["cancelled"]:
+                    break
+                page.wait_for_timeout(1000)
+                page_length = _safe_evaluate(page, """() => {
+                    try {
+                        if (typeof $ !== 'undefined' && $.fn && $.fn.DataTable) {
+                            for (const t of document.querySelectorAll('table'))
+                                if ($.fn.DataTable.isDataTable(t)) return $(t).DataTable().page.len();
+                        }
+                    } catch (e) {}
+                    return 0;
+                }""") or 0
+                if page_length == 100:
+                    _add_p3ste_log("info", "Pagination DataTables disetel ke 100 baris per halaman.")
+                    break
 
             page_index = 1
             total_downloaded = 0
@@ -2366,7 +2477,7 @@ def _run_p3ste_download_task(
                     if total_downloaded > _p3ste_state["total"]:
                         _p3ste_state["total"] = total_downloaded
 
-                old_first_id = new_page_pdfs[0]["id"] if new_page_pdfs else None
+                old_first_ids = {str(item.get("id")) for item in new_page_pdfs[:5] if item.get("id")}
 
                 # Jika seluruh file di halaman ini dilewati secara instan dari checkpoint (<10ms),
                 # beri jeda stabilisasi 2 detik agar DataTables selesai mengikat event pagination.
@@ -2381,7 +2492,10 @@ def _run_p3ste_download_task(
                     if _p3ste_state["cancelled"]:
                         break
 
-                    can_go_next = _safe_evaluate(page, """() => {
+                    if next_attempt:
+                        page.wait_for_timeout(next_attempt * 10000)
+
+                    can_go_next = _safe_evaluate(page, """(args) => {
                         // 1. Prioritaskan DataTables API langsung jika tersedia
                         try {
                             if (typeof $ !== 'undefined' && $.fn && $.fn.DataTable) {
@@ -2391,7 +2505,8 @@ def _run_p3ste_download_task(
                                         const dt = $(tbl).DataTable();
                                         const info = dt.page.info();
                                         if (info && info.pages > 1 && info.page < info.pages - 1) {
-                                            dt.page('next').draw('page');
+                                            if (args.jump) dt.page(info.page + 1).draw('page');
+                                            else dt.page('next').draw('page');
                                             return { hasNext: true, page: info.page + 2, totalPages: info.pages, method: 'api' };
                                         }
                                     }
@@ -2406,7 +2521,7 @@ def _run_p3ste_download_task(
                             return { hasNext: true, method: 'dom' };
                         }
                         return { hasNext: false };
-                    }""") or {}
+                    }""", {"jump": next_attempt == max_next_retries - 1}) or {}
 
                     if not can_go_next.get("hasNext"):
                         # Jika menurut indikator halaman habis tapi target belum terpenuhi, tunggu 2.5s lalu periksa ulang
@@ -2420,44 +2535,25 @@ def _run_p3ste_download_task(
                     if next_attempt == 0:
                         _add_p3ste_log("info", f"Mengeklik 'Selanjutnya' ke Halaman {page_index + 1}...")
                     else:
-                        _add_p3ste_log("warn", f"Mencoba ulang klik 'Selanjutnya' ke Halaman {page_index + 1} (Percobaan {next_attempt + 1}/{max_next_retries})...")
+                        _add_p3ste_log("warn", f"Mencoba ulang pagination ke Halaman {page_index + 1} (Percobaan {next_attempt + 1}/{max_next_retries})...")
 
-                    # Tunggu proses AJAX DataTables selesai memuat halaman berikutnya (hingga 90 detik)
-                    for wait_sec in range(90):
+                    # Jangan kirim request kedua saat AJAX sebelumnya masih berjalan.
+                    for wait_sec in range(60):
                         if _p3ste_state["cancelled"]: break
                         page.wait_for_timeout(1000)
-
-                        # Re-trigger hanya pada detik ke-45 (agar tidak membatalkan AJAX P3-STE yang memakan 25-35 detik)
-                        if wait_sec == 45:
-                            _safe_evaluate(page, """() => {
-                                try {
-                                    if (typeof $ !== 'undefined' && $.fn && $.fn.DataTable) {
-                                        const tables = Array.from(document.querySelectorAll('table'));
-                                        for (const tbl of tables) {
-                                            if ($.fn.DataTable.isDataTable(tbl)) {
-                                                $(tbl).DataTable().page('next').draw('page');
-                                                return;
-                                            }
-                                        }
-                                    }
-                                } catch (e) {}
-                                const nextLi = document.querySelector('li#table_next, #table_next, li.paginate_button.next, #tblData_next');
-                                if (nextLi && !nextLi.classList.contains('disabled')) {
-                                    const a = nextLi.querySelector('a') || nextLi;
-                                    a.click();
-                                }
-                            }""")
-
-                        cur_first_id = _safe_evaluate(page, r"""() => {
-                            const tr = document.querySelector('#table tbody tr, table tbody tr');
-                            if (!tr || tr.querySelector('.dataTables_empty')) return null;
-                            const m = (tr.innerHTML || '').match(/exports\/pdf\/(\d{4,8})|['"](\d{5,8})['"]/i);
-                            if (m) return m[1] || m[2];
-                            const txtMatch = (tr.innerText || '').match(/\b(\d{6,8})\b/);
-                            return txtMatch ? txtMatch[1] : null;
+                        cur_first_ids = _safe_evaluate(page, r"""() => {
+                            const ids = [];
+                            const rows = document.querySelectorAll('#table tbody tr, table tbody tr');
+                            for (const tr of Array.from(rows).slice(0, 5)) {
+                                if (tr.querySelector('.dataTables_empty')) continue;
+                                const m = (tr.innerHTML || '').match(/exports\/pdf\/(\d{4,8})|['"](\d{5,8})['"]/i);
+                                const txtMatch = (tr.innerText || '').match(/\b(\d{6,8})\b/);
+                                const id = m ? (m[1] || m[2]) : (txtMatch ? txtMatch[1] : null);
+                                if (id) ids.push(String(id));
+                            }
+                            return ids;
                         }""")
-
-                        if cur_first_id and cur_first_id != old_first_id:
+                        if cur_first_ids and any(row_id not in old_first_ids for row_id in cur_first_ids):
                             page_changed = True
                             break
 
@@ -2466,7 +2562,9 @@ def _run_p3ste_download_task(
 
                 if not page_changed:
                     if _p3ste_state["total"] > 0 and total_downloaded < _p3ste_state["total"]:
-                        _add_p3ste_log("warn", f"⚠️ Halaman berikutnya tidak merespons setelah beberapa percobaan. Pengunduhan diselesaikan pada {total_downloaded} dari target {_p3ste_state['total']} data.")
+                        msg = f"Pagination gagal: berhenti di {total_downloaded} dari target {_p3ste_state['total']} data; halaman berikutnya tidak berubah setelah 3 percobaan."
+                        _p3ste_state["error"] = msg
+                        _add_p3ste_log("error", msg)
                     else:
                         _add_p3ste_log("info", "Halaman berikutnya tidak memuat data baru. Selesai.")
                     break
@@ -2488,7 +2586,10 @@ def _run_p3ste_download_task(
                 if target_tot > 0 and success_count >= target_tot:
                     _add_p3ste_log("success", f"🎉 Selesai! Semua {success_count} dari {target_tot} file PDF berhasil diunduh 100%.")
                 else:
-                    _add_p3ste_log("success", f"Selesai! Berhasil mengunduh total {success_count} file PDF dari semua halaman.")
+                    if _p3ste_state.get("error"):
+                        _add_p3ste_log("error", f"Tidak lengkap: {success_count} dari target {target_tot} file PDF.")
+                    else:
+                        _add_p3ste_log("success", f"Selesai! Berhasil mengunduh total {success_count} file PDF dari semua halaman.")
 
             try:
                 context.close()
@@ -2942,7 +3043,58 @@ def resolve_fuzzy_path(raw_path: str) -> str:
     return curr if os.path.exists(curr) else clean_p
 
 
-def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
+def _archive_roots(source_dir, target_dir):
+    source = Path(source_dir.strip()).resolve()
+    target = Path(target_dir.strip()).resolve()
+    if target == source or target in source.parents:
+        raise ValueError("Folder tujuan harus terpisah dan bukan induk folder sumber.")
+    if target.exists() and not target.is_dir():
+        raise ValueError("Jalur tujuan harus berupa folder.")
+    return source, target
+
+
+def _archive_destination(target, relative):
+    if Path(relative).anchor or ".." in Path(relative).parts:
+        raise ValueError("Jalur foto harus relatif terhadap folder yang dipilih.")
+    path = target / relative
+    resolved = path.resolve()
+    if resolved != path or (path.is_file() and path.stat().st_nlink > 1):
+        raise ValueError("Jalur hasil berada di luar folder tujuan.")
+    return path
+
+
+def _archive_clean_name(name):
+    photo = Path(name)
+    return f"{photo.stem if photo.suffix.lower() == '.jpg' else photo.name}.clean.jpg"
+
+
+def _archive_output_folder(target, relative, names):
+    folder = _archive_destination(target, relative)
+    _archive_destination(target, relative / "meta.json")
+    for name in names:
+        for entry in (name, _archive_clean_name(name), f"{name}.unedited", f"{name}.detector.json"):
+            _archive_destination(target, relative / entry)
+    return str(folder)
+
+
+def _archive_folder_photos(source, target, relative):
+    folder = (source / relative).resolve()
+    if not folder.is_relative_to(source) or folder.is_relative_to(target):
+        raise ValueError("Jalur foto berada di luar sumber atau di dalam tujuan.")
+    if not folder.is_dir():
+        return []
+    return sorted(path.name for path in folder.iterdir()
+                  if _is_archive_photo(path.name) and path.is_file() and not path.is_symlink())
+
+
+def _is_archive_photo(name):
+    lower_name = name.lower()
+    return lower_name.endswith((".jpg", ".jpeg", ".png")) and not lower_name.endswith(
+        (".clean.jpg", ".original_backup.jpg", ".orig.jpg", ".unedited")
+    )
+
+
+def scan_deep_photo_subfolders(folder_path: str, target_dir: str = "", archive=False):
     """
     Pemindai subfolder berkinerja tinggi (multi-threaded, memory-cached)
     untuk struktur folder 03 (ekspor mentah), folder 04 (foto editan per Tim),
@@ -2956,12 +3108,15 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
         return [], resolved_folder
 
     norm_target = ""
-    if target_dir:
+    if archive and target_dir:
+        _, target_root = _archive_roots(norm_folder, target_dir)
+        norm_target = str(target_root)
+    elif target_dir:
         res_target = resolve_fuzzy_path(target_dir)
         if os.path.isdir(res_target):
             norm_target = os.path.normpath(res_target)
 
-    ignored_dirs = {".git", "node_modules", "__pycache__", "backups", "_temp_merged", ".obsidian"}
+    ignored_dirs = set() if archive else {".git", "node_modules", "__pycache__", "backups", "_temp_merged", ".obsidian"}
     has_export_root = any(
         os.path.isdir(os.path.join(norm_folder, d))
         for d in ("03_export_foto", "03_photos_export")
@@ -2969,6 +3124,8 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
     skip_wrappers = {"03_export_foto_updated", "03_photos_cropped_temp"}
     if has_export_root:
         skip_wrappers.update({"04_photos_edited", "04_foto_edited"})
+    if archive:
+        skip_wrappers.clear()
 
     def _scan_single_branch(branch_root):
         local_assets = []
@@ -2977,12 +3134,11 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                 d for d in dirs
                 if d.lower() not in ignored_dirs
                 and d.lower() not in skip_wrappers
-                and not (norm_target and os.path.normpath(os.path.join(root, d)).lower() == norm_target.lower())
+                and not (archive and (Path(root) / d).resolve() != Path(root).resolve() / d)
+                and not (norm_target and os.path.normcase(os.path.realpath(os.path.join(root, d))) == os.path.normcase(os.path.realpath(norm_target)))
             ]
             img_files = [
-                f for f in files
-                if f.lower().endswith((".jpg", ".jpeg", ".png"))
-                and not f.lower().endswith((".clean.jpg", ".original_backup.jpg", ".orig.jpg", ".unedited"))
+                f for f in files if _is_archive_photo(f) and not (archive and (Path(root) / f).is_symlink())
             ]
             if not img_files:
                 continue
@@ -3040,13 +3196,19 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                 detail = os.path.basename(root)
 
             clean_rel = f"{station}/{category}/{detail}".strip("/")
+            if archive:
+                clean_rel = rel_path
 
             # Deteksi file hasil di folder tujuan jika norm_target tersedia
             dst_folder = None
             dst_files_map = {}
             dst_meta = {}
             dst_date = ""
-            if norm_target:
+            if archive and norm_target:
+                candidate = _archive_destination(Path(norm_target), rel_path)
+                if candidate.is_dir():
+                    dst_folder = str(candidate)
+            elif norm_target:
                 parts_f3 = [
                     p for p in clean_rel.split("/")
                     if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
@@ -3069,22 +3231,18 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                             tim = c_tim
                         break
 
-                if dst_folder and os.path.isdir(dst_folder):
-                    try:
-                        for dfn in os.listdir(dst_folder):
-                            dfn_l = dfn.lower()
-                            if dfn_l.endswith((".jpg", ".jpeg", ".png")) and not dfn_l.endswith((".clean.jpg", ".original_backup.jpg", ".orig.jpg", ".unedited")):
-                                dst_files_map[dfn_l] = dfn
+            if dst_folder and os.path.isdir(dst_folder):
+                try:
+                    for dfn in os.listdir(dst_folder):
+                        if _is_archive_photo(dfn) and os.path.isfile(os.path.join(dst_folder, dfn)):
+                            dst_files_map[dfn.lower()] = dfn
 
-                        m_file = os.path.join(dst_folder, "meta.json")
-                        if os.path.isfile(m_file):
-                            try:
-                                with open(m_file, "r", encoding="utf-8") as mf:
-                                    dst_meta = json.load(mf)
-                            except Exception:
-                                pass
-                    except Exception:
-                        pass
+                    m_file = os.path.join(dst_folder, "meta.json")
+                    if os.path.isfile(m_file):
+                        with open(m_file, "r", encoding="utf-8") as mf:
+                            dst_meta = json.load(mf)
+                except Exception:
+                    pass
 
             def _photo_sort_key(fn):
                 fn_l = fn.lower()
@@ -3096,7 +3254,7 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
             sorted_img_files = sorted(img_files, key=_photo_sort_key)
 
             photos = []
-            is_edited_folder = source_type == "timemark" or "04_photos_edited" in root.lower() or "04_foto_edited" in root.lower()
+            is_edited_folder = not archive and (source_type == "timemark" or "04_photos_edited" in root.lower() or "04_foto_edited" in root.lower())
             for p_name in sorted_img_files:
                 p_abs = os.path.abspath(os.path.join(root, p_name))
                 try:
@@ -3110,10 +3268,11 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                 # tanpa teks tanggal tercetak ganda di belakangnya.
                 p_stem = os.path.splitext(p_name)[0]
                 clean_abs = None
-                for c_clean_dir in (dst_folder, root):
+                for c_clean_dir in ((dst_folder,) if archive else (dst_folder, root)):
                     if not c_clean_dir:
                         continue
-                    cand_clean = os.path.join(c_clean_dir, f"{p_stem}.clean.jpg")
+                    clean_name = _archive_clean_name(p_name) if archive else f"{p_stem}.clean.jpg"
+                    cand_clean = os.path.join(c_clean_dir, clean_name)
                     if os.path.isfile(cand_clean):
                         clean_abs = os.path.abspath(cand_clean)
                         break
@@ -3141,8 +3300,10 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                     except Exception:
                         out_mtime = 1
                     out_url = f"/api/timemark/photo-file?path={urllib.parse.quote(out_abs)}&t={out_mtime}"
-                    has_out = True
                     out_meta = dict(dst_meta.get(out_fn) or dst_meta.get(p_name) or {})
+                    has_out = not archive or not (
+                        out_meta.get("ocrFailed") or os.path.isfile(out_abs + ".unedited")
+                    )
 
                     # Pastikan koordinat xPos / yPos selalu akurat mengikuti meta.json, YOLO label (.txt), atau standar pipeline (14, 220)
                     stem = os.path.splitext(p_name)[0]
@@ -3191,7 +3352,7 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                     "outputAbsPath": out_abs,
                     "hasOutput": has_out,
                     "outputMeta": out_meta,
-                    "meta": out_meta if has_out else {},
+                    "meta": out_meta if has_out or archive else {},
                     "hasClean": bool(clean_abs),
                     "cleanUrl": clean_url,
                 })
@@ -3205,13 +3366,13 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
                 "category": category,
                 "detail": detail,
                 "identifier": detail,
-                "relDir": rel_path if rel_path and rel_path != "." else detail,
+                "relDir": rel_path if archive or (rel_path and rel_path != ".") else detail,
                 "cleanRel": clean_rel,
                 "absPath": os.path.abspath(root),
                 "dstFolder": dst_folder,
                 "dateText": dst_date or "",
                 "targetDateText": dst_date or "",
-                "tim": tim,
+                "tim": "" if archive else tim,
                 "sourceType": "timemark" if (has_any_edited or has_any_output) else "export",
                 "hasEdited": has_any_edited,
                 "hasOutput": has_any_output,
@@ -3233,7 +3394,7 @@ def scan_deep_photo_subfolders(folder_path: str, target_dir: str = ""):
         top_entries = []
 
     discovered_assets = []
-    if len(top_entries) > 1:
+    if len(top_entries) > 1 and not archive:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(top_entries))) as executor:
             for batch in executor.map(_scan_single_branch, top_entries):
                 discovered_assets.extend(batch)
@@ -3342,6 +3503,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_get_accounts()
         elif parsed.path == "/api/get-file":
             self._handle_get_file(parsed)
+        elif parsed.path == "/api/read-pdf":
+            self._handle_read_pdf(parsed)
         elif parsed.path == "/api/list-folder-pdfs":
             self._handle_list_folder_pdfs(parsed)
         elif parsed.path == "/api/timemark/status":
@@ -3410,6 +3573,30 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Content-Type", "application/pdf")
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(content)
+        except Exception as e:
+            self._json({"error": str(e)}, 500)
+
+    def _handle_read_pdf(self, parsed):
+        try:
+            peer = self.client_address[0]
+            supplied = self.headers.get("X-Sintelis-Desktop", "")
+            if not _is_authorized_local_pdf_request(peer, supplied):
+                self.send_error(403, "Akses hanya diizinkan dari desktop lokal")
+                return
+            file_path = urllib.parse.parse_qs(parsed.query).get("path", [""])[0]
+            if not file_path or not file_path.lower().endswith(".pdf") or not os.path.isfile(file_path) or not os.path.isfile(os.path.realpath(file_path)):
+                self.send_error(404, "PDF tidak ditemukan")
+                return
+            with open(file_path, "rb") as f:
+                content = f.read()
+            if not content.startswith(b"%PDF"):
+                self.send_error(415, "File bukan PDF valid")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/pdf")
+            self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
         except Exception as e:
@@ -3671,10 +3858,11 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             deep_mode = qs.get("deep", ["0"])[0] in ("1", "true")
             force_refresh = qs.get("refresh", ["0"])[0] in ("1", "true")
             schedule_param = qs.get("schedule", [""])[0].strip()
+            archive = qs.get("archive", ["0"])[0] == "1"
 
             target_folder_q = qs.get("targetFolder", [""])[0].strip()
             pipe_rev = pipeline_runner.state.get("revision", 0)
-            cache_key = f"{folder}::{target_dir_param}::{target_folder_q}::{deep_mode}::{schedule_param}::{pipe_rev}"
+            cache_key = f"{folder}::{target_dir_param}::{target_folder_q}::{deep_mode}::{schedule_param}::{pipe_rev}::{archive}"
             if not force_refresh and _TIMEMARK_PHOTOS_CACHE.get("key") == cache_key:
                 if (time.time() - _TIMEMARK_PHOTOS_CACHE.get("time", 0)) < 120:
                     self._json(_TIMEMARK_PHOTOS_CACHE["data"])
@@ -3692,7 +3880,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
             if deep_mode:
                 target_folder = qs.get("targetFolder", [""])[0]
-                deep_assets, resolved_path = scan_deep_photo_subfolders(folder, target_dir=target_folder)
+                deep_assets, resolved_path = scan_deep_photo_subfolders(folder, target_dir=target_folder, archive=archive)
                 resp_data = {
                     "ok": True,
                     "assets": deep_assets,
@@ -4400,7 +4588,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             with open(file_path, "rb") as f:
                 content = f.read()
             self.send_response(200)
-            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Type", "image/png" if file_path.lower().endswith(".png") else "image/jpeg")
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Cache-Control", "no-cache, max-age=0, must-revalidate")
@@ -4923,6 +5111,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
 
     def _handle_timemark_manual_edit(self):
+        archive_locked = False
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length)
@@ -4933,6 +5122,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             target_dir = data.get("targetDir") or ""
             raw_rel = data.get("rawRelPath") or data.get("assetRelPath") or ""
             clean_rel = data.get("cleanRel") or ""
+            archive = data.get("archive") is True
             date_text = data.get("dateText", "").strip()
             y_pos = data.get("yPos")
             x_pos = data.get("xPos")
@@ -4950,11 +5140,19 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if not raw_rel:
                 self._json({"ok": False, "error": "rawRelPath wajib diisi."}, 400)
                 return
+            if archive:
+                if not source_dir or not target_dir:
+                    self._json({"ok": False, "error": "Pilih folder sumber dan tujuan terlebih dahulu."}, 400)
+                    return
+                archive_locked = _ARCHIVE_WRITE_LOCK.acquire(blocking=False)
+                if not archive_locked:
+                    self._json({"ok": False, "error": "Ganti Tanggal Foto sedang memproses hasil."}, 409)
+                    return
 
             norm_rel = raw_rel.replace("\\", "/").strip("/")
             parts = norm_rel.split("/")
             origin_stem = "0"
-            if norm_rel.lower().endswith(".jpg"):
+            if (archive and _is_archive_photo(norm_rel)) or norm_rel.lower().endswith(".jpg"):
                 asset_rel = "/".join(parts[:-1])
                 curr_fname = parts[-1]
                 origin_stem = os.path.splitext(curr_fname)[0]
@@ -4965,34 +5163,46 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
             # Modus Khusus: Batch Date Editor dengan sourceDir & targetDir (Folder 3 murni tanpa folder Tim_N)
             if source_dir and target_dir:
-                norm_clean = (clean_rel or asset_rel).replace("\\", "/").strip("/")
-                parts_f3 = [
-                    p for p in norm_clean.split("/")
-                    if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
-                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp", "04_time", "04_koordinat")
-                ]
-                dst_rel = "/".join(parts_f3) if parts_f3 else norm_clean
-                tim_norm = str(tim_group or "").strip().replace(" ", "_")
-                if tim_norm and re.match(r"^Tim_\d+$", tim_norm, re.IGNORECASE) and (
-                    os.path.isdir(os.path.join(target_dir, tim_norm))
-                    or os.path.basename(os.path.normpath(target_dir)).lower() in ("04_photos_edited", "04_foto_edited")
-                ):
-                    dst_folder = os.path.normpath(os.path.join(target_dir, tim_norm, dst_rel))
+                if archive:
+                    source, target = _archive_roots(source_dir, target_dir)
+                    relative_photo = Path(raw_rel)
+                    relative = relative_photo.parent
+                    _archive_destination(target, relative_photo)
+                    names = _archive_folder_photos(source, target, relative)
+                    target_fnames = names if apply_to_folder else [name for name in names if name == relative_photo.name]
+                    if not target_fnames:
+                        self._json({"ok": False, "error": "Foto sumber tidak ditemukan. Pindai ulang folder sumber."}, 404)
+                        return
+                    dst_folder = _archive_output_folder(target, relative, target_fnames)
+                    src_folder = str(source / relative)
                 else:
-                    dst_folder = os.path.normpath(os.path.join(target_dir, dst_rel))
+                    norm_clean = (clean_rel or asset_rel).replace("\\", "/").strip("/")
+                    parts_f3 = [
+                        p for p in norm_clean.split("/")
+                        if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
+                        and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp", "04_time", "04_koordinat")
+                    ]
+                    dst_rel = "/".join(parts_f3) if parts_f3 else norm_clean
+                    tim_norm = str(tim_group or "").strip().replace(" ", "_")
+                    if tim_norm and re.match(r"^Tim_\d+$", tim_norm, re.IGNORECASE) and (
+                        os.path.isdir(os.path.join(target_dir, tim_norm))
+                        or os.path.basename(os.path.normpath(target_dir)).lower() in ("04_photos_edited", "04_foto_edited")
+                    ):
+                        dst_folder = os.path.normpath(os.path.join(target_dir, tim_norm, dst_rel))
+                    else:
+                        dst_folder = os.path.normpath(os.path.join(target_dir, dst_rel))
+                    src_folder = None
+                    for cand_s in [
+                        os.path.normpath(os.path.join(source_dir, asset_rel)),
+                        os.path.normpath(os.path.join(source_dir, dst_rel)),
+                        os.path.normpath(os.path.join(source_dir, norm_clean))
+                    ]:
+                        if os.path.isdir(cand_s):
+                            src_folder = cand_s
+                            break
+                    if not src_folder:
+                        src_folder = os.path.normpath(os.path.join(source_dir, dst_rel))
                 os.makedirs(dst_folder, exist_ok=True)
-
-                src_folder = None
-                for cand_s in [
-                    os.path.normpath(os.path.join(source_dir, asset_rel)),
-                    os.path.normpath(os.path.join(source_dir, dst_rel)),
-                    os.path.normpath(os.path.join(source_dir, norm_clean))
-                ]:
-                    if os.path.isdir(cand_s):
-                        src_folder = cand_s
-                        break
-                if not src_folder:
-                    src_folder = os.path.normpath(os.path.join(source_dir, dst_rel))
 
                 dst_meta_path = os.path.join(dst_folder, "meta.json")
                 dst_meta = {}
@@ -5017,11 +5227,10 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 for fname in target_fnames:
                     in_cand = os.path.join(src_folder, fname)
                     out_target = os.path.join(dst_folder, fname)
-                    stem = os.path.splitext(fname)[0]
-
-                    clean_cand = os.path.join(dst_folder, f"{stem}.clean.jpg")
-                    if not os.path.isfile(clean_cand):
-                        cand_s_clean = os.path.join(src_folder, f"{stem}.clean.jpg")
+                    clean_name = _archive_clean_name(fname) if archive else f"{os.path.splitext(fname)[0]}.clean.jpg"
+                    clean_cand = os.path.join(dst_folder, clean_name)
+                    if not archive and not os.path.isfile(clean_cand):
+                        cand_s_clean = os.path.join(src_folder, clean_name)
                         if os.path.isfile(cand_s_clean):
                             clean_cand = cand_s_clean
 
@@ -5029,19 +5238,28 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     want_stamp = process_immediately or erase_behind or (not save_only)
                     if not want_stamp:
                         # Non-destructive virtual layer: simpan koordinat ke meta.json murni (<1 ms)
+                        if archive and not os.path.isfile(out_target):
+                            continue
                         processed_count += 1
                     elif (bake or bake_stamp) and (not erase_behind) and os.path.isfile(clean_cand):
                         # Fast-path in-memory stamp tanpa subprocess (bake fisik opsional)
                         if _stamp_clean_photo_direct(clean_cand, out_target, date_text, x_pos, y_pos):
                             processed_count += 1
+                        elif archive:
+                            continue
                     elif (not bake_stamp) and (not bake) and (not erase_behind) and os.path.isfile(clean_cand):
                         # Kembalikan output ke Virtual Layer bersih tanpa OCR/daemon ulang
                         os.makedirs(os.path.dirname(out_target), exist_ok=True)
-                        shutil.copy2(clean_cand, out_target)
+                        if archive and Path(fname).suffix.lower() == ".png":
+                            from PIL import Image
+                            with Image.open(clean_cand) as clean_image:
+                                clean_image.save(out_target)
+                        else:
+                            shutil.copy2(clean_cand, out_target)
                         processed_count += 1
                     else:
                         if not os.path.isfile(in_cand):
-                            if os.path.isfile(out_target):
+                            if not archive and os.path.isfile(out_target):
                                 in_cand = out_target
                             else:
                                 continue
@@ -5062,8 +5280,11 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                             "detector": detector,
                             "erase_behind_box": erase_behind,
                             "bake_stamp": bake_stamp,
+                            "archive": archive,
                         })
                         if not used_daemon:
+                            if archive:
+                                cmd_args.append("--archive")
                             if bake_stamp:
                                 cmd_args.append("--bake-stamp")
                             cmd = make_script_cmd("edit_timemark_ide1.py", cmd_args)
@@ -5088,6 +5309,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                         unedit_f = out_target + ".unedited"
                         if os.path.isfile(unedit_f):
+                            if archive:
+                                continue
                             try:
                                 os.remove(unedit_f)
                             except Exception:
@@ -5095,8 +5318,10 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
                         if os.path.isfile(out_target):
                             processed_count += 1
+                        elif archive:
+                            continue
 
-                        dst_clean = os.path.join(dst_folder, f"{stem}.clean.jpg")
+                        dst_clean = os.path.join(dst_folder, clean_name)
                         if os.path.isfile(dst_clean):
                             clean_cand = dst_clean
 
@@ -5107,6 +5332,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         baked_state = bool(prev_meta.get("baked", False))
                     else:
                         baked_state = bool(bake_stamp or (bake and os.path.isfile(clean_cand)))
+                        if archive and detector in ("timpa_tanggal", "google_vision") and not os.path.isfile(clean_cand):
+                            baked_state = True
 
                     dst_meta[fname] = {
                         "stage": "stage_manual_override",
@@ -5123,10 +5350,16 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     if baked_state:
                         baked_any = True
 
+                if archive and not processed_count:
+                    _invalidate_timemark_photos_cache()
+                    self._json({"ok": False, "error": "Tidak ada foto yang berhasil diedit."}, 422)
+                    return
                 try:
                     with open(dst_meta_path, "w", encoding="utf-8") as dmf:
                         json.dump(dst_meta, dmf, indent=2, ensure_ascii=False)
                 except Exception as e_meta_save:
+                    if archive:
+                        raise
                     _log(f"Notice saving manual edit meta: {e_meta_save}")
 
                 _invalidate_timemark_photos_cache()
@@ -5444,6 +5677,9 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             _log(f"Manual edit error: {e}")
             self._json({"ok": False, "error": str(e)}, 500)
+        finally:
+            if archive_locked:
+                _ARCHIVE_WRITE_LOCK.release()
 
     def _handle_timemark_swap_photo(self):
         """
@@ -5955,21 +6191,15 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if not folders:
                 self._json({"ok": False, "error": "Tidak ada folder aset yang dicentang."}, 400)
                 return
-            if _BATCH_DATE_STATE.get("running"):
-                self._json({"ok": False, "error": "Proses Ganti Tanggal sedang berjalan."}, 409)
-                return
+            source, target = _archive_roots(source_dir, target_dir)
 
-            os.makedirs(target_dir, exist_ok=True)
-            src_root, src_raw, _ = _resolve_photo_directories(source_dir)
-            if not os.path.isdir(src_raw) and os.path.isdir(source_dir):
-                src_raw = source_dir
-
-            # Parse tanggal target ke datetime.date untuk builder schedule.json Step 4
+            # Validasi tanggal untuk teks watermark.
             from datetime import date as _date_cls
             try:
                 target_d = _date_cls.fromisoformat(input_date_iso[:10]) if input_date_iso else _date_cls.today()
-            except Exception:
-                target_d = _date_cls.today()
+            except ValueError:
+                self._json({"ok": False, "error": "Tanggal watermark tidak valid."}, 400)
+                return
 
             try:
                 hh0, mm0 = [int(x) for x in start_time.split(":")[:2]]
@@ -5991,39 +6221,29 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if not os.path.isfile(data_acuan):
                 data_acuan = os.path.join(ENGINE_DIR, "data_acuan.json")
             try:
-                from timemark_engine.scheduler import load_mapping, load_data_acuan, get_waktu, m2iso
+                from timemark_engine.scheduler import load_mapping, load_data_acuan, get_waktu, m2hhmm
             except ImportError:
-                from scheduler import load_mapping, load_data_acuan, get_waktu, m2iso
+                from scheduler import load_mapping, load_data_acuan, get_waktu, m2hhmm
             mapping = load_mapping(Path(time_mapping)) if os.path.isfile(time_mapping) else {}
             acuan = load_data_acuan(Path(data_acuan)) if os.path.isfile(data_acuan) else {}
 
-            # Bangun entri schedule.json standar Step 4 dari folder tercentang
+            # Hitung jam seperti sebelumnya; tujuan tidak bergantung pada kategori atau tim.
             team_clocks = {t: jam_mulai for t in range(1, tim_max + 1)}
             cur_tim = 1
-            new_scheds = []
-            total_photos = 0
+            archive_dates = {}
+            seen_folders = set()
+            new_date = date_text or target_d.strftime("%d-%m-%Y")
             for f_item in folders:
-                rel_dir = f_item.get("relDir") or f_item.get("relPath") or ""
-                clean_rel = f_item.get("cleanRel") or rel_dir
-                norm_clean = clean_rel.replace("\\", "/").strip("/")
-                parts_f3 = [
-                    p for p in norm_clean.split("/")
-                    if p and not re.match(r"^tim[_\s]\d+$", p, re.IGNORECASE)
-                    and p.lower() not in ("04_photos_edited", "04_foto_edited", "03_export_foto", "03_photos_export", "03_export_foto_updated", "03_photos_cropped_temp", "04_time", "04_koordinat")
-                ]
-                if len(parts_f3) >= 3:
-                    btp = parts_f3[0]
-                    category = parts_f3[1]
-                    identifier = "/".join(parts_f3[2:])
-                elif len(parts_f3) == 2:
-                    btp = f_item.get("station") or "BTP JAK"
-                    category = parts_f3[0]
-                    identifier = parts_f3[1]
-                else:
-                    btp = f_item.get("station") or "BTP JAK"
-                    category = f_item.get("category") or "ASET"
-                    identifier = f_item.get("identifier") or (parts_f3[0] if parts_f3 else "ASET")
-
+                relative = Path(f_item.get("relDir") or ".")
+                _archive_destination(target, relative)
+                if relative in seen_folders:
+                    continue
+                seen_folders.add(relative)
+                selected_names = set(f_item.get("photos") or [])
+                names = [name for name in _archive_folder_photos(source, target, relative) if name in selected_names]
+                if not names:
+                    continue
+                category = f_item.get("category") or "ASET"
                 w = get_waktu(category, mapping, acuan) if time_mode == "auto" else 0
                 if time_mode == "auto":
                     if (team_clocks[cur_tim] > jam_selesai) or (team_clocks[cur_tim] > jam_mulai and team_clocks[cur_tim] + w > jam_selesai):
@@ -6037,62 +6257,23 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     t50 = round(t0 + w / 2.0)
                     t100 = min(jam_selesai, t0 + w)
                     team_clocks[cur_tim] = t0 + w
-                    file_tim = cur_tim
                 else:
                     t0 = t50 = t100 = jam_mulai
-                    file_tim = 1
-
-                p_names = f_item.get("photos") or ["0.jpg", "50.jpg", "100.jpg"]
-                photos_map = {}
-                for pn in p_names:
-                    fn = pn if isinstance(pn, str) else pn.get("name", "0.jpg")
+                _archive_output_folder(target, relative, names)
+                for fn in names:
                     st_l = os.path.splitext(fn)[0].lower()
-                    tm = t50 if st_l == "50" else (t100 if st_l == "100" else t0)
-                    photos_map[fn] = m2iso(target_d, tm)
-                total_photos += len(photos_map)
+                    minutes = {"50": t50, "100": t100}.get(st_l, t0)
+                    clock = f" {m2hhmm(minutes)}" if include_time else ""
+                    archive_dates[(relative / fn).as_posix()] = new_date + clock
 
-                new_scheds.append({
-                    "file": f"{identifier}.pdf",
-                    "pdf_path": "",
-                    "btp": btp,
-                    "category": category,
-                    "pdf_stem": identifier,
-                    "identifier": identifier,
-                    "location_identifier": identifier,
-                    "folder": identifier,
-                    "date": target_d.strftime("%d-%m-%Y"),
-                    "iso_date": target_d.isoformat(),
-                    "tim": file_tim,
-                    "waktu_menit": w,
-                    "photos": photos_map,
-                })
-
-            # Simpan schedule.json ke induk target_dir (non-destruktif terhadap aset lain)
-            sched_dir = os.path.dirname(os.path.normpath(target_dir))
-            sched_path = os.path.join(sched_dir, "schedule.json")
-            merged_scheds = []
-            new_keys = {(s["btp"], s["category"], s["identifier"]): s for s in new_scheds}
-            if os.path.isfile(sched_path):
-                try:
-                    with open(sched_path, "r", encoding="utf-8") as sf:
-                        old_data = json.load(sf)
-                    for os_item in old_data.get("schedules", []):
-                        k = (os_item.get("btp"), os_item.get("category"), os_item.get("identifier"))
-                        if k not in new_keys:
-                            merged_scheds.append(os_item)
-                except Exception:
-                    pass
-            merged_scheds.extend(new_scheds)
-            with open(sched_path, "w", encoding="utf-8") as sf:
-                json.dump({"version": 3, "schedules": merged_scheds}, sf, indent=2, ensure_ascii=False)
-
-            # Tulis jadwal sementara HANYA berisi folder yang dicentang untuk --only-scheduled
-            batch_sched_path = os.path.join(sched_dir, "logs", "_tmp_batch_schedule.json")
-            os.makedirs(os.path.dirname(batch_sched_path), exist_ok=True)
-            with open(batch_sched_path, "w", encoding="utf-8") as bsf:
-                json.dump({"version": 3, "schedules": new_scheds}, bsf, indent=2, ensure_ascii=False)
-
+            total_photos = len(archive_dates)
+            if not total_photos:
+                self._json({"ok": False, "error": "Tidak ada foto terpilih yang masih tersedia. Pindai ulang folder sumber."}, 400)
+                return
             with _BATCH_DATE_LOCK:
+                if not _ARCHIVE_WRITE_LOCK.acquire(blocking=False):
+                    self._json({"ok": False, "error": "Proses Ganti Tanggal sedang berjalan."}, 409)
+                    return
                 _BATCH_DATE_STATE.update({
                     "running": True,
                     "phase": "starting_daemon",
@@ -6102,12 +6283,16 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     "processedFolders": 0,
                     "processedPhotos": 0,
                     "errors": [],
-                    "message": f"Menyiapkan engine Step 4 (LaMa GPU) untuk {total_photos} foto...",
+                    "message": f"Menyiapkan proses untuk {total_photos} foto...",
                     "error": None,
                 })
 
             def _worker():
+                manifest = None
                 try:
+                    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", suffix=".json", delete=False) as manifest_file:
+                        manifest = Path(manifest_file.name)
+                        json.dump(archive_dates, manifest_file, ensure_ascii=False)
                     _start_timemark_resident_daemon()
                     import urllib.request as _ureq
                     _w_deadline = time.time() + 25.0
@@ -6128,19 +6313,15 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     sub_env["PYTHONIOENCODING"] = "utf-8"
 
                     cmd_args = [
-                        "--input", src_raw,
-                        "--output", target_dir,
-                        "--schedule", batch_sched_path,
+                        "--input", str(source),
+                        "--output", str(target),
+                        "--archive-manifest", str(manifest),
                         "--detector", detector,
-                        "--only-scheduled",
                     ]
                     # Virtual Layer default (identik Step 4 & GalleryPanel). Cap fisik
                     # hanya bila klien secara eksplisit meminta bakeStamp: true.
                     if bool(data.get("bakeStamp", False)):
                         cmd_args.append("--bake-stamp")
-                    if not include_time:
-                        cmd_args.append("--no-time")
-
                     proc = subprocess.Popen(
                         make_script_cmd("edit_timemark_ide1.py", cmd_args),
                         stdout=subprocess.PIPE,
@@ -6152,6 +6333,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         cwd=BASE_DIR,
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000),
                     )
+                    processed_folders = set()
                     for raw_line in proc.stdout:
                         line = raw_line.strip()
                         if not line:
@@ -6165,9 +6347,13 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                                         _BATCH_DATE_STATE["done"] = int(ev.get("done", 0))
                                         _BATCH_DATE_STATE["total"] = int(ev.get("total", total_photos))
                                 elif ev.get("type") == "stage":
+                                    if ev.get("stage") == "stage_fallback_skipped":
+                                        continue
+                                    folder = Path(ev["file"]).parent.as_posix()
+                                    processed_folders.add(folder)
                                     with _BATCH_DATE_LOCK:
                                         _BATCH_DATE_STATE["phase"] = "lama"
-                                        _BATCH_DATE_STATE["currentFolder"] = f"{ev.get('asset_type', '')}/{ev.get('detail', '')}"
+                                        _BATCH_DATE_STATE["currentFolder"] = folder
                                         _BATCH_DATE_STATE["processedPhotos"] += 1
                             except Exception:
                                 pass
@@ -6183,22 +6369,21 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                     _invalidate_timemark_photos_cache()
                     with _BATCH_DATE_LOCK:
                         pp = _BATCH_DATE_STATE["processedPhotos"]
-                        if rc == 0:
+                        if rc == 0 and pp:
                             _BATCH_DATE_STATE.update({
                                 "running": False,
                                 "phase": "done",
                                 "done": _BATCH_DATE_STATE["total"],
-                                "processedFolders": len(new_scheds),
-                                "message": f"Selesai (Step 4 Engine): {len(new_scheds)} folder ({pp} foto) diproses ke 04_photos_edited & schedule.json disimpan!",
+                                "processedFolders": len(processed_folders),
+                                "message": f"{pp}/{total_photos} foto berhasil diproses ke folder tujuan.",
                             })
                         else:
                             _BATCH_DATE_STATE.update({
                                 "running": False,
                                 "phase": "error",
-                                "error": f"Engine Step 4 keluar dengan kode {rc}",
-                                "message": f"Proses berhenti dengan kode {rc}",
+                                "error": f"{pp}/{total_photos} foto berhasil. Proses berhenti dengan kode {rc}." if rc else f"0/{total_photos} foto berhasil. Periksa foto yang perlu koreksi.",
                             })
-                    _log(f"Batch update date (Step 4 Engine) finished: rc={rc}, folders={len(new_scheds)}, photos={pp}")
+                    _log(f"Batch update date finished: rc={rc}, folders={len(processed_folders)}, photos={pp}/{total_photos}")
                 except Exception as e_bg:
                     _log(f"Batch update date background error: {e_bg}")
                     with _BATCH_DATE_LOCK:
@@ -6210,19 +6395,27 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                         })
                 finally:
                     try:
-                        if os.path.isfile(batch_sched_path):
-                            os.remove(batch_sched_path)
+                        if manifest:
+                            manifest.unlink(missing_ok=True)
                     except Exception:
                         pass
+                    _ARCHIVE_WRITE_LOCK.release()
 
-            threading.Thread(target=_worker, daemon=True).start()
+            try:
+                threading.Thread(target=_worker, daemon=True).start()
+            except Exception:
+                with _BATCH_DATE_LOCK:
+                    _BATCH_DATE_STATE.update(running=False, phase="error")
+                    _ARCHIVE_WRITE_LOCK.release()
+                raise
             self._json({
                 "ok": True,
                 "started": True,
                 "total": total_photos,
-                "schedulePath": sched_path,
-                "message": f"Memproses {len(new_scheds)} folder ({total_photos} foto) lewat engine Step 4..."
+                "message": f"Memproses {total_photos} foto ke folder tujuan..."
             })
+        except ValueError as e:
+            self._json({"ok": False, "error": str(e)}, 400)
         except Exception as e:
             _log(f"Batch update date fatal error: {e}")
             self._json({"ok": False, "error": str(e)}, 500)
@@ -6230,6 +6423,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
 
 
     def _handle_timemark_bake_stamp(self):
+        archive_locked = False
         try:
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length)
@@ -6249,6 +6443,29 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if isinstance(asset_rel_paths, str):
                 asset_rel_paths = [asset_rel_paths]
             asset_rel_paths = [str(a).strip() for a in asset_rel_paths if str(a or "").strip()]
+
+            if data.get("archive") is True:
+                source_dir = data.get("sourceDir") or ""
+                if not source_dir or not target_dir:
+                    self._json({"ok": False, "error": "Pilih folder sumber dan tujuan terlebih dahulu."}, 400)
+                    return
+                source, target = _archive_roots(source_dir, target_dir)
+                archive_locked = _ARCHIVE_WRITE_LOCK.acquire(blocking=False)
+                if not archive_locked:
+                    self._json({"ok": False, "error": "Ganti Tanggal Foto sedang memproses hasil."}, 409)
+                    return
+                stamped_total = 0
+                for relative in dict.fromkeys(Path(rel) for rel in asset_rel_paths):
+                    _archive_destination(target, relative)
+                    names = _archive_folder_photos(source, target, relative)
+                    folder = _archive_output_folder(target, relative, names)
+                    stamped_total += _ensure_asset_photos_stamped(folder, archive_photos=names)
+                _invalidate_timemark_photos_cache()
+                self._json({"ok": True, "stampedCount": stamped_total, "message": (
+                    f"Berhasil menempelkan tanggal ke {stamped_total} foto." if stamped_total else
+                    "Tidak ada tanggal baru untuk ditempel. Proses foto atau periksa hasil edit terlebih dahulu."
+                )})
+                return
 
             export_root, _, photos_edited = _resolve_photo_directories(base_dir)
 
@@ -6341,6 +6558,9 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
         except Exception as e:
             _log(f"Bake stamp error: {e}")
             self._json({"ok": False, "error": str(e)}, 500)
+        finally:
+            if archive_locked:
+                _ARCHIVE_WRITE_LOCK.release()
 
     def _handle_timemark_remerge_single(self):
         try:
@@ -7278,12 +7498,20 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 pass
 
     def _handle_select_files(self):
+        try:
+            if not ipaddress.ip_address(self.client_address[0]).is_loopback:
+                self.send_error(403, "Dialog file hanya diizinkan dari desktop lokal")
+                return
+        except ValueError:
+            self.send_error(403, "Dialog file hanya diizinkan dari desktop lokal")
+            return
         if not _dialog_lock.acquire(blocking=False):
             self._json({"paths": [], "items": [], "busy": True})
             return
         try:
             fpaths = _pick_files_native()
-            self._json({"paths": fpaths, "items": [{"path": p, "name": os.path.basename(p)} for p in fpaths]})
+            self._json({"paths": fpaths, "token": _DESKTOP_READ_TOKEN,
+                        "items": [{"path": p, "name": os.path.basename(p), "size": os.path.getsize(p)} for p in fpaths]})
         except Exception as e:
             _log(f"Multi-file selection error: {e}")
             self._json({"error": str(e)}, 500)
@@ -7981,28 +8209,9 @@ def main():
 
     def _on_loaded_bind_drop():
         try:
-            from webview.dom import DOMEventHandler
-
-            def _on_native_drop(e):
-                try:
-                    files = (e or {}).get("dataTransfer", {}).get("files", [])
-                    paths = [
-                        f.get("pywebviewFullPath")
-                        for f in files
-                        if isinstance(f, dict) and f.get("pywebviewFullPath")
-                    ]
-                    _log(f"[DND] drop event files={len(files)} paths={paths}")
-                    if paths:
-                        win.evaluate_js(
-                            f"window.dispatchEvent(new CustomEvent('sintelis-native-drop', {{ detail: {{ paths: {json.dumps(paths)} }} }}));"
-                        )
-                except Exception as ex_drop:
-                    _log(f"[DND] drop handler error: {ex_drop}")
-
-            win.dom.document.events.drop += DOMEventHandler(
-                _on_native_drop, prevent_default=True, stop_propagation=False
-            )
-            _log("[DND] Native drop handler bound on document.")
+            # Jangan bind DOMEventHandler untuk drop: pywebview menserialisasi
+            # dataTransfer.files (termasuk metadata penuh) sebelum callback.
+            _log("[DND] Desktop memakai native file picker; DOM drop bridge dinonaktifkan untuk mencegah serialisasi file event.")
         except Exception as ex:
             _log(f"Native drop bind skipped: {ex}")
 
@@ -8032,4 +8241,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if "--self-check-local-pdf-guard" in sys.argv:
+        _self_check_local_pdf_guard()
+        print("local PDF guard self-check passed")
+        raise SystemExit(0)
     main()

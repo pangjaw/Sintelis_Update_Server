@@ -7,6 +7,7 @@
 import JSZip from 'jszip';
 
 const API = '/api';
+let desktopReadToken = '';
 
 async function apiPost(endpoint, body, maxRetries = 3) {
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
@@ -58,6 +59,28 @@ export async function pickDirectory() {
     if (err.name === 'AbortError') return null;
     return null;
   }
+}
+
+export async function pickPdfFiles() {
+  const desktop = await apiPost('select-files');
+  if (desktop && Array.isArray(desktop.items)) {
+    desktopReadToken = desktop.token || '';
+    return desktop.items;
+  }
+  return null;
+}
+
+export async function readPdfPath(path) {
+  const res = await fetch(`${API}/read-pdf?path=${encodeURIComponent(path)}`, {
+    headers: { 'X-Sintelis-Desktop': desktopReadToken },
+  });
+  if (!res.ok) throw new Error(`Gagal membaca PDF (HTTP ${res.status})`);
+  return res.blob();
+}
+
+export async function readPdfFile(file) {
+  if (file?.nativePath) return readPdfPath(file.nativePath);
+  return file;
 }
 
 function uint8ToBase64(bytes) {

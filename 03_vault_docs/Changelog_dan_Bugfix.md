@@ -2,6 +2,183 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-10 - Ganti Tanggal Foto: Struktur Folder Bebas (Tahap C selesai)
+
+User meminta menu membaca sumber bebas dan menyalin struktur relatif ke tujuan terpisah (`04_edited_photos` sebagai default). Alur lama menormalkan folder menjadi BTP/kategori/aset dan menerapkan aturan pemilihan serta output Step 4, yang menyebabkan foto `WS S23 BOP` terlewat ketika dipilih langsung.
+
+- Task 3 ditutup dengan `tests/test_batch_date_archive.py`: fixture API lulus untuk scan relatif, batch `3/3`, batch `0/3` dengan pesan error, `manual-edit`, `bake-stamp`, preview/OCR+LaMa simulasi, dan sumber utuh tanpa `schedule.json` atau folder `Tim_1` di tujuan.
+- Interpreter uji: `py -3.14` (memiliki modul `webview`); `py -3.11` hanya dipakai untuk `py_compile` pada sesi sebelumnya.
+- Verifikasi final: `py_compile` 3 file Python rc 0; fixture `Lulus: scan relatif, batch 3/3 dan 0/3, edit manual, cap fisik, sumber utuh.`; `--self-check-local-pdf-guard` lulus; `npm --prefix 01_scripts_pendukung/web-app run build` rc 0 (`✓ built in 4.71s`); `git diff --check` bersih.
+- File terkait: `01_scripts_pendukung/web-app/run_desktop_webview.py`, `src/components/timemark/BatchDateEditorPanel.jsx`, `timemark_engine/edit_timemark_ide1.py`, `timemark_engine/timemark_resident_service.py`, `tests/test_batch_date_archive.py`, `PLAN.md`, `PROGRESS.md`, `03_vault_docs/Changelog_dan_Bugfix.md`, `03_vault_docs/Dashboard.md`.
+- Status: seluruh task `[x]`. Perubahan belum di-commit; commit/push dilakukan User dengan mengecualikan `logs/*`, `02_server_update/version.json`, dan berkas tak terkait lainnya. Tidak dijalankan build biner/PyInstaller.
+
+## 2026-12-09 - Analisa (Tahap A): Preview Tanggal Tidak Muncul pada Kartu WS S23 BOP
+
+Status: **Penyebab batch direproduksi di logika kode; menunggu persetujuan Tahap B.**
+
+- Screenshot v1.9.0: tanggal input `09/12/2026 06:00` muncul di panel kanan, sementara tiga kartu `Mentah (03)` masih menampilkan tanggal lama dan `0 / 3 Foto Output`.
+- Log desktop `%TEMP%\sintelis_utility.log` baris 316665–316698 melengkapi `resident_daemon.log`: dua batch selesai 20:24:02 dan 20:25:45 dengan `rc=0, folders=1, photos=0`. Tiap hasil disusul `refresh=1` ke `04_photos_edited` Desember. Scan awal sempat memakai target Oktober.
+- Saat folder `WS S23 BOP` dipilih langsung, scanner dan pembuat jadwal memakai `BTP BD/ASET/WS S23 BOP`. Step 4 membaca `BTP BD/WAYSTATION 3 BULANAN/WS S23 BOP` dari path setelah `03_export_foto`. `--only-scheduled` melewati foto karena kategori tidak cocok. Uji logika kode repo `c0a8366` dengan path sintetis: `ASET` lolos `0/3`; `WAYSTATION 3 BULANAN` lolos `3/3`.
+- Preview panel kanan adalah teks input; kartu menampilkan overlay hanya pada hasil edit yang terdeteksi. `rc=0` saat ini memicu status sukses batch meski 0 foto. `manual-edit` juga tercatat HTTP 200, tetapi log tidak memuat jumlah foto hasil simpan.
+- `PLAN.md` dan `PROGRESS.md`: samakan identitas aset untuk scan/jadwal/output, perjelas status nol hasil, dan verifikasi preview di salinan uji. Tidak membuka JPG atau data sumber/tujuan, mengubah kode produksi, atau menjalankan build.
+
+## 2026-12-09 - Analisa (Tahap A): Integrasi Menu P3-STE Program Realisasi
+
+Status: **Analisa selesai; tidak ada perubahan kode. Kesimpulan: alur aplikasi tidak perlu diubah berdasarkan kebutuhan yang teridentifikasi.**
+
+- Halaman live `https://p3-ste.kai.id/masterdataprogramrealisasi` menunjukkan tab Draft/Program, tombol tambah, pencarian, tabel Program Realisasi, dan aksi bulk. Data Draft dimuat dari `GET /masterdataprogramrealisasi/get-draft`; halaman memakai form `checkedsubmit`. Tabel Draft kosong pada sesi inspeksi; data Program tidak disimpulkan kosong. Tidak ada form yang dikirim atau data yang diubah.
+- Menu P3-STE terkait mencakup Manajemen Data Master (Program Realisasi, PKPTB), Perencanaan Kegiatan, Program Realisasi (Perawatan/Pemeriksaan), dan menu Laporan (Rekap Checklist, PKPTB, Program Realisasi, Berkala, serta laporan bulanan).
+- Kode aplikasi saat ini: `P3STEDownloader.jsx` + `run_desktop_webview.py` mengotomasi unduh PDF dari `rekap_checklist`/`report_asset`, bukan CRUD atau sinkronisasi halaman Master Program Realisasi. `AssetAuditPanel.jsx` membandingkan file PDF lokal dengan target master aset aplikasi dan mengekspor laporan lokal; bukan integrasi data program P3-STE. Pencarian source tidak menemukan endpoint/route `masterdataprogramrealisasi`.
+- Maka istilah “Program Realisasi” yang sama tidak membuktikan kontrak data bersama. Pertahankan alur: pengelolaan program di P3-STE; downloader mengambil PDF checklist; Audit Berkas memeriksa file lokal. Integrasi CRUD/sinkronisasi baru memerlukan permintaan eksplisit, endpoint/izin resmi, dan spesifikasi data.
+- Batas bukti: autentikasi browser aktif saat inspeksi; isi tab Program dan seluruh halaman laporan tidak diuji satu per satu. Kesimpulan menyangkut alur yang ada di repo, bukan audit semua perilaku internal P3-STE.
+- Rencana/task di `PLAN.md` dan `PROGRESS.md`. Tidak ada verifikasi build karena source produksi tidak berubah.
+
+## 2026-12-07 - Tahap B: Perbaiki HTTP 403 pada Baca PDF Native
+
+Status: **Sintaks, self-check guard, dan Vite build lulus. Uji rename end-to-end target Maseng masih menunggu User.**
+
+- `/api/read-pdf`: ganti guard Origin (yang WebView bisa hilangkan) dengan token acak per proses, dibandingkan constant-time, serta peer IP loopback. Path tetap wajib file `.pdf` yang ada; bytes wajib berawalan `%PDF`.
+- `/api/select-files`: hanya loopback boleh membuka native picker; response membawa path/name/size dan token baca. UI menyimpan token di memory modul dan mengirimkannya sebagai header ke endpoint baca.
+- `App.jsx`/`pdfProcessor.js`: native `File` reference mengambil blob dari path backend saat hash/OCR/save; tidak mengirim PDF melalui event payload.
+- Self-check `py -3.11 run_desktop_webview.py --self-check-local-pdf-guard`: lulus untuk IPv4/IPv6 loopback, remote peer, dan token salah.
+- Verifikasi: `py_compile` rc 0; Vite build rc 0 (`✓ built in 645ms`); `git diff --check` bersih.
+- Belum diuji dialog/native request real atau rename target; tetap perlu restart app dan validasi output. Tidak menandai crash/403 selesai secara runtime.
+
+## 2026-12-07 - Analisa (Tahap A): PDF Tunggal Gagal Dibaca karena HTTP 403 setelah Native Picker
+
+Status: **Tahap A — menunggu konfirmasi User; belum ada edit kode pada analisa ini.**
+
+- Screenshot Menu Rename: satu PDF dipilih via native picker, hash dan OCR mulai, kemudian `Gagal membaca PDF (HTTP 403)`; 0 berhasil, 1 error.
+- Alur: `App.jsx:132-150` menyimpan `nativePath`; `fsHandler.js:69-75` fetch `/api/read-pdf` dengan `X-Sintelis-Desktop: 1`; handler `run_desktop_webview.py:3488-3492` juga mewajibkan Origin host localhost/127.0.0.1.
+- Request sudah mencapai handler tetapi ditolak 403. Kemungkinan ketidakcocokan Origin WebView, belum terkonfirmasi tanpa log header request. Bukan bukti PDF rusak karena server menolak sebelum mengirim bytes.
+- Native picker memang menutup OOM dari DOM drag/drop, tetapi read endpoint kini jadi titik gagal berikutnya. Jangan hapus guard tanpa pengganti: server dapat listen LAN. Rencana validasi lokal aman dan uji endpoint target.
+
+## 2026-12-07 - Tahap B: Cegah OOM pada Import PDF Desktop
+
+Status: **Backend `py_compile` dan frontend build lulus. Menunggu uji runtime User; desktop menggunakan native picker karena pywebview DOM drop bridge menserialisasi `dataTransfer.files`.**
+
+- Temuan PLAN terbaru: OOM muncul pada drag/drop satu PDF valid ketika pywebview membuat payload DOM event `dataTransfer.files`, sebelum ada bukti OCR berjalan.
+- `run_desktop_webview.py`: hilangkan binding `DOMEventHandler` untuk drop desktop. Native file picker `/api/select-files` sudah tersedia; tidak ada payload file/event yang melewati JS bridge.
+- `App.jsx`: desktop memilih PDF via native picker dan menaruh metadata path/name/size saja di state. Browser non-desktop tetap memakai input file dan drag/drop normal.
+- `fsHandler.js` + `pdfProcessor.js`: baca path hanya saat hash/OCR/save melalui `/api/read-pdf`; backend membatasi ke origin localhost + header desktop, ekstensi `.pdf`, file yang ada, dan signature `%PDF`.
+- Uji build: `py -3.11 -m py_compile run_desktop_webview.py` rc 0; `npm --prefix 01_scripts_pendukung/web-app run build` rc 0. Tidak ada uji picker/runtime/output PDF pada giliran ini.
+- Trade-off yang disengaja: drag/drop native desktop tidak aktif; gunakan tombol/native picker hingga tersedia jalur drag-drop OS yang tidak serialisasi `dataTransfer.files`.
+
+## 2026-12-07 - Analisa Terarah (Tahap A): PDF Maseng Tunggal Crash Saat Import — OOM di Drag/Drop Bridge
+
+Status: **Tahap A — menunggu konfirmasi User; belum ada kode produksi diubah pada analisa ini.**
+
+- File yang dilaporkan (`20-10-2026_PERAWATAN AXLE COUNTER SIEMENS 1 BULANAN_Maseng.pdf`) valid: 1,841,874 byte (1.76 MiB), SHA-256 `d5c6d107d49588b83bd240468c92e95566f3e5904b2730f9a37156464490806c`, 5 halaman; encrypted RC4 40-bit tetapi terbaca PyMuPDF.
+- Crashpad baru 11:23:51 (`7f7b2424-3bec-4d66-a8d3-c2efb276dc17.dmp`) dan 11:30:51 (`9ba5e60b-9b12-4f82-9065-83e1cf570cce.dmp`) mencatat `V8 javascript OOM (Reached heap limit)` pada event `pywebviewEventHandler`/`dataTransfer.files`, dengan nama + ukuran tepat file tersebut.
+- Bukti mengarahkan crash ke jalur input/drop sebelum OCR; tidak cocok dengan dugaan ukuran PDF/batch retention sebagai penyebab crash ini.
+- Jalur yang perlu diteliti/fix: native document `DOMEventHandler` (`run_desktop_webview.py:8050-8077`) menserialisasi event `drop` dan meneruskan custom event; React (`App.jsx:132-140`) juga menangani `onDrop` serta membaca `dataTransfer.files`. Desktop perlu satu bridge ringan yang mengirim path/metadata, bukan event DOM dengan daftar File.
+- Catatan: perubahan pipeline pengurangan retensi PDF sudah terlihat di source dan dicatat pada entri berikutnya; crash input tunggal tetap terpisah. Jangan klaim PDF encryption sebagai sebab OOM; uji parsing terenkripsi setelah jalur input lolos.
+- Rencana di `PLAN.md`/`PROGRESS.md`; belum edit kode pada analisa ini.
+
+## 2026-12-07 - Tahap B: Kurangi Retensi PDF di Heap Rename
+
+Status: **Kode selesai; build frontend lulus. Menunggu uji batch User sebelum penutupan Tahap C.**
+
+- `App.jsx`: instrumentasi log metadata (jumlah/ukuran total; nama dan ukuran file saat hash/OCR), tanpa membaca isi untuk logging.
+- `pdfProcessor.js`: hasil sukses tidak lagi mengembalikan `fileBytes`. `App.jsx` menyimpan referensi `File` saja di item output/React state; desktop save membaca satu file per giliran.
+- Mode ZIP tetap didukung untuk batch ≤100 MB. Batch lebih besar gagal dengan pesan yang meminta pengguna memilih folder output; mencegah ZIP/base64 raksasa menggandakan heap.
+- Hash helper `hashFile(file)` dan OCR concurrency 1 dari perubahan sebelumnya dipertahankan. Copy `pdfBuffer.slice(0)` untuk PDF.js juga dipertahankan demi isolasi buffer worker.
+- Verifikasi: `npm --prefix 01_scripts_pendukung/web-app run build` rc 0 (`✓ built in 635ms`), warning chunk JS >500 kB.
+- Belum ada uji runtime batch 1/10/full atau validasi PDF output. Task 3 tetap menunggu User mereproduksi batch yang terdampak; jangan tandai crash teratasi hanya dari build.
+
+## 2026-12-07 - Analisa Ulang (Tahap A): Rename PDF Masih Crash setelah Hash Helper + OCR Concurrency 1
+
+Status: **Tahap A — menunggu konfirmasi User; belum ada edit kode pada analisa ulang ini.**
+
+- User melaporkan crash masih terjadi.
+- Dump terbaru yang tersedia tetap `16392260-d66f-4ceb-b247-07b6715227b0.dmp` (11:16:51), berisi `V8 javascript OOM (Reached heap limit)` dan event drag/drop PDF. Tidak ditemukan dump dengan timestamp lebih baru di folder Crashpad.
+- Perubahan sebelumnya (`hashFile(file)`, OCR concurrency 1) sudah ada di source; `dist` terbaru dibuat 11:20:55. Jadi fix itu tidak menyelesaikan crash yang dilaporkan.
+- Temuan kode: `App.jsx:344-462` mempertahankan `fileBytes` tiap PDF ke `allResultItems` lalu `finalNames`/React `results`. Seluruh batch PDF tetap hidup di heap setelah OCR. ZIP generation atau konversi base64 desktop menambah salinan. Mengurangi concurrency tidak menurunkan total byte yang ditahan. Ini kandidat kuat penyebab OOM batch, belum dibuktikan sebagai titik crash terbaru tanpa repro + ukuran/jumlah file.
+- Rencana: ukur batch dan fase crash tanpa log konten; lalu lepaskan desain yang menyimpan bytes seluruh batch di heap melalui pipeline simpan per file / baca ulang saat save; uji batch bertahap dan validasi output.
+
+## 2026-12-07 - Analisa (Tahap A): Rename PDF Crash saat Input — V8 OOM Masih Terjadi
+
+Status: **Tahap A — menunggu konfirmasi User untuk eksekusi; belum ada edit kode produksi.**
+
+- User melaporkan menu Rename masih crash saat input file, setelah fix OOM sebelumnya.
+- Crashpad dump baru `...\EBWebView\Crashpad\reports\16392260-d66f-4ceb-b247-07b6715227b0.dmp` bertanggal **07/12/2026 11:16:51** berisi `V8 javascript OOM (Reached heap limit)`.
+- Dump memuat event drag/drop PDF dan nama `20-10-2026_PERAWATAN AXLE COUNTER SIEMENS 1 BULANAN_Maseng.pdf`, mengonfirmasi jalur input Rename terdampak.
+- Fix lama (`delete file._arrayBuffer` setelah hashing + heap 768 MB) belum cukup: buffer lokal `arrayBuffer` saat hash, cloning PDF.js (`pdfBuffer.slice(0)`), OCR batch concurrency 4, dan fallback base64 masih berpotensi membuat puncak memori besar.
+- Rencana baru di `PLAN.md`: pendekkan lifetime buffer dedup per file; turunkan OCR concurrency ke 1; cek jalur copy/cleanup; uji ulang batch yang crash. Belum mengklaim akar retensi persis tanpa analisa dominator heap dump.
+
+## 2026-12-07 - Analisa (Tahap A): Pagination Rekap Menyerah di Halaman 6 (50/205) — WO 3566 Tak Tercapai; Status "Selesai" Menyesatkan
+
+Status: **Tahap A — menunggu konfirmasi User untuk eksekusi.** Belum ada perubahan kode tambahan.
+
+- **Konteks:** Task filter hasil + fix OOM rename (agent lain, entri di bawah) **terbukti benar dari log live** `/api/p3ste/status`: sesi unduh terbaru target **205 data** (= 204 + WO 3566), `dist` build fresh (03:03), app sudah di-restart.
+- **Gejala sisa:** unduh Okt 2026 hasil=Semua berhenti di **50/205 (24%)** — semua item halaman 1–5 "Sudah ada, dilewati" (checkpoint-skip instan), lalu klik "Selanjutnya" ke Halaman 6 gagal 3× (tiap percobaan menunggu hingga 90 dtk → terlihat "stuck 24%"), sesi berakhir dengan pesan sukses **"Selesai! Berhasil mengunduh total 50 file PDF"** yang menyesatkan. WO 3566 (20-10, halaman ±13 dari 21) tidak pernah tercapai → "WO tidak terdownload".
+- **Akar masalah (dari kode `run_desktop_webview.py:2432-2523`):** deteksi perubahan halaman hanya membandingkan **ID baris pertama** (bila ekstraksi regex gagal / tabel masih "Processing...", 90 dtk terbuang); retry re-klik dapat maju ganda; re-trigger detik-45 menumpuk request AJAX di tabel server-side; kemungkinan pemicu: 5 halaman dilewati beruntun cepat (semua skip instan) → AJAX halaman-6 stalled/throttled server p3-ste.
+- **Rencana (PLAN.md):** Task 1 page-length DataTables 100 → 205 data = 3 halaman; Task 2 deteksi set-5-ID-baris-pertama + retry backoff 10/20/30s + jump `dt.page(n).draw()` + status **error** jujur bila gagal (bukan pesan sukses); Task 3–5 uji User (WO 3566 terunduh; rename 205 PDF tanpa crash) + Tahap C.
+
+## 2026-12-07 - Selesai (Tahap B): Filter Hasil Rekap P3STE + Crash OOM saat Rename PDF
+
+Status: **Kode selesai & lolos `py_compile` + `npm run build`. Menunggu uji fungsional User (Task 4–5 di PROGRESS.md).**
+
+- **Akar masalah #1 (WO 3566 tidak terunduh) — TERBUKTI lewat probe Playwright memakai profil browser aplikasi:**
+  - Halaman `rekap_checklist` **tidak** memakai `<select name="hasil">`. Filternya **radio** `name="hasil"` dengan nilai valid hanya **`baik`**, **`tidak baik`**, dan **`null`** (Pilih Semua).
+  - Nilai `semua` (dan `tidak_baik`) yang dikirim UI tidak dikenal server → parameter dibuang → server jatuh ke default `baik`.
+  - Bukti angka: `hasil=baik` → "Menampilkan 1-10 dari **204** data"; `hasil=null` → "Menampilkan 1-10 dari **205** data". Selisih 1 = WO 3566 (ID 913867, `result: "-"`).
+- **Akar masalah #2 (crash saat input/rename PDF) — TERBUKTI dari crash dump Crashpad:**
+  - `...\EBWebView\Crashpad\reports\*.dmp` (02:34:46, 02:36:03, 02:38:22) memuat string `oom.cc:49] V8 javascript OOM (Reached heap limit)`.
+  - Penyebab: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` membatasi heap V8 ke **384 MB**, sementara `handleProcess` di `App.jsx` menyimpan `file._arrayBuffer` untuk **seluruh** 204 PDF (≈186 MB) sekaligus sebelum OCR dimulai.
+- **Perbaikan yang diterapkan:**
+  1. `run_desktop_webview.py`: helper baru `_normalize_p3ste_hasil()` memetakan `semua`→`null`, `tidak_baik`→`tidak baik`, default `baik`. URL rekap memakai nilai ternormalisasi + `quote()`; `hasil_norm` dihitung sekali di awal `_run_p3ste_download_task`.
+  2. `run_desktop_webview.py` form-fill: memilih **radio** `input[type="radio"][name="hasil"]` (fallback ke select untuk halaman per-Aset), dispatch `input` + `change`.
+  3. `run_desktop_webview.py:425`: heap V8 `--max-old-space-size` 384 → **768 MB**.
+  4. `App.jsx:231-238`: `file._arrayBuffer` dihapus tepat setelah `computeSha256` — buffer tidak lagi menumpuk 186 MB di heap; `processSingleFile` membaca ulang per file (maks. 4 paralel).
+  5. `P3STEDownloader.jsx:716-718`: nilai opsi dropdown disamakan dengan server (`baik` / `null` / `tidak baik`) — label tetap ramah pengguna.
+- **Zero regression:** default UI tetap `baik` (hasil normalisasi = `baik`), sehingga perilaku lama identik. Loop unduhan, checkpoint/resume, dan dedup tidak disentuh.
+- **Verifikasi:** `py -3.11 -m py_compile run_desktop_webview.py` rc 0; `npm run build` rc 0 (`✓ built in 1.56s`). Probe sementara di `%TEMP%` sudah dihapus.
+
+## 2026-12-07 - Rencana (Tahap A): Opsi Filter Hasil pada "Download per Tanggal (Rekap)" P3STE
+
+Status: **Tahap A — menunggu konfirmasi User untuk eksekusi.**
+
+- **Permintaan (lanjutan kasus WO 3566):** mode rekap (download per tanggal) harus bisa memilih Hasil Penilaian (Baik/Semua/Tidak Baik) seperti mode per-Aset, agar ceklis done ber-hasil "-" / "tidak baik" ikut terunduh.
+- **Akar masalah kecil & terlokalisasi:** URL rekap **hardcoded** `&hasil=baik` di `run_desktop_webview.py:1717` (nilai `hasil` dari UI diabaikan), dan dropdown Hasil di `P3STEDownloader.jsx:703` hanya dirender di mode per-Aset. UI sudah mengirim `hasil` untuk semua mode (`:422`) dan handler sudah meneruskannya (`:7803`) — tinggal dipakai.
+- **Rencana (PLAN.md):** Task 1 pakai param `hasil` di URL rekap + log + hardening set select di form-fill; Task 2 tampilkan dropdown Hasil di kedua mode; Task 3 uji User (unduh Okt 2026 hasil=Semua → WO 3566/913867 muncul) + Tahap C.
+- **Zero regression:** default UI tetap `baik` → URL & perilaku lama identik; loop unduhan/checkpoint tidak disentuh.
+
+## 2026-12-07 - Analisa (Tahap A): WO 3566 (ID 913867) Aset AXC ZP 11 Tidak Terunduh dari Fitur Download P3STE
+
+Status: **SELESAI — akar masalah TERKONFIRMASI dari checkpoint unduhan + API. Bukan bug aplikasi; tanpa perubahan kode.**
+
+- **Gejala:** WO 3566 (checklist `3566/KP.401/X/D.1/OSV/2026`, header id 913867, "PERAWATAN AXLE COUNTER SIEMENS 1 BULANAN", aset ZP 11/`AXL11569` salah satu dari 5 funcloc WO) tidak ada di hasil unduhan downloader P3STE (run_dev).
+- **Bukti (API `api.kai.id/p3ste` read-only + checkpoint `Server\IMO\2026\10. OKTOBER\DOWNLOAD\.p3ste_checkpoint.json`, 2026-12-07):**
+  - WO 3566: `tanggal_program 2026-10-20`, status **done**, `is_rejected: false`, `result: "-"` (**hasil penilaian belum diisi**).
+  - Checkpoint batch Oktober (204 PDF): WO sehari yang `result: "baik"` **semua terunduh** — 3565 (913866), 3568 (913869), 3507 (910587), 3508 (910590) — sedangkan **913867 satu-satunya yang `result: "-"` dan TIDAK ADA** di checkpoint maupun folder fisik (tidak ada satu pun PDF SIEMENS tanggal 20-10; terdekat 10-10 dan 25-10).
+  - Kesimpulan: **pencarian/unduhan menyaring hasil = baik** (default UI mode per-Aset "Hasil Penilaian: ✅ Baik" dan/atau filter bawaan halaman cetak P3STE) → WO ber-hasil "-" tidak pernah muncul di tabel → tidak pernah diunduh. Bukan rentang tanggal (tetangga sehari lolos), bukan pencocokan aset, bukan bug scraper.
+- **Solusi (tanpa ubah kode):** (1) **Isi hasil penilaian WO 3566 di P3STE** (petugas/kaur) menjadi "Baik" → unduh ulang periode Oktober ke folder yang sama — checkpoint resume otomatis hanya menambah file yang belum ada; atau (2) di mode **Download per Aset** pilih **Hasil Penilaian: 📋 Semua Hasil** agar WO belum-dinilai ikut.
+- **Catatan mesin unduhan (sudah benar):** UI sudah punya dropdown Hasil (baik/semua/tidak_baik, default baik) + UPT Resor (`P3STEDownloader.jsx:711-721`); backend meneruskan `hasil` (`run_desktop_webview.py:7803`); dedup multi-aset (1 WO = 1 file walau menaungi 5 aset) sudah ada. Hipotesis awal (rentang tanggal, aset primer, hasil hardcoded) dicek & digugurkan oleh bukti checkpoint.
+
+## 2026-12-07 - Selesai: LaMa AI GPU Aktif di PC Remote "sintel 1.21 boo" (Tahap B + C)
+
+Status: **Selesai & Terverifikasi end-to-end.** Tanpa perubahan kode produksi (zero regression) — engine `_setup_cuda_dlls()` sudah benar dari awal; blokernya murni sisi sistem.
+
+- **Solusi yang diterapkan (semua di sisi sistem remote):**
+  1. **Driver:** Quadro P2200 442.50 (CUDA 10.2) → **582.99 R580 U12** (cabang terakhir yang mendukung Pascal; 621.14 R620 TIDAK kompatibel). Silent `-s -noreboot`, tanpa reboot. `nvidia-smi`: Driver 582.99, CUDA 13.0. Dua file besar dipindah C:→`D:\Downloads_dipindah_20261206\`.
+  2. **Dep CUDA:** wheel `onnxruntime-gpu` 1.18.0 = build **CUDA 12**, venv remote lama hanya punya dep cu11 → `LoadLibrary error 126`. Dipasang 6 paket cu12 ke `.venv` remote (replika persis resep lokal yang terbukti): `nvidia-cuda-runtime-cu12==12.9.79`, `nvidia-cuda-nvrtc-cu12==12.9.86`, `nvidia-cublas-cu12==12.9.2.10`, `nvidia-cudnn-cu12==8.9.7.29`, `nvidia-cufft-cu12==11.4.1.4`, `nvidia-nvjitlink-cu12==12.9.86`.
+  3. **int8 tidak diperlukan:** LaMa fp32 muat di VRAM 5 GB (tidak OOM).
+- **Bukti verifikasi (via SSH, `.venv` remote):** `get_lama_session()` jalur produksi `edit_timemark_ide1.py` → `Providers: ['CUDAExecutionProvider','CPUExecutionProvider']` (model dari SSD cache); `lama_inpaint()` penuh pada `test_crop03.jpg` → **END-TO-END GPU PASS** (34,5 s termasuk warm-up; inferensi warm 0,42 s vs CPU ±2,9 s ≈ 7×). Catatan: uji skrip yang dulu gagal (error 126) ternyata tidak memanggil `_setup_cuda_dlls()` — jalur produksi tidak terpengaruh.
+- **File repo diubah:** tidak ada. Hanya sistem remote (driver + 6 paket pip di `.venv` remote).
+- **Catatan tindak lanjut (task terpisah):** (1) `setup_ai_hardware.py` baris ±78/138 masih menulis resep dep cu11 — perlu koreksi ke cu12 agar PC baru tidak salah resep; (2) cache uv remote `LOCALAPPDATA\uv` ±11,9 GB memakan C: — kandidat dipindah ke D:; (3) VRAM 5 GB — jangan jalankan LaMa bersamaan dengan InvokeAI/SD di PC server.
+
+## 2026-12-06 - Analisa (Tahap A): Inpainting LaMa AI PC Remote Terblokir Driver 442.50 (CUDA 10.2)
+
+Status: **Tahap A selesai — menunggu konfirmasi User untuk eksekusi.** Tidak ada perubahan kode produksi (zero regression).
+
+- **Permintaan:** PC remote `sintel 1.21 boo` (100.101.165.35, dir `Documents\server\Sintelis_Update_Server`) harus menjalankan LaMa AI & inpainting dari GPU.
+- **Inventaris SSH (read-only):** Windows 10 Pro Workstations, Xeon E-2244G, RAM 16 GB, **NVIDIA Quadro P2200 5 GB** (Pascal, cc 6.1), **driver 442.50 (2020-02-24, CUDA 10.2)**, C: sisa 4 GB / D: sisa 271 GB, `run_dev_venv.bat` memakai `.venv` uv Python 3.11.15.
+- **Temuan utama:** `.venv` remote **sudah lengkap GPU-ready** — `onnxruntime-gpu 1.18.0` + `nvidia-cuda-runtime/cublas/cudnn/cufft-cu11` (CUDA 11.8) terpasang dan `CUDAExecutionProvider` tersedia. Bloker tunggal: driver 442.50 < syarat CUDA 11.8 (Windows ≥ 452.39) → CUDA EP gagal init → fallback senyap ke CPU.
+- **Bukti pembanding:** PC lokal dikarm (GTX 1050 Pascal, driver 582.78) memakai resep paket identik dan inference GPU berjalan normal → cukup update driver remote, tanpa ubah paket/kode.
+- **Rencana (PLAN.md):** Task 1 update driver (unduh ke `D:` — C: sisa 4 GB), Task 2 uji CUDA EP pada `lama_fp32.onnx`, Task 3 opsional salin `lama_int8.onnx` bila OOM VRAM 5 GB, Task 4 uji end-to-end `edit_timemark_ide1.py`.
+- **Risiko:** update driver di GPU display (P2200) → siapkan rollback Safe Mode; reboot memutus sesi SSH/Tailscale.
+
 ## 2026-12-04 - Selesai: Review 2 — Virtual Layer Bersih Tanpa OCR Ulang (3 Poin)
 
 Status: **Selesai & Terverifikasi (`py_compile` rc=0).** Perubahan terlokalisasi di blok `stage_manual_override` ([`run_desktop_webview.py`](file:///d:/02.%20Sintelis/UPT%20Resor%20Sintelis%201.21%20Bogor/Server/Sintelis_Update_Server/01_scripts_pendukung/web-app/run_desktop_webview.py#L4989-L5062)).

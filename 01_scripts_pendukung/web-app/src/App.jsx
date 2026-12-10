@@ -4,9 +4,9 @@
 
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { detectDoc, buildFilename } from './utils/detector';
-import { processSingleFile, computeSha256 } from './utils/pdfProcessor';
+import { processSingleFile, hashFile } from './utils/pdfProcessor';
 import { buildAssetDestination } from './utils/assetFolderMapper';
-import { pickDirectory, writeFileToDir, createZipBlob, triggerDownload, saveFileWithDialog } from './utils/fsHandler';
+import { pickDirectory, pickPdfFiles, readPdfPath, readPdfFile, writeFileToDir, createZipBlob, triggerDownload, saveFileWithDialog } from './utils/fsHandler';
 import P3STEDownloader from './components/P3STEDownloader';
 import AssetAuditPanel from './components/AssetAuditPanel';
 import TimemarkModule from './components/TimemarkModule';
@@ -129,6 +129,26 @@ export default function App() {
     setMessage(null); setResults([]); setErrors([]); setLogs([]); setFailedSaveItems([]);
   }, []);
 
+  const handlePickFiles = useCallback(async () => {
+    const picked = await pickPdfFiles();
+    if (!picked) {
+      inputRef.current?.click();
+      return;
+    }
+    const nativeFiles = picked.filter(f => f.path && f.name?.toLowerCase().endsWith('.pdf'));
+    if (nativeFiles.length !== picked.length) {
+      addLog('warn', 'Beberapa file dilewati: hanya PDF dengan path valid didukung.');
+    }
+    setFiles(prev => {
+      const existingNames = new Set(prev.map(f => f.name));
+      return [...prev, ...nativeFiles.filter(f => !existingNames.has(f.name)).map(f => ({
+        name: f.name, size: f.size || 0, nativePath: f.path,
+        arrayBuffer: async () => (await readPdfPath(f.path)).arrayBuffer(),
+      }))];
+    });
+    setMessage(null); setResults([]); setErrors([]); setLogs([]); setFailedSaveItems([]);
+  }, [addLog]);
+
   const handleDrop = useCallback((e) => {
     e.preventDefault();
     const dropped = Array.from(e.dataTransfer.files).filter(f => f.name.toLowerCase().endsWith('.pdf'));
@@ -220,7 +240,10 @@ export default function App() {
     const seenBinaryHashes = new Map(); // hash -> originalFilename
     const filesToProcess = [];
     let binaryDupCount = 0;
+    const inputBytes = targetFiles.reduce((total, file) => total + (file.size || 0), 0);
+    addLog('info', `[MEM] Input: ${targetFiles.length} PDF, ${(inputBytes / 1024 / 1024).toFixed(1)} MB.`);
 
+    const hashOneFile = async (file) => hashFile(file);
     for (let idx = 0; idx < targetFiles.length; idx++) {
       if (cancelledRef.current) {
         setProcessing(false);
@@ -229,9 +252,14 @@ export default function App() {
       }
       const file = targetFiles[idx];
       try {
-        const arrayBuffer = await file.arrayBuffer();
-        file._arrayBuffer = arrayBuffer;
-        const binHash = await computeSha256(arrayBuffer);
+        if (idx === 0 || idx === targetFiles.length - 1 || (idx + 1) % 25 === 0) {
+          addLog('info', `[MEM] Hash ${idx + 1}/${targetFiles.length}: ${file.name} (${(file.size / 1024 / 1024).toFixed(1)} MB).`);
+        }
+        const binHash = await hashOneFile(file);
+        // Penting: lepas buffer setelah hashing agar 200+ PDF (ratusan MB) tidak
+        // menumpuk di heap V8 dan memicu OOM. processSingleFile akan membaca ulang
+        // per file saat giliran OCR (maks. CONCURRENCY file sekaligus).
+        try { delete file._arrayBuffer; } catch (e) {}
         if (seenBinaryHashes.has(binHash)) {
           const original = seenBinaryHashes.get(binHash);
           if (isCopyOrDownloadDuplicate(file.name, original)) {
@@ -260,7 +288,7 @@ export default function App() {
     // -------------------------------------------------------------
     // Tahap 2: Parallel OCR & Post-OCR Content Signature Deduplication (Level 2)
     // -------------------------------------------------------------
-    const CONCURRENCY = 4;
+    const CONCURRENCY = 1;
     const seenContentSignatures = new Map(); // contentSig -> originalFilename
     let contentDupCount = 0;
 
@@ -284,6 +312,8 @@ export default function App() {
 
       const chunk = filesToProcess.slice(ci, ci + CONCURRENCY);
       const chunkStartIdx = ci;
+      if (chunk.length) addLog('info', `[MEM] OCR ${chunkStartIdx + 1}/${filesToProcess.length}: ${chunk[0].name} (${(chunk[0].size / 1024 / 1024).toFixed(1)} MB).`);
+      if (chunk.length) addLog('info', `[MEM] OCR ${chunkStartIdx + 1}/${filesToProcess.length}: ${chunk[0].name} (${(chunk[0].size / 1024 / 1024).toFixed(1)} MB).`);
 
       // Log semua file di chunk ini
       for (let j = 0; j < chunk.length; j++) {
@@ -338,7 +368,7 @@ export default function App() {
           continue;
         }
 
-        const { filename, fileBytes, kode, kategori, assets, tglFull, prefixPeriode, textFlat } = res;
+        const { filename, kode, kategori, assets, tglFull, prefixPeriode, textFlat } = res;
         addLog('info', `[OCR TEXT] ${filename}: "${textFlat ? textFlat.substring(0, 120) : '(KOSONG)'}"`);
         if (assets && assets.length > 0) {
           addLog('info', `[ASSETS] ${filename}: ${assets.map(a => `${a.id || '(TANPA ID)'} (${a.loc || '(TANPA LOKASI)'})`).join(', ')}`);
@@ -374,11 +404,11 @@ export default function App() {
           identitas = identitas.replace(/\s+/g, ' ').trim();
 
           if (asset.firstOtb !== undefined && asset.erType !== undefined) {
-            soErAssets.push({ fileBytes, fileObj: file, fname: filename, firstOtb: asset.firstOtb, erType: asset.erType, loc, kode, kategori, tglFull, prefixPeriode, jenisKegiatan, formatBd, otbMin: asset.otbMin ?? asset.firstOtb, otbMax: asset.otbMax ?? asset.firstOtb, hasOtbNumbers: asset.hasOtbNumbers });
+            soErAssets.push({ fileObj: file, fname: filename, firstOtb: asset.firstOtb, erType: asset.erType, loc, kode, kategori, tglFull, prefixPeriode, jenisKegiatan, formatBd, otbMin: asset.otbMin ?? asset.firstOtb, otbMax: asset.otbMax ?? asset.firstOtb, hasOtbNumbers: asset.hasOtbNumbers });
           } else if (asset.isBulanan) {
-            soBulananAssets.push({ fileBytes, fileObj: file, fname: filename, seqNum: asset.seqNum ?? 1, loc, kode, kategori, tglFull, prefixPeriode, jenisKegiatan, formatBd });
+            soBulananAssets.push({ fileObj: file, fname: filename, seqNum: asset.seqNum ?? 1, loc, kode, kategori, tglFull, prefixPeriode, jenisKegiatan, formatBd });
           } else {
-            allResultItems.push({ fileBytes, fileObj: file, identitas, kode, kategori, jenisKegiatan, tglFull, prefixPeriode, formatBd });
+            allResultItems.push({ fileObj: file, identitas, kode, kategori, jenisKegiatan, tglFull, prefixPeriode, formatBd });
           }
         }
       }
@@ -415,7 +445,7 @@ export default function App() {
         } else {
           identitas = `${item.kategori} OTB ${item.erType} ${item.loc}`.replace(/\s+/g, ' ').trim();
         }
-        allResultItems.push({ fileBytes: item.fileBytes, fileObj: item.fileObj, identitas, kode: item.kode, kategori: item.kategori, jenisKegiatan: item.jenisKegiatan, tglFull: item.tglFull, prefixPeriode: item.prefixPeriode, formatBd: item.formatBd });
+        allResultItems.push({ fileObj: item.fileObj, identitas, kode: item.kode, kategori: item.kategori, jenisKegiatan: item.jenisKegiatan, tglFull: item.tglFull, prefixPeriode: item.prefixPeriode, formatBd: item.formatBd });
       }
     }
 
@@ -430,7 +460,7 @@ export default function App() {
       items.forEach((item, idx) => {
         const suffix = idx > 0 ? ` (${idx + 1})` : '';
         const identitas = `${item.kategori} ${item.loc}${suffix}`.replace(/\s+/g, ' ').trim();
-         allResultItems.push({ fileBytes: item.fileBytes, fileObj: item.fileObj, identitas, kode: item.kode, kategori: item.kategori, jenisKegiatan: item.jenisKegiatan, tglFull: item.tglFull, prefixPeriode: item.prefixPeriode, formatBd: item.formatBd });
+         allResultItems.push({ fileObj: item.fileObj, identitas, kode: item.kode, kategori: item.kategori, jenisKegiatan: item.jenisKegiatan, tglFull: item.tglFull, prefixPeriode: item.prefixPeriode, formatBd: item.formatBd });
       });
     }
 
@@ -456,7 +486,7 @@ export default function App() {
       }
        uniqueNames.add(finalName);
        if (outputMode === 'asset' && !mapped?.ok) addLog('warn', `${newName}: mapping folder aset gagal, disimpan di root.`);
-       finalNames.push({ data: item.fileBytes, fileObj: item.fileObj, name: finalName, relativePath: outputMode === 'asset' && mapped?.ok ? relativePath : finalName });
+        finalNames.push({ fileObj: item.fileObj, name: finalName, relativePath: outputMode === 'asset' && mapped?.ok ? relativePath : finalName });
     }
 
     setProgress({ current: targetFiles.length, total: targetFiles.length });
@@ -555,10 +585,7 @@ export default function App() {
         const chunk = targetItems.slice(i, i + SAVE_CONCURRENCY);
         await Promise.all(chunk.map(async (f) => {
           try {
-            let fileData = f.data;
-            if ((!fileData || fileData.byteLength === 0) && f.fileObj) {
-              fileData = await f.fileObj.arrayBuffer();
-            }
+            const fileData = await (await readPdfFile(f.fileObj)).arrayBuffer();
             await writeFileToDir(dirHandle, f.name, fileData, f.relativePath || f.name, conflictMode);
             savedCount++;
           } catch (err) {
@@ -569,12 +596,11 @@ export default function App() {
         }));
         setProgress({ current: savedCount + failCount, total: targetItems.length });
       }
-      setFailedSaveItems(currentFailed);
+        setFailedSaveItems(currentFailed);
       if (failCount === 0) {
         addLog('success', `${savedCount} file tersimpan ke "${dirHandle.name}"`);
         setMessage({ type: 'success', text: `${savedCount} file tersimpan ke "${dirHandle.name}"` });
         // Bebaskan data biner file dari memori UI setelah tersimpan di disk
-        setResults(prev => prev.map(r => ({ ...r, data: null })));
         setFiles(prev => prev.map(f => { try { delete f._arrayBuffer; } catch (e) {} return f; }));
       } else {
         addLog('warning', `${savedCount} file berhasil disimpan, ${failCount} gagal.`);
@@ -582,7 +608,15 @@ export default function App() {
       }
     } else {
       try {
-        const blob = await createZipBlob(targetItems);
+        const zipBytes = targetItems.reduce((total, item) => total + (item.fileObj?.size || 0), 0);
+        if (zipBytes > 100 * 1024 * 1024) {
+          throw new Error(`Batch ZIP terlalu besar (${(zipBytes / 1024 / 1024).toFixed(1)} MB). Pilih folder output agar file disimpan satu per satu.`);
+        }
+        const zipItems = await Promise.all(targetItems.map(async item => ({
+          name: item.name,
+          data: await (await readPdfFile(item.fileObj)).arrayBuffer(),
+        })));
+        const blob = await createZipBlob(zipItems);
         const reader = new FileReader();
         reader.onloadend = async () => {
           const b64data = reader.result.split(',')[1];
@@ -786,7 +820,7 @@ export default function App() {
         {/* --------- LEFT PANEL --------- */}
         <div className="left-panel"
           onDragOver={e => { e.preventDefault(); }}
-          onDrop={e => { e.preventDefault(); handleDrop(e); }}
+      onDrop={e => { e.preventDefault(); if (!window.pywebview) handleDrop(e); }}
         >
           <div className="card">
             <div className="card-title">Upload & Konfigurasi</div>
@@ -829,14 +863,14 @@ export default function App() {
 
             <div
               className="dropzone"
-              onClick={() => inputRef.current?.click()}
+              onClick={() => window.pywebview ? handlePickFiles() : inputRef.current?.click()}
               onDragOver={e => { e.preventDefault(); e.currentTarget.classList.add('active'); }}
               onDragLeave={e => e.currentTarget.classList.remove('active')}
-              onDrop={e => { e.currentTarget.classList.remove('active'); handleDrop(e); }}
+              onDrop={e => { e.currentTarget.classList.remove('active'); if (!window.pywebview) handleDrop(e); }}
             >
               <div className="dropzone-icon">📄</div>
               <div className="dropzone-text">
-                <strong>Klik untuk pilih file</strong> atau drag & drop file PDF di sini
+                <strong>Klik untuk pilih file</strong> {window.pywebview ? '(native picker)' : 'atau drag & drop file PDF di sini'}
               </div>
               <input ref={inputRef} type="file" multiple accept=".pdf" style={{ display: 'none' }} onChange={handleFileSelect} />
             </div>
