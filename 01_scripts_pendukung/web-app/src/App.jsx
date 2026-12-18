@@ -151,14 +151,27 @@ export default function App() {
 
   const handleDrop = useCallback((e) => {
     e.preventDefault();
-    const dropped = Array.from(e.dataTransfer.files).filter(f => f.name.toLowerCase().endsWith('.pdf'));
+    // Jalur React File: drop WebView2 menyediakan objek File asli (bukan path).
+    // Pakai jalur File yang sama dengan browser: byte baru dibaca saat hash/OCR.
+    const all = Array.from(e.dataTransfer.files || []);
+    const dropped = all.filter(f => f.name.toLowerCase().endsWith('.pdf'));
+    if (!dropped.length) {
+      // Jangan hapus hasil/log lama bila tidak ada PDF baru.
+      if (all.length) addLog('warn', `${all.length} file non-PDF dilewati.`);
+      return;
+    }
     setFiles(prev => {
-      const existingNames = new Set(prev.map(f => f.name));
-      const newFiles = dropped.filter(f => !existingNames.has(f.name));
+      const names = new Set(prev.map(f => f.name));
+      const newFiles = dropped.filter(f => {
+        if (names.has(f.name)) return false;
+        names.add(f.name); // cegah duplikat dalam satu kali drop
+        return true;
+      });
       return [...prev, ...newFiles];
     });
     setMessage(null); setResults([]); setErrors([]); setLogs([]); setFailedSaveItems([]);
-  }, []);
+    if (all.length > dropped.length) addLog('warn', `${all.length - dropped.length} file non-PDF dilewati.`);
+  }, [addLog]);
 
   const removeFile = useCallback((name) => {
     setFiles(prev => prev.filter(f => f.name !== name));
@@ -820,7 +833,7 @@ export default function App() {
         {/* --------- LEFT PANEL --------- */}
         <div className="left-panel"
           onDragOver={e => { e.preventDefault(); }}
-      onDrop={e => { e.preventDefault(); if (!window.pywebview) handleDrop(e); }}
+          onDrop={handleDrop}
         >
           <div className="card">
             <div className="card-title">Upload & Konfigurasi</div>
@@ -866,11 +879,11 @@ export default function App() {
               onClick={() => window.pywebview ? handlePickFiles() : inputRef.current?.click()}
               onDragOver={e => { e.preventDefault(); e.currentTarget.classList.add('active'); }}
               onDragLeave={e => e.currentTarget.classList.remove('active')}
-              onDrop={e => { e.currentTarget.classList.remove('active'); if (!window.pywebview) handleDrop(e); }}
+              onDrop={e => { e.stopPropagation(); e.currentTarget.classList.remove('active'); handleDrop(e); }}
             >
               <div className="dropzone-icon">📄</div>
               <div className="dropzone-text">
-                <strong>Klik untuk pilih file</strong> {window.pywebview ? '(native picker)' : 'atau drag & drop file PDF di sini'}
+                <strong>Klik untuk pilih file</strong> {window.pywebview ? '(native picker) atau drag & drop PDF di sini' : 'atau drag & drop file PDF di sini'}
               </div>
               <input ref={inputRef} type="file" multiple accept=".pdf" style={{ display: 'none' }} onChange={handleFileSelect} />
             </div>

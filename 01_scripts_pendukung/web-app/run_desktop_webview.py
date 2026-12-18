@@ -3945,7 +3945,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
                 split_multi_asset=split_multi,
                 include_time=inc_time,
                 custom_schedule_file=custom_sched,
-                skip_edited=bool(data.get("skipEdited", False))
+                skip_edited=bool(data.get("skipEdited", False)),
+                activity_type=data.get("activityType")
             )
             self._json(res)
         except Exception as e:

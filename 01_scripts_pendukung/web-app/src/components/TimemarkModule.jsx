@@ -51,6 +51,13 @@ const STEP_LABELS = [
   { id: '4', key: 'step4', short: 'Timemark AI', name: 'Step 4: Edit Watermark Timemark Foto' },
   { id: '5', key: 'step5', short: 'Gabung PDF A4', name: 'Step 5: Penggabungan PDF Final A4' }
 ];
+const INSPECTION_STEPS = [
+  { id: '1', key: 'step1', short: 'Ekstrak Foto', name: 'Pemeriksaan: Ekstrak Foto' },
+  { id: '2', key: 'step2', short: 'Ekstrak Tanggal', name: 'Pemeriksaan: Ekstrak Tanggal' },
+  { id: '4', key: 'step4', short: 'Timemark', name: 'Pemeriksaan: Timemark' },
+  { id: '5', key: 'step5', short: 'Gabung PDF', name: 'Pemeriksaan: Gabung PDF' },
+];
+const INSPECTION_SELECTED_STEPS = ['1', '2', '4', '5'];
 const EMPTY_STATUS = {};
 
 export default function TimemarkModule() {
@@ -59,22 +66,39 @@ export default function TimemarkModule() {
   // Folder state (X8: 4 grup)
   const [folderMode, setFolderMode] = useState('single'); // 'single' | 'dual'
   const [overwriteOriginal, setOverwriteOriginal] = useState(false);
+  const [inspectionOverwrite, setInspectionOverwrite] = useState(false);
+  const [activityType, setActivityType] = useState('perawatan'); // 'perawatan' | 'pemeriksaan'
 
   const [groups, setGroups] = useState(INITIAL_GROUPS.groups);
   const [follow, setFollow] = useState(INITIAL_GROUPS.follow);
   const [selectedPaths, setSelectedPaths] = useState({}); // folder kerja hasil klik node (bukan root)
 
+  // Pemeriksaan selalu 1 folder, khusus tab Pipeline Proses; pilihan Perawatan (folderMode/steps/opsi) tetap tersimpan di state.
+  const isInspection = activeSubTab === 'pipeline' && activityType === 'pemeriksaan';
+  const effectiveFolderMode = isInspection ? 'single' : folderMode;
   // X13: foto/simpan mengikuti TARGET saat dual, SUMBER saat single
-  const anchorKey = folderMode === 'dual' ? 'target' : 'source';
+  const anchorKey = effectiveFolderMode === 'dual' ? 'target' : 'source';
   // Timpa Langsung (1 Folder): hasil merge = folder sumber, tanpa input simpan terpisah.
-  const isOverwriteActive = folderMode === 'single' && overwriteOriginal;
+  // Pemeriksaan punya checkbox terpisah (default off) agar opsi Perawatan tidak terbawa.
+  const isOverwriteActive = isInspection
+    ? inspectionOverwrite
+    : (folderMode === 'single' && overwriteOriginal);
+  const inspectionSimpanPath = useCallback(() => {
+    if (selectedPaths.simpan) return selectedPaths.simpan;
+    if (!follow.simpan && groups.simpan) return groups.simpan;
+    return '';
+  }, [selectedPaths, follow.simpan, groups.simpan]);
   const dirOf = useCallback((key) => {
     const anchor = groups[anchorKey] || '';
     if (key === 'simpan' && isOverwriteActive) return anchor;
+    if (key === 'simpan' && isInspection) {
+      // Tujuan efektif: folder pilihan user, atau folder sumber (salinan samping sumber).
+      return (!follow.simpan && groups.simpan) ? groups.simpan : anchor;
+    }
     if (key === 'foto' && follow.foto && anchor) return `${anchor}\\03_export_foto`;
     if (key === 'simpan' && follow.simpan && anchor) return `${anchor}\\05_pdf_merged`;
     return groups[key] || '';
-  }, [groups, follow, anchorKey, isOverwriteActive]);
+  }, [groups, follow, anchorKey, isOverwriteActive, isInspection]);
   const pathOf = useCallback((key) => {
     // Saat timpa langsung, folder simpan dikunci ke sumber (abaikan pilihan manual lama).
     if (key === 'simpan' && isOverwriteActive) return dirOf(key);
@@ -255,21 +279,22 @@ export default function TimemarkModule() {
   }, []);
 
   const handleStartPipeline = async () => {
-    if (useCustomSchedule && !customSchedulePath) {
+    if (!isInspection && useCustomSchedule && !customSchedulePath) {
       alert('Anda mengaktifkan opsi "Gunakan Jadwal Tersimpan (schedule.json)", silakan pilih berkas schedule.json terlebih dahulu!');
       return;
     }
-    const isSingle = folderMode === 'single';
+    const isSingle = effectiveFolderMode === 'single';
     const effectiveSource = srcPath();
     const effectiveTarget = isSingle ? srcPath() : targetPath();
     const efoto = fotoPath();
-    const esimpan = simpanPath();
+    const esimpan = isInspection ? (inspectionSimpanPath() || undefined) : (simpanPath() || undefined);
+    const effectiveSteps = isInspection ? INSPECTION_SELECTED_STEPS : selectedSteps;
 
-    if (selectedSteps.includes('1') && !effectiveSource) {
+    if (effectiveSteps.includes('1') && !effectiveSource) {
       alert(isSingle ? 'Silakan pilih Folder Dokumen PDF terlebih dahulu!' : 'Silakan pilih Folder PDF Sumber 2026 terlebih dahulu!');
       return;
     }
-    if (!isSingle && selectedSteps.some(s => ['2', '3', '5'].includes(s)) && !effectiveTarget) {
+    if (!isSingle && effectiveSteps.some(s => ['2', '3', '5'].includes(s)) && !effectiveTarget) {
       alert('Silakan pilih Folder PDF Target 2025 terlebih dahulu!');
       return;
     }
@@ -277,7 +302,7 @@ export default function TimemarkModule() {
       alert('Silakan pilih minimal Folder PDF Target atau Folder Ekstraksi Foto terlebih dahulu!');
       return;
     }
-    if (selectedSteps.length === 0) {
+    if (effectiveSteps.length === 0) {
       alert('Pilih minimal satu tahap untuk dijalankan!');
       return;
     }
@@ -287,18 +312,20 @@ export default function TimemarkModule() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          mode: folderMode,
+          activityType: activityType,
+          mode: effectiveFolderMode,
           sourceDir: effectiveSource || effectiveTarget || efoto,
           targetDir: effectiveTarget || effectiveSource || efoto,
           exportDir: efoto || undefined,
-          mergedDir: isOverwriteActive ? effectiveSource : (esimpan || undefined),
-          overwriteOriginal: isSingle && overwriteOriginal,
-          steps: selectedSteps,
+          // Pemeriksaan: folder simpan kosong = server fallback ke samping PDF sumber.
+          mergedDir: isOverwriteActive ? effectiveSource : esimpan,
+          overwriteOriginal: isOverwriteActive,
+          steps: effectiveSteps,
           detector: detector,
-          splitMultiAssetRows: splitMultiAssetRows,
-          includeTime: includeTime,
-          skipEdited: skipEdited,
-          customScheduleFile: useCustomSchedule ? customSchedulePath : undefined
+          splitMultiAssetRows: isInspection ? false : splitMultiAssetRows,
+          includeTime: isInspection ? false : includeTime,
+          skipEdited: isInspection ? false : skipEdited,
+          customScheduleFile: !isInspection && useCustomSchedule ? customSchedulePath : undefined
         })
       });
       const data = await res.json();
@@ -329,14 +356,21 @@ export default function TimemarkModule() {
   // Galeri harus menerima folder PDF aktif (srcPath()) agar Step 2/3 terisi.
   const currentActiveTarget = activeSubTab === 'export'
     ? srcPath()
-    : (folderMode === 'single' ? srcPath() : (targetPath() || srcPath()));
+    : (effectiveFolderMode === 'single' ? srcPath() : (targetPath() || srcPath()));
   const currentActiveExport = activeSubTab === 'export'
     ? simpanPath()
-    : (folderMode === 'single' ? (fotoPath() || srcPath() || '') : (fotoPath() || ''));
+    : (effectiveFolderMode === 'single' ? (fotoPath() || srcPath() || '') : (fotoPath() || ''));
+
+  const displaySteps = isInspection ? INSPECTION_STEPS : STEP_LABELS;
+  const displaySelectedSteps = isInspection ? INSPECTION_SELECTED_STEPS : selectedSteps;
 
   const chipOf = useCallback((key) => {
     if (key === 'simpan' && isOverwriteActive) {
       return groups[anchorKey] ? 'timpa SUMBER' : 'menunggu sumber';
+    }
+    if (key === 'simpan' && isInspection) {
+      if (!groups[anchorKey]) return 'menunggu sumber';
+      return inspectionSimpanPath() ? 'terisi' : 'samping SUMBER';
     }
     if ((key === 'foto' && follow.foto) || (key === 'simpan' && follow.simpan)) {
       if (!groups[anchorKey]) return anchorKey === 'target' ? 'menunggu target' : 'menunggu sumber';
@@ -345,15 +379,15 @@ export default function TimemarkModule() {
     if (key === 'schedule' && !groups.schedule) return anchorKey === 'target' ? 'ikut TARGET' : 'ikut SUMBER';
     if (key === 'target' && !groups.target) return 'menunggu target';
     return groups[key] ? 'terisi' : 'belum';
-  }, [groups, follow, anchorKey, isOverwriteActive]);
+  }, [groups, follow, anchorKey, isOverwriteActive, isInspection, inspectionSimpanPath]);
   const groupList = useMemo(() => [
     { key: 'source', label: 'FOLDER SUMBER PDF', icon: '📄', rootPath: groups.source, selectedPath: pathOf('source'), chip: chipOf('source'), dim: !RELEVANT.includes('source') },
-    ...(folderMode === 'dual' ? [{
+    ...(effectiveFolderMode === 'dual' ? [{
       key: 'target', label: 'FOLDER TARGET PDF', icon: '🎯', rootPath: pathOf('target'), selectedPath: pathOf('target'), chip: chipOf('target'), dim: !RELEVANT.includes('target'),
     }] : []),
     { key: 'foto', label: 'FOLDER FOTO', icon: '🖼️', rootPath: dirOf('foto'), selectedPath: pathOf('foto'), chip: chipOf('foto'), followOf: follow.foto ? anchorKey : null, dim: !RELEVANT.includes('foto') },
-    { key: 'simpan', label: 'FOLDER SIMPAN PDF', icon: '📦', rootPath: dirOf('simpan'), selectedPath: pathOf('simpan'), chip: chipOf('simpan'), followOf: follow.simpan ? anchorKey : null, dim: !RELEVANT.includes('simpan'), lockedReason: isOverwriteActive ? 'Otomatis mengikuti FOLDER SUMBER PDF (Mode Timpa Langsung aktif)' : '' },
-  ], [groups, follow, folderMode, anchorKey, RELEVANT, chipOf, dirOf, pathOf, isOverwriteActive]);
+    { key: 'simpan', label: 'FOLDER SIMPAN PDF', icon: '📦', rootPath: dirOf('simpan'), selectedPath: pathOf('simpan'), chip: chipOf('simpan'), followOf: !isInspection && follow.simpan ? anchorKey : null, dim: !RELEVANT.includes('simpan'), lockedReason: isOverwriteActive ? 'Otomatis mengikuti FOLDER SUMBER PDF (Mode Timpa Langsung aktif)' : '' },
+  ], [groups, follow, effectiveFolderMode, anchorKey, RELEVANT, chipOf, dirOf, pathOf, isOverwriteActive, isInspection]);
 
   // X17: handler panel stabil — memo TreeBody tidak terpicu oleh arrow baru
   const onSelectNode = useCallback((key, path, node) => {
@@ -401,10 +435,12 @@ export default function TimemarkModule() {
           activeKey={TAB_GROUP[activeSubTab] || 'source'}
           running={pipelineState.running}
           storageKey="timemark"
-          mode={folderMode}
+          mode={effectiveFolderMode}
           onModeChange={setFolderMode}
-          steps={STEP_LABELS}
-          selectedSteps={selectedSteps}
+          lockMode={isInspection}
+          stepsReadOnly={isInspection}
+          steps={displaySteps}
+          selectedSteps={displaySelectedSteps}
           onToggleStep={handleToggleStep}
           stepStatus={pipelineState.step_statuses || EMPTY_STATUS}
           progress={pipelineState.running && pipelineState.sub_total > 0 ? `${pipelineState.sub_current}/${pipelineState.sub_total}` : ''}
@@ -426,8 +462,43 @@ export default function TimemarkModule() {
             <h3 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
               ⚙️ Opsi Proses
             </h3>
+            {/* Jenis Kegiatan: Perawatan (perilaku lama) / Pemeriksaan */}
+            <div style={{ marginBottom: '0.5rem' }}>
+              <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                <span>🧾</span> Jenis Kegiatan:
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.5rem' }}>
+                {[['perawatan', 'Perawatan'], ['pemeriksaan', 'Pemeriksaan']].map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    disabled={pipelineState.running}
+                    aria-pressed={activityType === val}
+                    onClick={() => setActivityType(val)}
+                    style={{
+                      padding: '0.55rem 0.65rem',
+                      borderRadius: '8px',
+                      border: activityType === val ? '2px solid #f59e0b' : '1px solid var(--border-color)',
+                      background: activityType === val ? 'rgba(245, 158, 11, 0.15)' : 'var(--bg-secondary)',
+                      color: activityType === val ? '#fbbf24' : 'var(--text-secondary)',
+                      cursor: pipelineState.running ? 'not-allowed' : 'pointer',
+                      fontWeight: 700,
+                      fontSize: '0.8rem',
+                      textAlign: 'center',
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {isInspection && (
+                <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.45rem', lineHeight: 1.4 }}>
+                  Mode Pemeriksaan: 1 folder sumber, tanggal dari nama PDF, tanpa jam/jadwal. Foto dokumentasi diganti di posisi asli. Folder Simpan PDF kosong = salinan di samping PDF sumber.
+                </div>
+              )}
+            </div>
             {/* Pilihan Metode Deteksi Timemark (Jika Step 4 Aktif) */}
-            {selectedSteps.includes('4') && (
+            {displaySelectedSteps.includes('4') && (
               <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
                 <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                   <span>🔍</span> Detektor Timemark (Step 4):
@@ -509,7 +580,7 @@ export default function TimemarkModule() {
             )}
 
             {/* Opsi Lewati Foto yang Sudah Diedit (khusus Step 4) */}
-            {selectedSteps.includes('4') && (
+            {!isInspection && selectedSteps.includes('4') && (
               <div style={{ marginTop: '0.85rem' }}>
                 <div style={{
                   background: skipEdited ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-secondary)',
@@ -540,6 +611,7 @@ export default function TimemarkModule() {
             )}
 
               {/* Opsi Jadwal Tersimpan / Eksternal (schedule.json) */}
+              {!isInspection && (
               <div style={{
                 marginTop: '0.55rem',
                 background: useCustomSchedule ? 'rgba(99, 102, 241, 0.12)' : 'var(--bg-secondary)',
@@ -627,8 +699,10 @@ export default function TimemarkModule() {
                   </div>
                 )}
               </div>
+              )}
 
             {/* Opsi Bagi Foto & Jam Multi-Baris Aset */}
+            {!isInspection && (
             <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
               <div style={{
                 background: splitMultiAssetRows ? 'rgba(59, 130, 246, 0.12)' : 'var(--bg-secondary)',
@@ -687,14 +761,15 @@ export default function TimemarkModule() {
               </div>
 
             </div>
+            )}
             {/* X13: Timpa PDF sumber dipindah dari card mode yang dihapus */}
             <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: folderMode === 'single' ? 'pointer' : 'not-allowed', opacity: folderMode === 'single' ? 1 : 0.55 }}>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: effectiveFolderMode === 'single' ? 'pointer' : 'not-allowed', opacity: effectiveFolderMode === 'single' ? 1 : 0.55 }}>
                 <input
                   type="checkbox"
                   checked={isOverwriteActive}
-                  disabled={folderMode !== 'single' || pipelineState.running}
-                  onChange={e => setOverwriteOriginal(e.target.checked)}
+                  disabled={effectiveFolderMode !== 'single' || pipelineState.running}
+                  onChange={e => (isInspection ? setInspectionOverwrite(e.target.checked) : setOverwriteOriginal(e.target.checked))}
                   style={{ marginTop: '0.2rem' }}
                 />
                 <div>
@@ -702,11 +777,13 @@ export default function TimemarkModule() {
                     Timpa Langsung Berkas PDF di Folder Sumber
                   </strong>
                   <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block', marginTop: '0.15rem' }}>
-                    {folderMode !== 'single'
+                    {effectiveFolderMode !== 'single'
                       ? 'Khusus mode 1 Folder. Pada mode 2 Folder, hasil merge tetap disimpan ke FOLDER SIMPAN PDF.'
                       : (isOverwriteActive
                         ? '⚠️ Aktif: Berkas PDF di folder sumber ditimpa langsung tanpa cadangan. FOLDER SIMPAN PDF otomatis mengikuti folder sumber.'
-                        : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.')}
+                        : (isInspection && !inspectionSimpanPath()
+                          ? 'Tidak aktif: Hasil disalin di samping PDF sumber (<nama>_merged.pdf) tanpa menyentuh file asli.'
+                          : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.'))}
                   </span>
                 </div>
               </label>

@@ -606,7 +606,80 @@ def _run_pipeline_unit(
     return True
 
 
-def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False):
+def _execute_inspection_task(source_dir, export_dir, merged_dir, overwrite_original, detector):
+    """Mode Pemeriksaan: satu CLI terpadu, tanpa jadwal/jam/roster, foto kerja terpisah."""
+    overwrite_original = overwrite_original is True
+    try:
+        export_norm = os.path.normpath(export_dir)
+        bname = os.path.basename(export_norm).lower()
+        if bname in ("03_export_foto", "03_photos_export", "04_photos_edited", "04_foto_edited"):
+            export_root = os.path.dirname(export_norm)
+        else:
+            export_root = export_norm
+        work_dir = os.path.join(export_root, "04_photos_edited", "Pemeriksaan")
+        detector_norm = detector if detector in ("paddle_ocr", "lama_ai", "google_vision", "timpa_tanggal") else "paddle_ocr"
+
+        add_log("info", "📌 Menjalankan Mode Pemeriksaan (1 folder, tanpa jadwal/jam)...")
+        add_log("info", f"📂 Folder Dokumen Tunggal: {source_dir}")
+        add_log("info", f"🖼️ Folder foto kerja Pemeriksaan: {work_dir}")
+        if overwrite_original:
+            add_log("warn", "⚠️ Timpa Langsung aktif: PDF sumber diganti atomik setelah validasi.")
+        elif merged_dir:
+            add_log("info", f"📁 Tujuan Step 5: {merged_dir} (path relatif sumber).")
+        else:
+            add_log("info", "📁 Tujuan Step 5: salinan di samping PDF sumber (<nama>_merged.pdf).")
+
+        cmd_args = [
+            "--input", source_dir,
+            "--work-dir", work_dir,
+            "--detector", detector_norm,
+        ]
+        if overwrite_original:
+            cmd_args.append("--overwrite-original")
+        elif merged_dir:
+            cmd_args += ["--output-dir", merged_dir]
+        cmd = _make_engine_cmd("process_inspection_pdf.py", cmd_args)
+
+        with _state_lock:
+            for k in ("step1", "step2", "step4", "step5"):
+                state["step_statuses"][k] = "running"
+            state["current_step"] = 1
+        ok = run_cmd(
+            cmd,
+            "step4",
+            "Mode Pemeriksaan: Ekstrak Foto → Ekstrak Tanggal → Timemark → Gabung PDF",
+            0.0,
+            100.0,
+        )
+        with _state_lock:
+            if ok:
+                for k in ("step1", "step2", "step4", "step5"):
+                    state["step_statuses"][k] = "done"
+                state["progress"] = 100
+                state["summary"] = {"activityType": "pemeriksaan"}
+            elif state.get("cancelled"):
+                for k in ("step1", "step2", "step4", "step5"):
+                    if state["step_statuses"].get(k) == "running":
+                        state["step_statuses"][k] = "pending"
+            else:
+                for k in ("step1", "step2", "step5"):
+                    if state["step_statuses"].get(k) == "running":
+                        state["step_statuses"][k] = "error"
+        if ok:
+            add_log("success", "🎉 Mode Pemeriksaan selesai.")
+        elif not state.get("cancelled"):
+            add_log("error", "✗ Mode Pemeriksaan gagal; lihat ringkasan berhasil/dilewati/gagal di log.")
+    except Exception as e:
+        with _state_lock:
+            state["error"] = str(e)
+            state["running"] = False
+        add_log("error", f"Mode Pemeriksaan terhenti karena galat: {e}")
+    finally:
+        with _state_lock:
+            state["running"] = False
+
+
+def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False, activity_type="perawatan"):
     from pathlib import Path
     _SKIP_EDITED["active"] = bool(skip_edited)
     with _state_lock:
@@ -618,6 +691,10 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
         state["progress"] = 0
         for k in state["step_statuses"]:
             state["step_statuses"][k] = "pending"
+
+    if activity_type == "pemeriksaan":
+        _execute_inspection_task(source_dir, export_dir, merged_dir or "", overwrite_original, detector)
+        return
 
     export_norm = os.path.normpath(export_dir)
     bname = os.path.basename(export_norm).lower()
@@ -841,8 +918,41 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
         with _state_lock:
             state["running"] = False
 
-def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None, selected_steps=None, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False):
+def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None, selected_steps=None, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False, activity_type=None):
     steps_list = selected_steps if isinstance(selected_steps, list) else ["1", "1.5", "2", "3", "4", "5"]
+    activity_norm = "perawatan" if activity_type is None else str(activity_type).strip().lower()
+    if not activity_norm:
+        activity_norm = "perawatan"
+    if activity_norm not in ("perawatan", "pemeriksaan"):
+        return {"ok": False, "error": f"Jenis kegiatan tidak valid: {activity_type}"}
+
+    default_base = os.path.join(os.path.expanduser("~"), "Documents", "Sintelis")
+
+    if activity_norm == "pemeriksaan":
+        if not source_dir and target_dir:
+            source_dir = target_dir
+        if not source_dir or not os.path.isdir(source_dir):
+            return {"ok": False, "error": f"Folder PDF Sumber tidak valid: {source_dir}"}
+        mode = "single"
+        target_dir = source_dir
+        overwrite = overwrite_original is True
+        if overwrite:
+            merged_dir = source_dir
+        else:
+            if merged_dir:
+                if os.path.exists(merged_dir) and not os.path.isdir(merged_dir):
+                    return {"ok": False, "error": f"Folder Simpan PDF tidak valid: {merged_dir}"}
+            else:
+                merged_dir = ""
+        if not export_dir:
+            export_dir = os.path.join(default_base, "03_export_foto")
+        t = threading.Thread(
+            target=_execute_pipeline_task,
+            args=(source_dir, target_dir, export_dir, merged_dir, steps_list, mode, overwrite, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited, activity_norm),
+            daemon=True
+        )
+        t.start()
+        return {"ok": True, "message": "Pipeline started", "mode": mode, "detector": detector, "activityType": activity_norm}
 
     if mode == "single":
         if not source_dir and target_dir:
@@ -861,7 +971,6 @@ def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None
     if any(s in steps_list for s in ("2", "3", "5")) and (not target_dir or not os.path.isdir(target_dir)):
         return {"ok": False, "error": f"Folder PDF Target tidak valid: {target_dir}"}
 
-    default_base = os.path.join(os.path.expanduser("~"), "Documents", "Sintelis")
     if not export_dir:
         export_dir = os.path.join(default_base, "03_export_foto")
     if not merged_dir:
@@ -869,8 +978,8 @@ def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None
 
     t = threading.Thread(
         target=_execute_pipeline_task,
-        args=(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode, overwrite_original, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited),
+        args=(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode, overwrite_original, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited, activity_norm),
         daemon=True
     )
     t.start()
-    return {"ok": True, "message": "Pipeline started", "mode": mode, "detector": detector}
+    return {"ok": True, "message": "Pipeline started", "mode": mode, "detector": detector, "activityType": activity_norm}

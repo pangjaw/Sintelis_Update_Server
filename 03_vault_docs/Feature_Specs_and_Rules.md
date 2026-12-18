@@ -73,7 +73,9 @@ Mengintegrasikan sinkronisasi berkas perawatan dari sistem SAP / Portal web, mem
 
 Modul ini merupakan inti paling kompleks dari aplikasi. Modul ini terbagi menjadi 3 pilar: **Pipeline Pemrosesan**, **Galeri Interaktif**, dan **Ekspor Laporan**.
 
-### 3.1 Pipeline 6 Tahapan (The Complete Pipeline)
+### 3.1 Pipeline Perawatan dan Pemeriksaan
+
+**Perawatan** tetap menjadi pilihan awal di **Pipeline Proses → Opsi Proses → Jenis Kegiatan** dan menggunakan enam tahapan berikut.
 ```mermaid
 flowchart TD
     subgraph Pipeline["Pipeline Pemrosesan Foto Dokumentasi"]
@@ -98,6 +100,10 @@ flowchart TD
     TargetPDF --> S5
     S5 --> MergedPDF["05_pdf_merged (PDF Final Bertimemark)"]
 ```
+
+**Pemeriksaan** memakai satu folder sumber: ekstrak foto dokumentasi, ambil tanggal dari nama PDF, edit watermark tanggal tanpa jam, lalu ganti foto di posisi awal. Nama pemeriksa, No. SC, halaman persetujuan, dan layout dipertahankan. Mode ini tidak menggunakan jadwal, koreksi personil, atau folder `Tim_*`. PDF bertanda tangan digital tetap dapat diproses.
+
+**Tujuan Step 5 Pemeriksaan:** folder simpan yang dipilih mempertahankan path relatif sumber. Jika kosong, buat `<nama>_merged.pdf` di samping PDF asal. **Timpa Langsung** di mode Pemeriksaan menggantikan PDF sumber hanya setelah hasil lengkap berhasil dibuat dan divalidasi.
 
 ---
 
@@ -229,6 +235,7 @@ flowchart TD
    - Disimpan di folder `{export_root}/05_pdf_merged/` dengan nama yang sama dengan PDF sumber target.
    - `doc.save(garbage=4, deflate=True, clean=True)` wajib.
 3. **Auto-koreksi `Jumlah Core`** untuk berkas `SERAT OPTIK`/`OTB` (`correct_serat_optik_cores.apply_core_correction`, dipanggil `merge_pdf_foto.py:1794-1803`): redaksi sel lalu tulis `target_core` dari database aset. Ini yang mengubah JPL 01/02 `12 → 48` saat merge.
+4. **Pengecualian foto per slot (opt-in, 2026-12-11):** `--exclude-photos <json>` membaca `{"excluded": ["Tim_N/BTP/KATEGORI/ASET/0.jpg", ...]}` relatif ke `--photos`, fail-closed bila manifest/entry tidak valid. Slot yang dikecualikan tidak dirender maupun diekspor `.unedited`; aset tanpa slot tersisa dihapus dari halaman, PDF tanpa aset tersisa dilaporkan `skipped`. Tanpa opsi ini perilaku merge tidak berubah. Detektor inset peta: `detect_map_photos.py`.
 
 ---
 
@@ -690,8 +697,8 @@ Pada saat user menjalankan ulang (*rerun*) Step 4 untuk satu aset/kategori terte
 Pada fungsi sinkronisasi backend (`_handle_timemark_process_single` dan `_handle_timemark_replace_photo` di `run_desktop_webview.py`), penyalinan file ke folder tim alternatif (`alt_outs`) hanya dieksekusi jika folder tim tersebut sudah ada secara fisik sebelumnya (`os.path.isdir(target_dir)`). Perintah `os.makedirs(target_dir, exist_ok=True)` dihapus agar folder tim kosong tidak terbuat secara paksa pada proyek dengan struktur direktori direct (tanpa pembagian tim).
 
 ### 22.3 Native Drag & Drop pada WebView2
-- **Backend:** `run_desktop_webview.py` mengikat `win.dom.document.events.drop += DOMEventHandler(_on_native_drop, prevent_default=True, stop_propagation=False)`. Mengatur `prevent_default=True` wajib dilakukan agar WebView2 mengizinkan pembacaan `pywebviewFullPath` saat file PDF atau folder di-drop dari Windows Explorer, lalu memancarkan event `sintelis-native-drop`.
-- **Frontend Gating:** Prop `isActive` diteruskan berjenjang dari `App.jsx` -> `DateChangerPanel.jsx` (`isActive && activeSubTab === 'date'`) -> `PersonnelChangerSubTab.jsx` (`isActive && activeSubTab === 'personnel'`). Event listener hanya merespons saat tab/sub-tab aktif agar berkas tidak salah masuk ke sub-tab lain.
+- **Rename PDF:** `App.jsx` menerima objek `File` dari drop langsung di React, di browser maupun desktop. Hanya `.pdf` (tanpa membedakan kapital) yang masuk daftar, dan nama yang sama ditambahkan sekali. Isi PDF dibaca saat pemrosesan. Klik **Pilih file** tetap membuka dialog native di desktop.
+- **Bridge lama:** `run_desktop_webview.py` tidak memasang `DOMEventHandler` untuk drop karena serialisasi `dataTransfer.files` pernah memicu V8 OOM. Listener `sintelis-native-drop` di **Ubah Tanggal PDF** dan **Ubah Personil & No. SC** tetap dibatasi ke sub-tab aktif, tetapi backend tidak lagi mengirim event tersebut. Alur input di kedua sub-tab tidak ikut berubah.
 
 ### 22.4 Personil Beda Tanggal di "Ubah Personil & No. SC"
 Tab `PersonnelChangerSubTab.jsx` mendukung konfigurasi personil berbeda per tanggal. User dapat memilih pill `🌐 Semua Tanggal (Default)` atau memilih tanggal spesifik `📅 DD-MM-YYYY` untuk mengeset personil khusus tanggal tersebut. Backend `/api/personnel-changer/apply` menerima payload array `items` yang berisi daftar `employees` per berkas PDF.

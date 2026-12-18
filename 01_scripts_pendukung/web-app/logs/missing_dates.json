@@ -1,9 +1,16 @@
 [
   {
-    "folder": "BTP JAK\\SERAT OPTIK\\JPL 28 BOO-CLT",
+    "folder": "BTP JAK\\WESEL\\01_Penggerak Wesel Elektrik #1",
     "btp": "BTP JAK",
-    "category": "SERAT OPTIK",
-    "identifier": "JPL 28 BOO-CLT",
+    "category": "WESEL",
+    "identifier": "01_Penggerak Wesel Elektrik #1",
+    "reason": "not in schedule"
+  },
+  {
+    "folder": "BTP JAK\\WESEL\\04_Penggerak Wesel Elektrik #4",
+    "btp": "BTP JAK",
+    "category": "WESEL",
+    "identifier": "04_Penggerak Wesel Elektrik #4",
     "reason": "not in schedule"
   }
 ]

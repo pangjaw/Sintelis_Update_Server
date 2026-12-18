@@ -2,6 +2,29 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-16 - Mode Pemeriksaan pada Pipeline Proses
+
+- **Permintaan:** tambah pilihan **Perawatan / Pemeriksaan**. Pemeriksaan hanya mengekstrak foto/tanggal, mengoreksi tanggal foto dari nama PDF, dan memasukkan foto kembali tanpa mengubah personil, No. SC, atau membuat tim.
+- **Akar masalah:** opsi UI dan API belum membedakan jenis kegiatan. Melewati Penjadwalan Tim tetap meninggalkan ketergantungan Step 4–5 pada jadwal dan fallback `Tim_1` di merge; jalur itu dapat mengoreksi personil dan No. SC.
+- **Solusi:** `TimemarkModule.jsx`, `FolderTreePanel.jsx`, `run_desktop_webview.py`, dan `pipeline_runner.py` menambah mode Pemeriksaan di Pipeline Proses. `process_inspection_pdf.py` mengambil tanggal dari nama PDF, mengedit watermark tanpa jam, lalu mengganti foto di posisi asli. Step 5 memakai **Folder Simpan PDF**, atau membuat `<nama>_merged.pdf` di samping sumber bila kosong. PDF asli hanya diganti saat **Timpa Langsung** Pemeriksaan aktif. Tanda tangan digital tidak memblokir proses.
+- **Verifikasi:** `py_compile`, build Vite, dan `git diff --check` lulus. Uji sintetis memeriksa dua foto pada posisi semula, nama PDF sebagai acuan saat tanggal isi berbeda, file bernama sama di subfolder berbeda, output manual dan fallback, timpa eksplisit, proses ulang, serta folder tujuan induk dan konflik path. Runner tetap memakai alur lama jika `activityType` tidak dikirim. Inspeksi baca-saja WO `884314` (`28-11-2026_...`) menemukan tanggal 28 November dan dua slot foto di halaman 3. Uji penerimaan desktop diserahkan ke user; `.exe` belum dibangun.
+
+## 2026-12-11 - Step 5 Oktober: pengecualian foto dengan inset peta
+
+- **Permintaan:** jalankan Gabung PDF A4 untuk foto Oktober yang tidak menampilkan inset peta kanan bawah, hasil di `Foto/05_merged`.
+- **Akar masalah:** engine belum mendeteksi inset peta. Filter Galeri berlaku per aset, dan merge mengharuskan triplet foto lengkap untuk menemukan aset; membuang satu file sebelum pencocokan bisa membuang slot lain.
+- **Solusi:** `timemark_engine/detect_map_photos.py` memindai slot `0/50/100.jpg`, menilai panel kanan bawah (kerataan terang, garis air, bercak hijau, pin merah; fallback panel tanpa pin), dan menulis manifest `excluded` + CSV. `merge_pdf_foto.py` menambah `--exclude-photos` fail-closed: slot dikecualikan tidak dirender/diekspor `.unedited`, aset tanpa slot tersisa dihapus, PDF tanpa aset dilaporkan `skipped`; tanpa opsi ini perilaku lama. Merge dijalankan pada salinan staging (bukan hard link) agar stamping tidak menyentuh sumber.
+- **Hasil:** 1.407 slot discan, 348 foto peta di 116 folder (semua triplet lengkap, 0 parsial). Merge: 381 sukses, 88 skip karena semua foto dikecualikan, 0 gagal; 97 aset dihapus dari PDF campuran. Output `Foto/05_merged` 381 PDF, 3.945 aset foto, 4.326 gambar.
+- **Verifikasi:** `py_compile` + selftest detektor/merge lulus (positif/negatif, manifest sebagian/penuh/salah, default 3 slot). Audit output dengan PyMuPDF: 0 gambar peta, 0 halaman foto lama, 0 gambar cocok dHash dengan 348 foto dikecualikan. Baseline SHA-256 3.295 file sumber: 0 berubah. Manifest, CSV, dan ringkasan merge disalin ke `05_merged/_audit`; log sementara repo dibersihkan. Tidak ada build biner.
+
+## 2026-12-10 - Rename PDF desktop menerima file dari drag-drop
+
+- **Gejala:** Drop PDF dari Windows Explorer tidak menambah file ke daftar **Rename PDF**, meski area upload masih bereaksi saat drag.
+- **Akar masalah:** `App.jsx` tidak memanggil `handleDrop` ketika `window.pywebview` ada. `run_desktop_webview.py` juga tidak memasang bridge drop. Kedua jalur desktop dinonaktifkan di commit `a6bca5d` untuk menghindari V8 OOM yang sebelumnya tercatat saat `DOMEventHandler` menserialisasi `dataTransfer.files`. Input desktop yang tersedia adalah klik/native picker.
+- **Solusi:** `01_scripts_pendukung/web-app/src/App.jsx` menerima `File` langsung di React untuk desktop dan browser. Satu drop diproses sekali, nama duplikat dilewati, dan isi PDF dibaca saat hash/OCR. Drop tanpa PDF mempertahankan daftar dan hasil yang sudah ada. Klik pemilih file desktop tetap memakai native picker.
+- **Verifikasi:** build Vite dan `git diff --check` lulus. WebView2 v158 dari sumber menerima PDF nyata ±2,25 MB lewat `Input.dispatchDragEvent`; isi terbaca penuh dan **Proses File** menghasilkan nama baru. Uji browser pada bundle akhir lulus untuk drop di dropzone/panel, filter `.PDF` dan non-PDF, deduplikasi, serta drop teks/non-PDF yang mempertahankan daftar, hasil error, dan log lama.
+- **Uji penerimaan:** drag fisik dari Windows Explorer dan dialog pemilih file diserahkan ke user. Belum dikonfirmasi.
+
 ## 2026-12-20 - Selesai (Tahap B/C): Galeri tidak reset setelah klik Hapus
 
 Status: **Task 1 `[x]`; Vite build + `git diff --check` lulus; belum commit.**

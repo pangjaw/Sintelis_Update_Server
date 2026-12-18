@@ -818,6 +818,34 @@ def _auto_correct_tim1_page1_if_needed(
                 _log(f"  │   ├── 🧾 [LENGKAPI NO. SC] Diperbarui untuk {len(missing_sc)} personil")
 
 
+def load_excluded_photos(manifest_path, photos_dir: Path) -> set[Path]:
+    """Baca manifest foto dikecualikan (fail-closed), relatif terhadap --photos."""
+    if not manifest_path:
+        return set()
+    manifest = Path(manifest_path)
+    if not manifest.is_file():
+        raise SystemExit(f"Manifest foto tidak ditemukan: {manifest}")
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise SystemExit(f"Manifest foto tidak valid: {manifest} ({exc})")
+    entries = data.get("excluded") if isinstance(data, dict) else data
+    if not isinstance(entries, list):
+        raise SystemExit(f"Manifest foto tidak valid (field 'excluded'): {manifest}")
+    root = Path(photos_dir).resolve()
+    excluded = set()
+    for raw in entries:
+        target = (root / str(raw).replace("\\", "/")).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            raise SystemExit(f"Manifest foto di luar --photos: {raw}")
+        if not target.is_file():
+            raise SystemExit(f"Manifest foto tidak ditemukan: {raw}")
+        excluded.add(target)
+    return excluded
+
+
 def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
                  input_root: Path | None = None,
                  sap_mapping: dict | None = None,
@@ -827,7 +855,8 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
                  pegawai_config: dict | None = None,
                  log_fn=None,
                  split_multi_asset: bool = False,
-                 tim1_pool_by_date: dict | None = None) -> str:
+                 tim1_pool_by_date: dict | None = None,
+                 excluded_photos: set[Path] | None = None) -> str:
     """Merge edited photos into PDF.
     
     Flat structure. Photo lookup via Funcloc identifier from page 1.
@@ -1156,7 +1185,24 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
     
     if not photo_paths:
         return f"failed: no matching edited photos found in {photos_dir.name}; output Tim cannot be determined"
-    
+
+    if excluded_photos:
+        filtered = {}
+        dropped = []
+        for ident, files in photo_paths.items():
+            kept = tuple(None if Path(p).resolve() in excluded_photos else p for p in files)
+            if any(p is not None for p in kept):
+                filtered[ident] = kept
+            else:
+                dropped.append(ident)
+        photo_paths = filtered
+        for ident in dropped:
+            photo_tims.pop(ident, None)
+        if dropped:
+            _log(f"  │   ├── [SKIP FOTO] {len(dropped)} aset tanpa foto tersisa: {', '.join(dropped)}")
+        if not photo_paths:
+            return f"skipped: semua foto dikecualikan oleh manifest ({len(dropped)} aset)"
+
     output_tim = assigned_tim
     if not output_tim and photo_tims:
         valid_tims = [t for t in photo_tims.values() if t]
@@ -1201,7 +1247,12 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
     entry_list = list(photo_paths.items())
     page_count_after = 0
     
-    for i, (identifier, (f0_path, f50_path, f100_path)) in enumerate(entry_list):
+    slots = (
+        (31.5, 180.3, "Foto 0%"),
+        (210.4, 359.2, "Foto 50%"),
+        (389.8, 538.6, "Foto 100%"),
+    )
+    for i, (identifier, files) in enumerate(entry_list):
         page_idx = i // assets_per_page
         asset_idx_on_page = i % assets_per_page
         
@@ -1227,20 +1278,12 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
         y_img_top = 89.1 + asset_idx_on_page * 183
         y_img_bottom = y_img_top + 148.8
         
-        rect_col0 = fitz.Rect(31.5, y_img_top, 180.3, y_img_bottom)
-        page.insert_image(rect_col0, filename=str(f0_path))
-        
-        rect_col1 = fitz.Rect(210.4, y_img_top, 359.2, y_img_bottom)
-        page.insert_image(rect_col1, filename=str(f50_path))
-        
-        rect_col2 = fitz.Rect(389.8, y_img_top, 538.6, y_img_bottom)
-        page.insert_image(rect_col2, filename=str(f100_path))
-        
-        # Labels
-        y_label_base = 251.3 + asset_idx_on_page * 183
-        draw_centered_label(page, "Foto 0%", 31.5, 180.3, y_label_base, "helv", 7.2)
-        draw_centered_label(page, "Foto 50%", 210.4, 359.2, y_label_base, "helv", 7.2)
-        draw_centered_label(page, "Foto 100%", 389.8, 538.6, y_label_base, "helv", 7.2)
+        for idx, (x0, x1, label) in enumerate(slots):
+            if files[idx] is None:
+                continue
+            rect = fitz.Rect(x0, y_img_top, x1, y_img_bottom)
+            page.insert_image(rect, filename=str(files[idx]))
+            draw_centered_label(page, label, x0, x1, 251.3 + asset_idx_on_page * 183, "helv", 7.2)
     
     # ── Save output ──
     first_btp = asset_entries[0][1] if asset_entries else determine_btp(pdf_path.name)
@@ -1272,8 +1315,10 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
     _log(f"  ├── PDF Baru : {out_pdf_path.name} ({len(entry_list)} aset)")
 
     # ── Copy unedited source photos to PDF output folder ──
-    for identifier, (f0_path, f50_path, f100_path) in photo_paths.items():
-        for photo_label, photo_path in [("0", f0_path), ("50", f50_path), ("100", f100_path)]:
+    for identifier, files in photo_paths.items():
+        for photo_label, photo_path in zip(("0", "50", "100"), files):
+            if photo_path is None:
+                continue
             flag_path = photo_path.with_suffix(photo_path.suffix + ".unedited")
             if flag_path.exists():
                 copy_name = f"{photo_label}_{sanitize_segment(identifier)}.jpg"
@@ -1568,20 +1613,23 @@ def parse_args():
     p.add_argument("--file", default=None, help="Nama atau path berkas PDF spesifik untuk diproses saja")
     p.add_argument("--period-filter", default="", help="Filter periode (misal '01. JANUARI' atau '2025/01. JANUARI')")
     p.add_argument("--exclude-file", default=None, help="photo_selection.json: aset yang dikecualikan")
+    p.add_argument("--exclude-photos", default=None,
+                   help="JSON manifest foto per slot yang dikecualikan (relatif ke --photos)")
     return p.parse_args()
 
 
 def _merge_worker_wrapper(args_tuple):
     (pdf_path, photos_dir, output_dir, input_dir, sap_mapping, schedule_map,
      tim2_roster_cache, tim1_personnel_by_date, pegawai_config, split_multi_asset,
-     tim1_pool_by_date) = args_tuple
+     tim1_pool_by_date, excluded_photos) = args_tuple
     captured_lines = []
     try:
         status = process_pdf(pdf_path, photos_dir, output_dir, input_dir, sap_mapping, schedule_map,
                              tim2_roster_cache, tim1_personnel_by_date, pegawai_config,
                              log_fn=captured_lines.append,
                              split_multi_asset=split_multi_asset,
-                             tim1_pool_by_date=tim1_pool_by_date)
+                             tim1_pool_by_date=tim1_pool_by_date,
+                             excluded_photos=excluded_photos)
     except Exception as exc:
         status = f"failed: exception {exc}"
     return pdf_path, status, captured_lines
@@ -1707,6 +1755,9 @@ def main(override_args=None):
     input_dir = Path(args.input).resolve()
     photos_dir = Path(args.photos).resolve()
     output_dir = Path(args.output).resolve()
+    excluded_photos = load_excluded_photos(getattr(args, "exclude_photos", None), photos_dir)
+    if excluded_photos:
+        print(f"[Foto] {len(excluded_photos)} slot foto dikecualikan dari merge", flush=True)
 
     if override_args is None and not getattr(args, "period_filter", "") and not args.file and not args.schedule and input_dir.is_dir():
         from export_pdf_foto import resolve_pdf_period_map, split_export_base_and_subdir
@@ -1811,6 +1862,8 @@ def main(override_args=None):
                     continue
             stem = clean_p.stem.replace(".clean", "")
             target_p = clean_p.parent / f"{stem}.jpg"
+            if excluded_photos and target_p.resolve() in excluded_photos:
+                continue
             meta_p = clean_p.parent / "meta.json"
             if meta_p.exists():
                 try:
@@ -1870,6 +1923,8 @@ def main(override_args=None):
                 orig_p = meta_p.parent / fname
                 clean_sibling = meta_p.parent / f"{Path(fname).stem}.clean.jpg"
                 if not orig_p.is_file() or clean_sibling.is_file():
+                    continue
+                if excluded_photos and orig_p.resolve() in excluded_photos:
                     continue
                 if p_info.get("detector") == "timpa_tanggal":
                     continue
@@ -2026,7 +2081,7 @@ def main(override_args=None):
     tasks = [
         (p, photos_dir, output_dir, input_dir, sap_mapping, schedule_map,
          tim2_roster_cache, tim1_personnel_by_date, pegawai_config, split_multi_asset,
-         tim1_pool_by_date)
+         tim1_pool_by_date, excluded_photos)
         for p in pdf_files
     ]
 

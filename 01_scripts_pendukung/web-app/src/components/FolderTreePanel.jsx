@@ -353,6 +353,8 @@ export function FolderGroupsPanel({
   storageKey = 'groups',
   mode = 'single',
   onModeChange = null,
+  lockMode = false,
+  stepsReadOnly = false,
   steps = [],
   selectedSteps = [],
   onToggleStep = null,
@@ -465,7 +467,8 @@ export function FolderGroupsPanel({
           style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 14 }}>«</button>
       </div>
 
-      {/* X13: segmented mode, tepat di bawah header */}
+      {/* X13: segmented mode, tepat di bawah header (disembunyikan saat mode terkunci) */}
+      {!lockMode && (
       <div style={{ display: 'flex', gap: 4, padding: '6px 7px', borderBottom: '1px solid var(--border-color)' }}>
         {[['single', '1 Folder'], ['dual', '2 Folder']].map(([key, label]) => (
           <button
@@ -484,6 +487,7 @@ export function FolderGroupsPanel({
           >{label}</button>
         ))}
       </div>
+      )}
 
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
         {groups.map((g) => {
@@ -604,10 +608,10 @@ export function FolderGroupsPanel({
                 <div
                   key={s.id}
                   title={s.name}
-                  onClick={() => { if (!running && typeof onToggleStep === 'function') onToggleStep(s.id); }}
+                  onClick={() => { if (!running && !stepsReadOnly && typeof onToggleStep === 'function') onToggleStep(s.id); }}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 6, height: 26, padding: '0 8px',
-                    cursor: running ? 'not-allowed' : 'pointer', opacity: checked ? 1 : 0.6,
+                    cursor: (running || stepsReadOnly) ? 'default' : 'pointer', opacity: checked ? 1 : 0.6,
                   }}
                 >
                   <input type="checkbox" checked={checked} disabled={running} readOnly style={{ width: 15, height: 15, margin: 0, flex: '0 0 15px' }} />
