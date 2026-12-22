@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 
-export default function ExcelExportPanel({ targetDir, exportDir }) {
+export default function ExcelExportPanel({ targetDir, exportDir, isActive = true }) {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
 
@@ -30,8 +30,9 @@ export default function ExcelExportPanel({ targetDir, exportDir }) {
     }
   }, [targetDir, exportDir]);
 
-  // Auto-deteksi periode dominan sumber & isi Tahun/Bulan otomatis
+  // Auto-deteksi periode dominan sumber & isi Tahun/Bulan otomatis (hanya saat terlihat)
   useEffect(() => {
+    if (!isActive) return undefined;
     const folder = selectedSourceDir || targetDir || exportDir;
     if (!folder) {
       setDetectedPeriod(null);
@@ -73,15 +74,16 @@ export default function ExcelExportPanel({ targetDir, exportDir }) {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [selectedSourceDir, targetDir, exportDir]);
+  }, [isActive, selectedSourceDir, targetDir, exportDir]);
 
   const periodMismatch = Boolean(
     detectedPeriod && detectedPeriod.year &&
     (Number(exportYear) !== detectedPeriod.year || Number(exportMonth) !== detectedPeriod.month)
   );
 
-  // Load employee presets on mount
+  // Load employee presets saat panel aktif
   useEffect(() => {
+    if (!isActive) return;
     fetch('/api/timemark/pegawai')
       .then(res => res.json())
       .then(data => {
@@ -100,7 +102,7 @@ export default function ExcelExportPanel({ targetDir, exportDir }) {
         }
       })
       .catch(err => console.error('Gagal mengambil daftar preset pegawai:', err));
-  }, []);
+  }, [isActive]);
 
   const handlePresetChange = async (newId) => {
     setSelectedPresetId(newId);

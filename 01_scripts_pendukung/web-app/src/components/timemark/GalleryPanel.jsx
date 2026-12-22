@@ -1402,7 +1402,12 @@ function TimemarkEditorModal({
 // =============================================================================
 // Komponen Utama GalleryPanel
 // =============================================================================
-export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, schedulePath = '', onPickSchedule, onScheduleChange, syncVersion = 0 }) {
+export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, schedulePath = '', onPickSchedule, onScheduleChange, syncVersion = 0, isActive = true }) {
+  const scanSeqRef = useRef(0);
+  const selectionSeqRef = useRef(0);
+  const needsScanRef = useRef(true);
+  const lastAutoScanKeyRef = useRef('');
+  const lastBaseKeyRef = useRef('');
   const [excludedAssets, setExcludedAssets] = useState(() => new Set());
   // Paritas penuh dengan selection_filter.asset_key() (Python) agar tidak ada
   // "ghost exclusion": kunci lama (ELEKTRIK, JPL 02, CLT-BOO) tetap cocok.
@@ -1446,13 +1451,17 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     filteredAssets.forEach((a) => (checked ? next.delete(selKey(a)) : next.add(selKey(a))));
     saveExcluded(next);
   };
-  useEffect(() => {
+  const loadSelection = () => {
     if (!exportDir) return;
+    const seq = ++selectionSeqRef.current;
     fetch(`/api/timemark/selection?folder=${encodeURIComponent(exportDir)}`)
       .then((r) => r.json())
-      .then((d) => setExcludedAssets(new Set((d.excluded || []).map((s) => s.toUpperCase()))))
+      .then((d) => {
+        if (seq !== selectionSeqRef.current) return; // abaikan respons lama
+        setExcludedAssets(new Set((d.excluded || []).map((s) => s.toUpperCase())));
+      })
       .catch(() => {});
-  }, [exportDir]);
+  };
   const [assets, setAssets] = useState([]);
   const [targetFiles, setTargetFiles] = useState([]);
   const [sourceFiles, setSourceFiles] = useState([]);
@@ -1713,10 +1722,8 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   const [manualSchedulePath, setManualSchedulePath] = useState('');
   const [loadedScheduleInfo, setLoadedScheduleInfo] = useState('');
 
-  // Reset pilihan jadwal manual saat ganti folder atau saat pipeline selesai Step 2/3
-  useEffect(() => {
-    setManualSchedulePath('');
-  }, [exportDir, targetDir, syncVersion]);
+  // Reset jadwal manual dan pemindaian ulang digabung dalam satu efek di bawah
+  // agar perubahan folder tidak memicu dua scan (sebelum dan sesudah reset).
 
   const handlePickScheduleFile = async () => {
     try {
@@ -1736,18 +1743,23 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   };
 
   // Fetch photos and metadata from backend
-  const fetchPhotos = async (isManualRefresh = false) => {
+  const fetchPhotos = async (isManualRefresh = false, scheduleOverride = null) => {
     if (!exportDir) return;
+    const seq = ++scanSeqRef.current;
     setLoading(true);
     setFeedback(null);
     try {
-      const curSched = (manualSchedulePath || schedulePath || '').trim();
+      // Prioritas: pilihan manual nonkosong, lalu jadwal induk. String kosong
+      // tidak boleh menghilangkan jadwal induk (?? sebelumnya melakukan itu).
+      const curSched = String(scheduleOverride || manualSchedulePath || schedulePath || '').trim();
       const targetQuery = targetDir ? `&targetDir=${encodeURIComponent(targetDir)}` : '';
       const schedQuery = curSched ? `&schedule=${encodeURIComponent(curSched)}` : '';
       const refreshQuery = isManualRefresh ? '&refresh=1' : '';
       const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(exportDir)}${targetQuery}${schedQuery}${refreshQuery}`);
+      if (seq !== scanSeqRef.current) return; // abaikan respons lama
       if (res.ok) {
         const data = await res.json();
+        if (seq !== scanSeqRef.current) return; // cek ulang sesudah await res.json()
         const loadedAssets = data.assets || [];
         setAssets(loadedAssets);
         setTargetFiles(data.targetFiles || []);
@@ -1757,9 +1769,9 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         setFeedback({ type: 'error', text: 'Gagal memuat galeri foto dari folder ekspor.' });
       }
     } catch (err) {
-      setFeedback({ type: 'error', text: 'Koneksi gagal: ' + err.message });
+      if (seq === scanSeqRef.current) setFeedback({ type: 'error', text: 'Koneksi gagal: ' + err.message });
     } finally {
-      setLoading(false);
+      if (seq === scanSeqRef.current) setLoading(false);
     }
   };
 
@@ -1826,8 +1838,25 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   };
 
   useEffect(() => {
-    fetchPhotos(syncVersion > 0);
-  }, [exportDir, targetDir, manualSchedulePath, schedulePath, syncVersion]);
+    const base = `${exportDir}|${targetDir}|${syncVersion}`;
+    const baseChanged = lastBaseKeyRef.current !== base;
+    lastBaseKeyRef.current = base;
+    const manualReset = baseChanged ? '' : null;
+    if (baseChanged && manualSchedulePath) setManualSchedulePath('');
+
+    const key = `${base}|${manualReset ?? manualSchedulePath}|${schedulePath}`;
+    // Menu tersembunyi: tunda scan hanya bila input relevan berubah, bukan
+    // sekadar pindah tab dengan keadaan yang sudah sama seperti terakhir scan.
+    if (!isActive) {
+      if (key !== lastAutoScanKeyRef.current) needsScanRef.current = true;
+      return;
+    }
+    if (!needsScanRef.current && lastAutoScanKeyRef.current === key) return;
+    needsScanRef.current = false;
+    lastAutoScanKeyRef.current = key;
+    fetchPhotos(syncVersion > 0, manualReset);
+    loadSelection();
+  }, [isActive, exportDir, targetDir, manualSchedulePath, schedulePath, syncVersion]);
 
   // Counts
   const editedCount = useMemo(() => assets.filter(a => a.hasEdited).length, [assets]);

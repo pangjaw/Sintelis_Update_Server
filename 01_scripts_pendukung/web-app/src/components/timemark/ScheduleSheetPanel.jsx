@@ -3,9 +3,9 @@
 // Diadopsi dari OCR-FOTO-P3STE untuk Sintelis Utility Desktop App
 // =============================================================================
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 
-export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder, schedulePath = '', onScheduleChange, onTargetDirChange, syncVersion = 0, onScheduleGenerated }) {
+export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder, schedulePath = '', onScheduleChange, onTargetDirChange, syncVersion = 0, onScheduleGenerated, isActive = true }) {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -170,9 +170,15 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
     }
   };
 
+  // Tunda pemuatan jadwal saat panel tersembunyi, termasuk mount awal.
+  const lastAutoLoadRef = useRef('');
   useEffect(() => {
+    if (!isActive) return;
+    const key = `${activeTargetDir}|${activeExportDir}|${activeScheduleFile}|${syncVersion}`;
+    if (lastAutoLoadRef.current === key) return;
+    lastAutoLoadRef.current = key;
     fetchScheduleList();
-  }, [activeTargetDir, activeExportDir, activeScheduleFile, syncVersion]);
+  }, [isActive, activeTargetDir, activeExportDir, activeScheduleFile, syncVersion]);
 
   // 2. Parse rekord jadwal ke daftar baris tabel yang seragam
   const rows = useMemo(() => {
@@ -408,7 +414,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
 
         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
           <button
-            onClick={fetchScheduleList}
+            onClick={() => fetchScheduleList()}
             disabled={loading}
             style={{
               padding: '0.45rem 0.8rem',

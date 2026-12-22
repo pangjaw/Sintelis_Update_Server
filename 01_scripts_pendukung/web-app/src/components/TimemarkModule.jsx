@@ -60,7 +60,7 @@ const INSPECTION_STEPS = [
 const INSPECTION_SELECTED_STEPS = ['1', '2', '4', '5'];
 const EMPTY_STATUS = {};
 
-export default function TimemarkModule() {
+export default function TimemarkModule({ isActive = true, onProgress }) {
   const [activeSubTab, setActiveSubTab] = useState('pipeline'); // 'pipeline' | 'gallery' | 'employee' | 'correction' | 'export'
 
   // Folder state (X8: 4 grup)
@@ -108,6 +108,16 @@ export default function TimemarkModule() {
   const fotoPath = useCallback(() => pathOf('foto'), [pathOf]);
   const simpanPath = useCallback(() => pathOf('simpan'), [pathOf]);
   const targetPath = useCallback(() => pathOf('target'), [pathOf]);
+
+  // Panel tersembunyi memakai folder terakhir saat panel itu aktif. Ini mencegah
+  // peralihan ke Ekspor mengganti folder Galeri/arsip yang tidak terlihat dan
+  // memicu pemindaian ulang pada sumber yang salah.
+  const panelFoldersRef = useRef({});
+  const folderFor = useCallback((tab, kind, value) => {
+    const key = `${tab}:${kind}`;
+    if (activeSubTab === tab) panelFoldersRef.current[key] = value;
+    return panelFoldersRef.current[key] ?? value;
+  }, [activeSubTab]);
 
   useEffect(() => {
     try { localStorage.setItem('sintelis.timemark.groups', JSON.stringify({ groups, follow })); } catch (_) {}
@@ -222,6 +232,16 @@ export default function TimemarkModule() {
           }
           wasRunningRef.current = Boolean(data.running);
           setPipelineState(data);
+          if (typeof onProgress === 'function') {
+            const total = Number(data.sub_total || 0);
+            const done = Number(data.sub_current || 0);
+            onProgress('timemark', {
+              running: Boolean(data.running),
+              current: done,
+              total,
+              percentage: total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0,
+            });
+          }
         }
       } catch (err) {
         console.error('Error polling timemark status:', err);
@@ -434,6 +454,7 @@ export default function TimemarkModule() {
           groups={groupList}
           activeKey={TAB_GROUP[activeSubTab] || 'source'}
           running={pipelineState.running}
+          isActive={isActive}
           storageKey="timemark"
           mode={effectiveFolderMode}
           onModeChange={setFolderMode}
@@ -938,8 +959,9 @@ export default function TimemarkModule() {
       {/* SUB-TAB: SCHEDULE SHEET & DAFTAR JADWAL */}
       <div style={{ display: activeSubTab === 'schedule' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', height: '100%', minHeight: 0, overflow: 'hidden' }}>
         <ScheduleSheetPanel
-          targetDir={currentActiveTarget}
-          exportDir={currentActiveExport}
+          isActive={isActive && activeSubTab === 'schedule'}
+          targetDir={folderFor('schedule', 'target', currentActiveTarget)}
+          exportDir={folderFor('schedule', 'export', currentActiveExport)}
           schedulePath={useCustomSchedule ? customSchedulePath : ''}
           syncVersion={syncVersion}
           onScheduleGenerated={() => setSyncVersion(v => v + 1)}
@@ -951,8 +973,9 @@ export default function TimemarkModule() {
       {/* SUB-TAB 2: GALERI & EDIT FOTO */}
       <div style={{ display: activeSubTab === 'gallery' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         <GalleryPanel
-          exportDir={currentActiveExport}
-          targetDir={currentActiveTarget}
+          isActive={isActive && activeSubTab === 'gallery'}
+          exportDir={folderFor('gallery', 'export', currentActiveExport)}
+          targetDir={folderFor('gallery', 'target', currentActiveTarget)}
           onPickFolder={() => handlePickFolder((p) => setDir('foto', p), 'export')}
           schedulePath={useCustomSchedule ? customSchedulePath : ''}
           syncVersion={syncVersion}
@@ -961,7 +984,11 @@ export default function TimemarkModule() {
 
       {/* SUB-TAB: GANTI TANGGAL FOTO */}
       <div style={{ display: activeSubTab === 'batch-date' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
-        <BatchDateEditorPanel defaultSourceDir={currentActiveExport} />
+        <BatchDateEditorPanel
+          isActive={isActive && activeSubTab === 'batch-date'}
+          onProgress={onProgress}
+          defaultSourceDir={folderFor('batch-date', 'export', currentActiveExport)}
+        />
       </div>
 
       {/* SUB-TAB 3: PROFIL PEGAWAI */}
@@ -972,14 +999,18 @@ export default function TimemarkModule() {
       {/* SUB-TAB 4: KOREKSI DOKUMEN */}
       <div style={{ display: activeSubTab === 'correction' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         <CorrectionPanel
-          targetDir={currentActiveTarget}
+          targetDir={folderFor('correction', 'target', currentActiveTarget)}
           onPickFolder={() => handlePickFolder((p) => setDir('source', p), 'single')}
         />
       </div>
 
       {/* SUB-TAB 5: EKSPOR EXCEL */}
       <div style={{ display: activeSubTab === 'export' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
-        <ExcelExportPanel targetDir={currentActiveTarget} exportDir={currentActiveExport} />
+        <ExcelExportPanel
+          isActive={isActive && activeSubTab === 'export'}
+          targetDir={folderFor('export', 'target', currentActiveTarget)}
+          exportDir={folderFor('export', 'export', currentActiveExport)}
+        />
       </div>
 
         </div>

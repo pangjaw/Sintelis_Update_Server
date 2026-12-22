@@ -2,7 +2,7 @@
 // DateChangerPanel.jsx — Komponen Ganti Tanggal Dokumen PDF & Nama Berkas
 // =============================================================================
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import PersonnelChangerSubTab from './PersonnelChangerSubTab';
 
 const INDONESIAN_MONTHS = [
@@ -49,6 +49,13 @@ function computePreviewFilename(origName, newDateStr) {
   return `${name}_${dmyDash}${ext}`;
 }
 
+// Samakan identitas path dengan aturan normpath/normcase di backend Windows.
+function normPathKey(path) {
+  return String(path || '').replace(/\//g, '\\').toLowerCase();
+}
+
+const nowLabel = () => new Date().toLocaleTimeString('id-ID', { hour12: false });
+
 export default function DateChangerPanel({ isActive = true }) {
   const [activeSubTab, setActiveSubTab] = useState('date'); // 'date' | 'personnel'
   const [items, setItems] = useState([]);
@@ -57,6 +64,18 @@ export default function DateChangerPanel({ isActive = true }) {
   const [progress, setProgress] = useState({ current: 0, total: 0 });
   const [feedback, setFeedback] = useState(null);
   const [createBackup, setCreateBackup] = useState(false);
+
+  // Log pemeriksaan berkas (Task 1): satu entri per berkas, bukan per kelompok konflik.
+  const [logEntries, setLogEntries] = useState([]);
+  const [checking, setChecking] = useState(false);
+  const [checkAppliedSig, setCheckAppliedSig] = useState('');
+  const [frozenCheckSig, setFrozenCheckSig] = useState(''); // log akhir bertahan sampai pilihan berubah
+  const [logOpen, setLogOpen] = useState(false);
+  const [logFilter, setLogFilter] = useState('conflict');
+  const [focusKey, setFocusKey] = useState('');
+  const [copyState, setCopyState] = useState('Salin log');
+  const checkSeq = useRef(0);
+  const logListRef = useRef(null);
 
   // Master datepicker state (default: hari ini)
   const [masterDate, setMasterDate] = useState(() => {
@@ -231,8 +250,8 @@ export default function DateChangerPanel({ isActive = true }) {
   // 10. Eksekusi Pengubahan Tanggal
   const handleExecute = async () => {
     const selectedItems = items.filter(i => i.selected && i.new_date);
-    if (selectedItems.length === 0) {
-      alert('Silakan pilih minimal 1 berkas yang memiliki tanggal baru!');
+    if (selectedItems.length === 0 || !checkCurrent || readyCount === 0) {
+      alert('Belum ada berkas yang aman diproses. Periksa log konflik terlebih dahulu.');
       return;
     }
 
@@ -259,28 +278,68 @@ export default function DateChangerPanel({ isActive = true }) {
       if (res.ok && data.ok) {
         const resultMap = {};
         (data.results || []).forEach(r => {
-          resultMap[r.old_path] = r;
+          resultMap[normPathKey(r.old_path)] = r;
         });
 
+        // Log akhir membedakan berhasil, dilewati, dan gagal.
+        const resultTime = nowLabel();
+        setLogEntries(prev => prev.map(e => {
+          const r = resultMap[e.key];
+          if (!r) return e;
+          return {
+            ...e,
+            time: resultTime,
+            execStatus: r.ok ? 'success' : (r.conflict ? 'skipped' : 'failed'),
+            execReason: r.reason || r.error || '',
+            reason: r.reason || r.error || e.reason,
+            target: r.new_path || e.target
+          };
+        }));
+        setLogOpen(true);
+
+        // Bekukan log akhir sampai pengguna mengubah tanggal/pilihan/daftar.
+        // Tanpa ini, perubahan path pasca-simpan memicu check baru dan menghapus
+        // rincian berhasil/dilewati/gagal dari log.
+        const postSig = JSON.stringify(
+          items.filter(i => i.selected && i.path && i.new_date).map(i => {
+            const r = resultMap[normPathKey(i.path)];
+            return [normPathKey(r && r.ok ? (r.new_path || i.path) : i.path), i.new_date];
+          })
+        );
+        setFrozenCheckSig(postSig);
+
         setItems(prev => prev.map(i => {
-          const r = resultMap[i.path];
-          if (r) {
+          const r = resultMap[normPathKey(i.path)];
+          if (!r) return i;
+          if (!r.ok) {
+            // Jangan pernah mengadopsi new_path/new_name dari hasil gagal:
+            // itu bisa mengalihkan baris ke berkas milik orang lain.
             return {
               ...i,
-              path: r.new_path || i.path,
-              filename: r.new_name || i.filename,
-              detected_date: i.new_date,
-              execution_status: r.ok ? 'success' : 'error',
-              error_msg: r.error
+              execution_status: r.conflict ? 'conflict' : 'error',
+              error_msg: r.reason || r.error
             };
           }
-          return i;
+          return {
+            ...i,
+            path: r.new_path || i.path,
+            filename: r.new_name || i.filename,
+            detected_date: i.new_date,
+            execution_status: 'success',
+            error_msg: null
+          };
         }));
 
+        const done = data.success_count || 0;
+        const skipped = data.skipped_count || 0;
+        const failed = data.error_count || 0;
         setFeedback({
-          type: 'success',
-          text: `🎉 Selesai! Berhasil memperbarui ${data.success_count || 0} berkas PDF.` +
-                (data.error_count > 0 ? ` (${data.error_count} berkas gagal)` : '')
+          type: done > 0 ? 'success' : 'error',
+          text: done > 0
+            ? `🎉 Selesai! Berhasil memperbarui ${done} berkas PDF.` +
+              (skipped > 0 ? ` ${skipped} dilewati.` : '') +
+              (failed > 0 ? ` ${failed} gagal.` : '')
+            : `Tidak ada berkas yang diubah. ${skipped} dilewati, ${failed} gagal. Lihat log pemeriksaan.`
         });
       } else {
         setFeedback({ type: 'error', text: 'Gagal menjalankan pembaruan: ' + (data.error || 'Terjadi galat') });
@@ -294,7 +353,113 @@ export default function DateChangerPanel({ isActive = true }) {
     }
   };
 
+  // Periksa ulang seluruh pilihan SEBELUM menulis; abaikan respons lama.
+  const checkSignature = useMemo(() => JSON.stringify(
+    items.filter(i => i.selected && i.path && i.new_date)
+      .map(i => [normPathKey(i.path), i.new_date])
+  ), [items]);
+
+  useEffect(() => {
+    const seq = ++checkSeq.current;
+    if (items.length === 0) {
+      setLogEntries([]);
+      setCheckAppliedSig('');
+      setFrozenCheckSig('');
+      setChecking(false);
+      return;
+    }
+    if (frozenCheckSig && checkSignature === frozenCheckSig) {
+      setChecking(false);
+      return; // pertahankan log akhir hasil eksekusi
+    }
+    if (processing) return; // jangan kirim pemeriksaan saat eksekusi berjalan
+
+    setChecking(true);
+    fetch('/api/date-changer/check', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: items.filter(i => i.selected && i.path && i.new_date).map(i => ({ path: i.path, new_date: i.new_date })) })
+    })
+      .then(r => r.json())
+      .then(data => {
+        if (seq !== checkSeq.current) return;
+        if (!data.ok) throw new Error(data.error || 'Pemeriksaan gagal');
+        const time = nowLabel();
+        setLogEntries((data.items || []).map(e => ({
+          key: normPathKey(e.path),
+          time,
+          ok: !!e.ok,
+          title: e.ok ? 'Siap diproses' : (e.reason || 'Konflik'),
+          source: e.source_name || '',
+          sources: e.conflicts_with || [],
+          target: e.target_path || e.target_name || '',
+          reason: e.reason || '',
+          action: e.action || '',
+          suggestion: e.suggestion || '',
+          execStatus: null,
+          execReason: ''
+        })));
+        setCheckAppliedSig(checkSignature);
+        setFrozenCheckSig('');
+        if ((data.items || []).some(e => !e.ok)) setLogOpen(true);
+      })
+      .catch(err => {
+        if (seq !== checkSeq.current) return;
+        setFeedback({ type: 'error', text: 'Gagal memeriksa berkas: ' + err.message });
+        setCheckAppliedSig('');
+        setLogEntries([]);
+      })
+      .finally(() => { if (seq === checkSeq.current) setChecking(false); });
+  }, [checkSignature, processing, frozenCheckSig]);
+
+  const checkCurrent = !checking && (checkAppliedSig === checkSignature || (!!frozenCheckSig && frozenCheckSig === checkSignature));
   const selectedCount = useMemo(() => items.filter(i => i.selected).length, [items]);
+  const readyCount = checkCurrent
+    ? logEntries.filter(e => e.ok && e.execStatus !== 'skipped' && e.execStatus !== 'failed').length
+    : 0;
+  const skippedCount = checkCurrent
+    ? logEntries.filter(e => !e.ok || e.execStatus === 'skipped').length
+    : 0;
+  const failedCount = checkCurrent ? logEntries.filter(e => e.execStatus === 'failed').length : 0;
+  const cannotRun = processing || !checkCurrent || readyCount === 0;
+  const entryForItem = (item) => logEntries.find(e => e.key === normPathKey(item.path));
+
+  const entryTone = (e) => {
+    if (e.execStatus === 'success') return { color: '#22c55e', border: '#22c55e', label: '✓ Berhasil disimpan' };
+    if (e.execStatus === 'skipped') return { color: '#eab308', border: '#eab308', label: e.title || 'Dilewati' };
+    if (e.execStatus === 'failed') return { color: '#ef4444', border: '#ef4444', label: '✗ Gagal' };
+    if (e.ok) return { color: '#22c55e', border: '#22c55e', label: '✓ Siap diproses' };
+    return { color: '#eab308', border: '#eab308', label: e.title || 'Konflik' };
+  };
+
+  const focusEntry = (key, e) => {
+    if (e) e.stopPropagation();
+    setLogOpen(true);
+    setLogFilter('conflict');
+    setFocusKey(key);
+    requestAnimationFrame(() => {
+      const node = Array.from(logListRef.current?.querySelectorAll('[data-log-key]') || [])
+        .find(el => el.getAttribute('data-log-key') === key);
+      node?.scrollIntoView({ block: 'nearest' });
+    });
+  };
+
+  const visibleEntries = logFilter === 'conflict'
+    ? logEntries.filter(e => !e.ok || e.execStatus === 'skipped' || e.execStatus === 'failed')
+    : logEntries;
+
+  const handleCopyLog = async () => {
+    const text = visibleEntries.map(e =>
+      `[${e.time}] ${e.execStatus === 'success' ? 'Berhasil' : e.execStatus === 'skipped' ? 'Dilewati' : e.execStatus === 'failed' ? 'Gagal' : (e.ok ? 'Siap' : 'Konflik')} — ${e.source}\n` +
+      `${e.reason}${e.target ? `\nTujuan: ${e.target}` : ''}${e.suggestion ? `\n${e.suggestion}` : ''}`
+    ).join('\n\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyState('Tersalin');
+    } catch {
+      setCopyState('Gagal menyalin');
+    }
+  };
 
   return (
     <div
@@ -339,7 +504,7 @@ export default function DateChangerPanel({ isActive = true }) {
             gap: '1rem',
             height: '100%',
             width: '100%',
-            overflow: 'hidden'
+            overflowY: 'auto'
           }}
         >
           {/* ── HEADER BANNER ── */}
@@ -564,7 +729,7 @@ export default function DateChangerPanel({ isActive = true }) {
       <div
         style={{
           flex: 1,
-          minHeight: 0,
+          minHeight: '180px',
           background: 'var(--bg-card)',
           border: '1px solid var(--border-color)',
           borderRadius: '10px',
@@ -610,7 +775,7 @@ export default function DateChangerPanel({ isActive = true }) {
             </button>
           </div>
         ) : (
-          <div style={{ flex: 1, overflowY: 'auto' }}>
+          <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.825rem' }}>
               <thead
                 style={{
@@ -726,19 +891,62 @@ export default function DateChangerPanel({ isActive = true }) {
 
                       {/* Status */}
                       <td style={{ padding: '0.65rem 0.75rem', textAlign: 'center' }}>
+                        {item.execution_status === 'ready' && (() => {
+                          const entry = entryForItem(item);
+                          return entry && !entry.ok ? (
+                            <button
+                              type="button"
+                              onClick={(e) => focusEntry(entry.key, e)}
+                              title={entry.reason}
+                              style={{
+                                background: 'rgba(234, 179, 8, 0.15)',
+                                color: '#eab308',
+                                border: '1px solid rgba(234, 179, 8, 0.5)',
+                                borderRadius: '5px',
+                                padding: '0.2rem 0.45rem',
+                                cursor: 'pointer',
+                                fontSize: '0.75rem',
+                                fontWeight: 600
+                              }}
+                            >
+                              Konflik ↘
+                            </button>
+                          ) : (
+                            <span style={{ color: '#22c55e', fontWeight: 600, fontSize: '0.75rem' }}>✓ Siap</span>
+                          );
+                        })()}
                         {item.execution_status === 'processing' && (
                           <span style={{ color: '#eab308', fontWeight: 600, fontSize: '0.75rem' }}>⏳ Memproses...</span>
                         )}
                         {item.execution_status === 'success' && (
                           <span style={{ color: '#22c55e', fontWeight: 600, fontSize: '0.75rem' }}>✓ Berhasil</span>
                         )}
+                        {item.execution_status === 'conflict' && (() => {
+                          const entry = entryForItem(item);
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => focusEntry(entry ? entry.key : normPathKey(item.path), e)}
+                              title={item.error_msg || (entry && entry.reason) || 'Dilewati karena konflik'}
+                              style={{
+                                background: 'rgba(234, 179, 8, 0.15)',
+                                color: '#eab308',
+                                border: '1px solid rgba(234, 179, 8, 0.5)',
+                                borderRadius: '5px',
+                                padding: '0.2rem 0.45rem',
+                                cursor: 'pointer',
+                                fontSize: '0.75rem',
+                                fontWeight: 600
+                              }}
+                            >
+                              ⚠ Dilewati ↘
+                            </button>
+                          );
+                        })()}
                         {item.execution_status === 'error' && (
                           <span style={{ color: '#ef4444', fontWeight: 600, fontSize: '0.75rem' }} title={item.error_msg || 'Gagal'}>
                             ✗ Gagal
                           </span>
-                        )}
-                        {item.execution_status === 'ready' && (
-                          <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>Siap</span>
                         )}
                       </td>
 
@@ -768,6 +976,141 @@ export default function DateChangerPanel({ isActive = true }) {
         )}
       </div>
 
+      {/* ── LOG PEMERIKSAAN BERKAS (Task 1) ── */}
+      {items.length > 0 && (
+        <div style={{
+          background: 'var(--bg-card)',
+          border: '1px solid var(--border-color)',
+          borderRadius: '10px',
+          overflow: 'hidden',
+          flexShrink: 0
+        }}>
+          <button
+            type="button"
+            onClick={() => setLogOpen(v => !v)}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              padding: '0.7rem 0.9rem',
+              background: 'transparent',
+              border: 'none',
+              color: 'var(--text-primary)',
+              cursor: 'pointer',
+              textAlign: 'left',
+              fontSize: '0.875rem'
+            }}
+          >
+            <span style={{ color: 'var(--accent)' }}>{logOpen ? '▾' : '▸'}</span>
+            <strong>Log pemeriksaan berkas</strong>
+            {skippedCount > 0 && (
+              <span style={{ color: '#eab308', fontSize: '0.8rem', fontWeight: 600 }}>
+                {skippedCount} berkas konflik
+              </span>
+            )}
+            {checking && <span style={{ color: 'var(--text-muted)', fontSize: '0.75rem' }}>Memeriksa…</span>}
+            <span style={{ marginLeft: 'auto', color: 'var(--text-muted)', fontSize: '0.75rem' }}>
+              Klik untuk buka / tutup
+            </span>
+          </button>
+
+          {logOpen && (
+            <>
+              <div style={{
+                display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap',
+                padding: '0 0.9rem 0.65rem', fontSize: '0.8rem'
+              }}>
+                <button
+                  type="button"
+                  aria-pressed={logFilter === 'conflict'}
+                  onClick={() => { setLogFilter('conflict'); setFocusKey(''); }}
+                  style={{
+                    padding: '0.3rem 0.6rem', borderRadius: '5px', cursor: 'pointer',
+                    background: logFilter === 'conflict' ? 'rgba(234,179,8,0.15)' : 'var(--bg-secondary)',
+                    color: logFilter === 'conflict' ? '#eab308' : 'var(--text-secondary)',
+                    border: '1px solid var(--border-color)', fontWeight: logFilter === 'conflict' ? 600 : 400
+                  }}
+                >
+                  Konflik ({logEntries.filter(e => !e.ok || e.execStatus === 'skipped' || e.execStatus === 'failed').length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={logFilter === 'all'}
+                  onClick={() => { setLogFilter('all'); setFocusKey(''); }}
+                  style={{
+                    padding: '0.3rem 0.6rem', borderRadius: '5px', cursor: 'pointer',
+                    background: logFilter === 'all' ? 'rgba(234,179,8,0.15)' : 'var(--bg-secondary)',
+                    color: logFilter === 'all' ? '#eab308' : 'var(--text-secondary)',
+                    border: '1px solid var(--border-color)', fontWeight: logFilter === 'all' ? 600 : 400
+                  }}
+                >
+                  Semua ({logEntries.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCopyLog}
+                  style={{
+                    marginLeft: 'auto', padding: '0.3rem 0.6rem', borderRadius: '5px',
+                    cursor: 'pointer', background: 'var(--bg-secondary)',
+                    color: 'var(--text-secondary)', border: '1px solid var(--border-color)'
+                  }}
+                >
+                  {copyState}
+                </button>
+              </div>
+
+              <div
+                ref={logListRef}
+                tabIndex={0}
+                aria-label="Catatan pemeriksaan berkas"
+                style={{ maxHeight: '200px', overflowY: 'auto', padding: '0 0.9rem 0.6rem' }}
+              >
+                {visibleEntries.length === 0 ? (
+                  <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', padding: '0.5rem 0' }}>
+                    {checking ? 'Memeriksa berkas…' : 'Tidak ada catatan konflik. Semua berkas siap diproses.'}
+                  </div>
+                ) : visibleEntries.map((e) => {
+                  const tone = entryTone(e);
+                  const focused = focusKey && focusKey === e.key;
+                  return (
+                    <div
+                      key={e.key + (e.time || '')}
+                      data-log-key={e.key}
+                      style={{
+                        borderLeft: `3px solid ${tone.border}`,
+                        padding: '0.5rem 0 0.5rem 0.7rem',
+                        margin: '0.5rem 0',
+                        background: focused ? 'rgba(234,179,8,0.12)' : 'transparent',
+                        overflowWrap: 'anywhere',
+                        fontSize: '0.8rem'
+                      }}
+                    >
+                      <time style={{ color: 'var(--text-muted)', fontFamily: 'monospace', fontSize: '0.72rem', marginRight: '0.5rem' }}>
+                        {e.time}
+                      </time>
+                      <strong style={{ color: tone.color }}>{tone.label}</strong>
+                      {e.source && <div style={{ color: 'var(--text-primary)' }}>{e.source}</div>}
+                      {e.sources.length > 0 && (
+                        <div style={{ color: 'var(--text-secondary)' }}>
+                          Bersama: {e.sources.join(', ')}
+                        </div>
+                      )}
+                      {(e.reason || e.execReason) && (
+                        <div style={{ color: 'var(--text-secondary)' }}>{e.reason || e.execReason}</div>
+                      )}
+                      {e.target && <div style={{ color: 'var(--text-muted)' }}>Tujuan: {e.target}</div>}
+                      {e.action && <div style={{ color: 'var(--text-muted)' }}>Tindakan: {e.action}</div>}
+                      {e.suggestion && <div style={{ color: 'var(--text-muted)', fontStyle: 'italic' }}>{e.suggestion}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
       {/* ── BOTTOM ACTION BAR ── */}
       {items.length > 0 && (
         <div
@@ -785,7 +1128,8 @@ export default function DateChangerPanel({ isActive = true }) {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
             <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-              Total <strong>{selectedCount}</strong> berkas siap diproses.
+              {selectedCount} dipilih · <strong style={{ color: '#22c55e' }}>{readyCount} siap</strong> · <strong style={{ color: '#eab308' }}>{skippedCount} dilewati</strong>
+              {failedCount > 0 && <strong style={{ color: '#ef4444' }}> · {failedCount} gagal</strong>}
             </span>
             {createBackup && (
               <span style={{ fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '4px', background: 'rgba(234, 179, 8, 0.15)', color: '#ca8a04', fontWeight: 500 }}>
@@ -796,23 +1140,23 @@ export default function DateChangerPanel({ isActive = true }) {
 
           <button
             onClick={handleExecute}
-            disabled={processing || selectedCount === 0}
+            disabled={cannotRun}
             style={{
               padding: '0.65rem 1.5rem',
-              background: (processing || selectedCount === 0) ? 'var(--bg-secondary)' : 'linear-gradient(135deg, #FF7300 0%, #E05300 100%)',
-              color: (processing || selectedCount === 0) ? 'var(--text-muted)' : '#ffffff',
+              background: cannotRun ? 'var(--bg-secondary)' : 'linear-gradient(135deg, #FF7300 0%, #E05300 100%)',
+              color: cannotRun ? 'var(--text-muted)' : '#ffffff',
               border: 'none',
               borderRadius: '8px',
-              cursor: (processing || selectedCount === 0) ? 'not-allowed' : 'pointer',
+              cursor: cannotRun ? 'not-allowed' : 'pointer',
               fontSize: '0.875rem',
               fontWeight: 700,
-              boxShadow: (processing || selectedCount === 0) ? 'none' : '0 3px 8px rgba(255, 115, 0, 0.3)',
+              boxShadow: cannotRun ? 'none' : '0 3px 8px rgba(255, 115, 0, 0.3)',
               display: 'flex',
               alignItems: 'center',
               gap: '0.5rem'
             }}
           >
-            {processing ? '⏳ Sedang Memproses...' : `🚀 Mulai Ubah Tanggal (${selectedCount} Berkas)`}
+            {processing ? '⏳ Sedang Memproses...' : `🚀 Mulai Ubah Tanggal (${readyCount} Berkas)`}
           </button>
         </div>
       )}

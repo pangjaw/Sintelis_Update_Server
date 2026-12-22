@@ -810,7 +810,7 @@ function InlineTimemarkBox({
 
 // Komponen Utama: BatchDateEditorPanel (Format Kartu 3x2)
 // =============================================================================
-export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
+export default function BatchDateEditorPanel({ defaultSourceDir = '', isActive = true, onProgress }) {
   // Folder states
   const [sourceDir, setSourceDir] = useState(defaultSourceDir || '');
   const [customTargetDir, setTargetDir] = useState('');
@@ -824,6 +824,8 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     return `${parent}\\04_edited_photos`;
   };
   const targetDir = customTargetDir || defaultTargetFor(sourceDir);
+  const manualSourceRef = useRef(false);
+  const lastAutoScanRef = useRef('');
 
   // Assets and gallery data
   const [assets, setAssets] = useState([]);
@@ -1014,8 +1016,12 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
         if (chosen) {
           setter(chosen);
           if (isSource) {
-            fetchPhotos(chosen, customTargetDir || defaultTargetFor(chosen));
+            manualSourceRef.current = true;
+            const chosenTarget = customTargetDir || defaultTargetFor(chosen);
+            lastAutoScanRef.current = `${chosen}|${chosenTarget}`;
+            fetchPhotos(chosen, chosenTarget);
           } else {
+            lastAutoScanRef.current = `${sourceDir}|${chosen}`;
             fetchPhotos(sourceDir, chosen);
           }
         }
@@ -1127,12 +1133,16 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     }
   };
 
-  // Pindai awal saat inisialisasi jika defaultSourceDir tersedia
+  // Pindai otomatis hanya saat panel terlihat dan hanya bila belum ada pilihan
+  // manual mandiri; folder yang dipilih use tidak boleh dikembalikan ke default.
+  const effectiveAutoSource = manualSourceRef.current ? sourceDir : defaultSourceDir;
   useEffect(() => {
-    if (defaultSourceDir) {
-      fetchPhotos(defaultSourceDir, targetDir);
-    }
-  }, []);
+    if (!isActive) return;
+    const key = `${effectiveAutoSource}|${targetDir}`;
+    if (lastAutoScanRef.current === key) return;
+    lastAutoScanRef.current = key;
+    if (effectiveAutoSource) fetchPhotos(effectiveAutoSource, targetDir);
+  }, [isActive, effectiveAutoSource, targetDir]);
 
   // Unique lists for filters
   const uniqueStations = useMemo(() => {
@@ -1308,6 +1318,16 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
           const reuse = backend.reused && phase !== 'starting_daemon' ? '♻️ ' : '';
           setBatchProgress({ done: st.done || 0, total: st.total || totalPhotos, phase });
           setProgressMsg(`${scopeLabel}${reuse}${tag}: ${st.done || 0} / ${st.total || totalPhotos} foto (${st.currentFolder || '...'})`);
+          if (typeof onProgress === 'function') {
+            const done = Number(st.done || 0);
+            const total = Number(st.total || totalPhotos || 0);
+            onProgress('timemark_batch', {
+              running: Boolean(st.running),
+              current: done,
+              total,
+              percentage: total > 0 ? Math.min(100, Math.round(done / total * 100)) : 0,
+            });
+          }
           if (!st.running) {
             finished = true;
             await fetchPhotos(sourceDir, targetDir, true);
@@ -1343,6 +1363,9 @@ export default function BatchDateEditorPanel({ defaultSourceDir = '' }) {
     } finally {
       setProcessing(false);
       setProgressMsg('');
+      if (typeof onProgress === 'function') {
+        onProgress('timemark_batch', { running: false, current: 0, total: 0, percentage: 0 });
+      }
     }
   };
 

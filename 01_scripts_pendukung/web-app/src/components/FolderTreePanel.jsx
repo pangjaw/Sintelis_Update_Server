@@ -67,6 +67,7 @@ export const TreeBody = memo(function TreeBody({
   onRootCount = null,
   onMissing = null,
   maxHeight = null,
+  isActive = true,
 }) {
   const [rootNodes, setRootNodes] = useState([]);
   const [rootError, setRootError] = useState('');
@@ -109,17 +110,18 @@ export const TreeBody = memo(function TreeBody({
     }
   }, [rootPath, onMissing, onRootCount]);
 
-  // Muat akar saat rootPath / token reload berubah
+  // Muat akar saat rootPath / token reload berubah, hanya saat panel aktif.
   useEffect(() => {
+    if (!isActive) return undefined;
     let alive = true;
-    if (!rootPath) { setRootNodes([]); setRootError(''); return; }
+    if (!rootPath) { setRootNodes([]); setRootError(''); return undefined; }
     (async () => {
       setRootError('');
       const nodes = await fetchChildren(rootPath, { force: true });
       if (alive) setRootNodes(nodes);
     })();
     return () => { alive = false; };
-  }, [rootPath, reloadToken, fetchChildren]);
+  }, [isActive, rootPath, reloadToken, fetchChildren]);
 
   // Dot status: endpoint khusus saat node aset di-expand (fallback bila status=1 belum ada)
   const ensureStatus = useCallback(async (node) => {
@@ -299,7 +301,7 @@ export const TreeBody = memo(function TreeBody({
 /* GroupTree — pembungkus group dengan callback stabil (X17)                  */
 /* ========================================================================== */
 
-const GroupTree = memo(function GroupTree({ g, reloadToken, onSelectNode, onRootCount, onMissing, storageKey, maxHeight }) {
+const GroupTree = memo(function GroupTree({ g, reloadToken, onSelectNode, onRootCount, onMissing, storageKey, maxHeight, isActive }) {
   const handleSelect = useCallback((path, node) => {
     if (typeof onSelectNode === 'function') onSelectNode(g.key, path, node);
   }, [onSelectNode, g.key]);
@@ -319,6 +321,7 @@ const GroupTree = memo(function GroupTree({ g, reloadToken, onSelectNode, onRoot
       onRootCount={handleCount}
       onMissing={handleMissing}
       maxHeight={maxHeight}
+      isActive={isActive}
     />
   );
 });
@@ -355,6 +358,7 @@ export function FolderGroupsPanel({
   onModeChange = null,
   lockMode = false,
   stepsReadOnly = false,
+  isActive = true,
   steps = [],
   selectedSteps = [],
   onToggleStep = null,
@@ -406,9 +410,14 @@ export function FolderGroupsPanel({
     return () => window.removeEventListener('keydown', onKey);
   }, [collapsed, setCollapsedBoth]);
 
-  // Probe keberadaan root sekali per perubahan path (bukan render pohon)
+  // Probe keberadaan root sekali per perubahan path, hanya saat panel aktif
+  // (termasuk mount awal tersembunyi tidak memicu scan).
   const rootsSig = groups.map((g) => `${g.key}:${g.rootPath || ''}`).join('|');
+  const lastProbeRef = useRef('');
   useEffect(() => {
+    if (!isActive) return undefined;
+    if (lastProbeRef.current === rootsSig) return undefined;
+    lastProbeRef.current = rootsSig;
     let alive = true;
     (async () => {
       const next = {};
@@ -423,7 +432,7 @@ export function FolderGroupsPanel({
       if (alive) setMissing(next);
     })();
     return () => { alive = false; };
-  }, [rootsSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isActive, rootsSig]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const railButton = (g) => {
     const filled = !!(g.rootPath && !missing[g.key]);
@@ -492,12 +501,12 @@ export function FolderGroupsPanel({
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
         {groups.map((g) => {
           const isOpen = openKey === g.key;
-          const isActive = g.key === activeKey;
+          const isGroupActive = g.key === activeKey;
           const isMissing = !!missing[g.key];
           const count = counts[g.key] ?? g.total ?? 0;
           const canFollow = g.key === 'foto' || g.key === 'simpan';
           return (
-            <div key={g.key} style={{ opacity: g.dim ? 0.55 : 1, borderLeft: isActive ? '2px solid var(--accent, #FF7300)' : '2px solid transparent', background: isActive ? 'rgba(255,115,0,.05)' : 'transparent' }}>
+            <div key={g.key} style={{ opacity: g.dim ? 0.55 : 1, borderLeft: isGroupActive ? '2px solid var(--accent, #FF7300)' : '2px solid transparent', background: isGroupActive ? 'rgba(255,115,0,.05)' : 'transparent' }}>
               <div
                 role="button"
                 tabIndex={0}
@@ -524,6 +533,7 @@ export function FolderGroupsPanel({
                       onMissing={handleMissing}
                       storageKey={storageKey}
                       maxHeight="30vh"
+                      isActive={isActive}
                     />
                   ) : (
                     <div style={{ padding: '8px 10px' }}>

@@ -2,6 +2,33 @@
 
 Sumber: `PROGRESS.md` + `git diff --stat` (2026-11-18). Working tree `main...origin/main`. Bukan commit history.
 
+## 2026-12-22 - Eksekusi rencana keamanan, performa dan antarmuka desktop
+
+- **Permintaan:** jalankan 14 task melalui subagen model gratis, dimulai dari keamanan PDF. **Akar masalah:** penimpaan tujuan saat nama bentrok, alih PDF bergantung izin picker, pembatalan lintas menu, dan kerja berulang pada panel tersembunyi. Lihat `PROGRESS.md` untuk hasil verifikasi per task.
+
+## 2026-12-22 - Revisi preview filter dan rencana desain desktop
+
+- **Permintaan:** revisi preview dan PLAN saja. Preview awal melewatkan filter Galeri saat memisahkan kedua editor. Tambahkan tim dan tanggal pekerjaan pada filter lama.
+- **Preview lokal:** `scratch/sintelis-preview.html` menampilkan pencarian, ringkasan, hasil per aset/foto dan filmstrip. Uji data contoh Tim 1 dan 28-11-2026: 2 aset, 6 foto; pencarian Bogor menyisakan 1 aset dan 3 foto. Filter dan foto aktif bertahan setelah pindah menu.
+- **Rencana:** `PLAN.md` dan `PROGRESS.md` mempertahankan tujuh task awal dan menambah Task 8–14. Alur Audit & Koreksi Personil akan diarsipkan sebelum submenu dilepas. API, mesin dan Ubah Personil & No. SC tetap tersedia. Belum ada perubahan produksi.
+
+## 2026-12-22 - Rencana log konflik dan multitasking antarmenu
+
+- **Permintaan:** tampilkan alasan konflik Ubah Tanggal Dokumen dan pertahankan Rename PDF, Downloader P3-STE, serta Timemark saat digunakan bersamaan.
+- **Akar masalah:** alasan gagal pada tabel hanya terlihat saat penunjuk diarahkan ke status. `P3STEDownloader.jsx:485–502` memanggil pembatalan Rename melalui `App.jsx:827`. Panel tersembunyi juga dapat memulai scan tanpa diminta.
+- **Rencana:** Task 1 menambahkan log di bawah tabel dan perlindungan berkas. Task 3 memisahkan pembatalan, menampilkan progres tiap menu, melindungi penulisan file yang sama, serta menunda scan tampilan yang tidak diperlukan. Belum ada perubahan produksi.
+
+## 2026-12-22 - Review rencana optimasi dan risiko benturan nama PDF
+
+- **Permintaan:** validasi temuan dan rencana sebelum implementasi. **Risiko data:** `date_changer_engine.py` menghapus tujuan yang sudah ada saat tanggal mengubah nama PDF. Dua PDF sintetis membuktikan isi tujuan hilang walau status sukses. Cadangan sumber tidak melindungi tujuan.
+- **Koreksi:** `App.jsx` memberi `nativePath` pada `File` dari P3-STE; `fsHandler.js` kemudian memilih jalur baca yang bergantung pada izin picker. Simulasi Node dengan HTTP tiruan: sesi baru tanpa picker menghasilkan satu pembacaan sukses dan dua penolakan 403; tiga pembacaan sukses hanya bila izin tersedia. Rencana memprioritaskan perlindungan file dan handoff, lalu optimasi. Belum mengubah kode produksi.
+
+## 2026-12-22 - Analisis alur ganda dan beban latar Sintelis Desktop
+
+- **Permintaan:** temukan operasi ganda yang memperlambat menu aplikasi, memakai subagen OpenCode gratis.
+- **Temuan:** Galeri dan Ganti Tanggal Foto dapat memindai folder saat menu tersembunyi; Rename membaca PDF saat hash dan ekstraksi, dengan pembacaan tambahan lewat handoff P3-STE; Pemeriksaan mengekstrak foto dua kali dan dapat membuka sesi LaMa lokal walau Resident aktif; Ubah Tanggal Dokumen menjalankan OCR lagi saat simpan; probe keberadaan folder mengulang listing tree.
+- **Verifikasi:** tiga subagen (`Hy4 Flash Free` dan `DeepSeek V4.1 Flash Free`); fixture mengonfirmasi empat ekstraksi untuk dua slot foto, dua scan tree per root/subfolder, dan dua panggilan Tesseract saat scan + dua saat simpan pada PDF raster dua halaman. Prioritas, bukti kode, dan mitigasi di `PLAN.md`. Analisis saja, tanpa edit kode produksi.
+
 ## 2026-12-16 - Mode Pemeriksaan pada Pipeline Proses
 
 - **Permintaan:** tambah pilihan **Perawatan / Pemeriksaan**. Pemeriksaan hanya mengekstrak foto/tanggal, mengoreksi tanggal foto dari nama PDF, dan memasukkan foto kembali tanpa mengubah personil, No. SC, atau membuat tim.

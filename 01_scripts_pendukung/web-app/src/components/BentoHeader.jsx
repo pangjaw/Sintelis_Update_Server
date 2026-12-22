@@ -8,6 +8,7 @@ export default function BentoHeader({
   onOpenUpdateModal = null,
   mainTab = 'ocr',
   setMainTab = null,
+  menuProgress = {},
   title = '',
   subtitle = ''
 }) {
@@ -103,6 +104,9 @@ export default function BentoHeader({
     <nav aria-label="Navigasi modul" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap', padding: '0.35rem 0.45rem', background: 'rgba(15,23,42,.6)', border: '1px solid var(--border-color)', borderRadius: 8 }}>
       {NAV_ITEMS.map((item) => {
         const active = mainTab === item.id;
+        const progressIds = item.id === 'timemark' ? ['timemark', 'timemark_batch'] : [item.id];
+        const job = progressIds.map(id => menuProgress[id]).find(p => p?.running)
+          || progressIds.map(id => menuProgress[id]).find(Boolean);
         return (
           <button
             key={item.id}
@@ -122,6 +126,15 @@ export default function BentoHeader({
           >
             <span style={{ display: 'inline-flex', width: 16, height: 16 }}>{item.icon}</span>
             <span>{item.label}</span>
+            {job?.running && (
+              <span style={{
+                fontSize: '0.68rem', fontWeight: 700, color: '#ffb27a',
+                background: 'rgba(255,115,0,.15)', border: '1px solid rgba(255,115,0,.4)',
+                borderRadius: 99, padding: '0 0.35rem', whiteSpace: 'nowrap'
+              }}>
+                {job.total > 0 ? `${job.percentage || 0}%` : 'Jalan'}
+              </span>
+            )}
           </button>
         );
       })}

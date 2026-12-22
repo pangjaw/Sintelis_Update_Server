@@ -6,7 +6,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { detectDoc, buildFilename } from './utils/detector';
 import { processSingleFile, hashFile } from './utils/pdfProcessor';
 import { buildAssetDestination } from './utils/assetFolderMapper';
-import { pickDirectory, pickPdfFiles, readPdfPath, readPdfFile, writeFileToDir, createZipBlob, triggerDownload, saveFileWithDialog } from './utils/fsHandler';
+import { pickDirectory, pickPdfFiles, readPdfPath, readPdfFile, fileFromDownloadedBytes, writeFileToDir, createZipBlob, triggerDownload, saveFileWithDialog } from './utils/fsHandler';
 import P3STEDownloader from './components/P3STEDownloader';
 import AssetAuditPanel from './components/AssetAuditPanel';
 import TimemarkModule from './components/TimemarkModule';
@@ -22,6 +22,7 @@ export default function App() {
   const [files, setFiles] = useState([]);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [menuProgress, setMenuProgress] = useState({});
   const [message, setMessage] = useState(null);
 
   const [jenisKegiatan, setJenisKegiatan] = useState('Perawatan');
@@ -118,6 +119,25 @@ export default function App() {
   const addLog = useCallback((type, msg) => {
     setLogs(prev => [...prev, { type, msg, ts: Date.now() }]);
   }, []);
+
+  // Indikator ringkas: hanya update saat angka benar-benar berubah, tanpa polling tambahan.
+  const updateMenuProgress = useCallback((id, value) => {
+    setMenuProgress(prev => {
+      const old = prev[id];
+      if (old && old.running === value.running && old.percentage === value.percentage
+          && old.current === value.current && old.total === value.total) return prev;
+      return { ...prev, [id]: value };
+    });
+  }, []);
+
+  useEffect(() => {
+    updateMenuProgress('ocr', {
+      running: processing,
+      current: progress.current,
+      total: progress.total,
+      percentage: progress.total > 0 ? Math.min(100, Math.round(progress.current / progress.total * 100)) : 0,
+    });
+  }, [processing, progress, updateMenuProgress]);
 
   const handleFileSelect = useCallback((e) => {
     const selected = Array.from(e.target.files || []);
@@ -697,8 +717,9 @@ export default function App() {
     });
     addLog('info', `Diterima sinyal alih dokumen dari Downloader P3-STE. Folder: ${folderPath}`);
 
-    // Otomatis arahkan folder penyimpanan output ke folder yang sama
-    if (folderPath) {
+    // Jangan timpa folder tujuan Rename yang sudah dipilih, terutama bila antrean
+    // masih berisi pekerjaan lain.
+    if (folderPath && files.length === 0 && !dirHandle?.path) {
       const folderName = folderPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || folderPath;
       setDirHandle({ name: folderName, isDesktop: true, path: folderPath });
     }
@@ -731,25 +752,42 @@ export default function App() {
           const res = await fetch(`/api/get-file?path=${encodeURIComponent(df.path)}`);
           if (!res.ok) throw new Error(`HTTP ${res.status}`);
           const blob = await res.blob();
-          const file = new File([blob], df.name, { type: 'application/pdf' });
-          file.nativePath = df.path;
-          loadedFiles.push(file);
+          loadedFiles.push(fileFromDownloadedBytes(df.name, blob));
         } catch (fErr) {
           addLog('warn', `Gagal memuat ${df.name}: ${fErr.message}`);
         }
       }
 
       if (loadedFiles.length > 0) {
-        setFiles(prev => {
-          const existingNames = new Set(prev.map(f => f.name));
-          const newFiles = loadedFiles.filter(f => !existingNames.has(f.name));
-          return [...prev, ...newFiles];
-        });
-        setMessage({
-          type: 'success',
-          text: `Berhasil memuat ${loadedFiles.length} file PDF dari Downloader P3-STE. Klik tombol "Proses File" untuk memulai rename.`
-        });
-        addLog('success', `✓ ${loadedFiles.length} file PDF siap diproses di Menu 1!`);
+        const knownNames = new Set(files.map(f => f.name));
+        const added = [];
+        let duplicateCount = 0;
+        for (const f of loadedFiles) {
+          if (knownNames.has(f.name)) {
+            duplicateCount += 1;
+            continue;
+          }
+          knownNames.add(f.name);
+          added.push(f);
+        }
+        if (added.length > 0) {
+          setFiles(prev => {
+            const existingNames = new Set(prev.map(f => f.name));
+            return [...prev, ...added.filter(f => !existingNames.has(f.name))];
+          });
+        }
+        const duplicateNote = duplicateCount > 0 ? ` ${duplicateCount} nama duplikat dilewati.` : '';
+        setMessage(added.length > 0
+          ? {
+              type: 'success',
+              text: `Berhasil memuat ${added.length} file PDF dari Downloader P3-STE.${duplicateNote} Klik tombol "Proses File" untuk memulai rename.`
+            }
+          : {
+              type: 'info',
+              text: `Tidak ada berkas baru: ${duplicateCount} nama duplikat sudah ada di antrean Rename.`
+            });
+        addLog(added.length > 0 ? 'success' : 'warn',
+          `✓ ${added.length} file PDF ditambahkan ke Menu 1${duplicateNote ? `;${duplicateNote.trim()}` : ''}!`);
       } else {
         setMessage({
           type: 'error',
@@ -763,7 +801,7 @@ export default function App() {
         text: `Error alih file: ${err.message}`
       });
     }
-  }, [addLog]);
+  }, [addLog, files, dirHandle]);
 
   return (
     <div className="app-layout-wrapper">
@@ -778,6 +816,7 @@ export default function App() {
           activePreset={activePresetName || "Standar (Resor 1.21 Bogor)"}
           mainTab={mainTab}
           setMainTab={setMainTab}
+          menuProgress={menuProgress}
         />
 
         {/* Hidden UpdateBanner for automated background check */}
@@ -803,7 +842,7 @@ export default function App() {
 
       {/* Timemark Tab View (Persisted in DOM) */}
       <div style={{ display: mainTab === 'timemark' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
-        <TimemarkModule />
+        <TimemarkModule isActive={mainTab === 'timemark'} onProgress={updateMenuProgress} />
       </div>
 
       {/* Ubah Tanggal Tab View (Persisted in DOM) */}
@@ -822,9 +861,9 @@ export default function App() {
 
       {/* Downloader Tab View (Persisted in DOM to avoid reset on tab switch) */}
       <div style={{ display: mainTab === 'downloader' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflowY: 'auto' }}>
-        <P3STEDownloader 
-          onSendToOCR={handleHandoffFromDownloader} 
-          onStopAllProcesses={handleCancel} 
+        <P3STEDownloader
+          onSendToOCR={handleHandoffFromDownloader}
+          onProgress={updateMenuProgress}
         />
       </div>
 

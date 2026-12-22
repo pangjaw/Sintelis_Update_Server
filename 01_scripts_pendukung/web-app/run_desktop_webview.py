@@ -13,6 +13,7 @@ import ipaddress
 import io
 import json
 import os
+from contextlib import ExitStack
 import time
 from datetime import datetime
 from pathlib import Path
@@ -49,7 +50,7 @@ from pdf2image import convert_from_path
 from PIL import ImageOps, Image
 import pytesseract
 import updater_engine
-from timemark_engine import date_changer_engine, personnel_changer_engine, pipeline_runner
+from timemark_engine import date_changer_engine, file_guard, personnel_changer_engine, pipeline_runner
 
 if getattr(sys, 'frozen', False):
     BUNDLE_DIR = sys._MEIPASS
@@ -1836,8 +1837,13 @@ def _run_p3ste_download_task(
 
                                     fn, out_path = _get_unique_p3ste_filename(target_folder, fn, session_filenames)
 
-                                    with open(out_path, "wb") as pf:
-                                        pf.write(fresp.content)
+                                    with file_guard.claim(out_path) as acquired:
+                                        if not acquired:
+                                            last_err = "Berkas sedang ditulis pekerjaan lain"
+                                            _add_p3ste_log("warn", f"⏭️ ID {current_id}: {fn} dilewati — sedang ditulis pekerjaan lain.")
+                                            break
+                                        with open(out_path, "wb") as pf:
+                                            pf.write(fresp.content)
 
                                     file_size = len(fresp.content)
                                     session_filenames.add(fn)
@@ -2599,8 +2605,12 @@ def _run_p3ste_download_task(
 
                                     fn, out_path = _get_unique_p3ste_filename(target_folder, fn, session_filenames)
 
-                                    with open(out_path, "wb") as pf:
-                                        pf.write(body)
+                                    with file_guard.claim(out_path) as acquired:
+                                        if not acquired:
+                                            _add_p3ste_log("warn", f"⏭️ {fn} dilewati — sedang ditulis pekerjaan lain.")
+                                            continue
+                                        with open(out_path, "wb") as pf:
+                                            pf.write(body)
 
                                     file_size = len(body)
                                     session_filenames.add(fn)
@@ -3746,8 +3756,13 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if not file_path or not os.path.isfile(file_path):
                 self.send_error(404, "File tidak ditemukan")
                 return
-            with open(file_path, "rb") as f:
-                content = f.read()
+            # Tahan klaim selama pembacaan berkas unduhan agar tidak berubah di tengah baca.
+            with file_guard.claim(file_path) as acquired:
+                if not acquired:
+                    self.send_error(409, "Berkas sedang ditulis pekerjaan lain")
+                    return
+                with open(file_path, "rb") as f:
+                    content = f.read()
             self.send_response(200)
             self.send_header("Content-Type", "application/pdf")
             self.send_header("Content-Length", str(len(content)))
@@ -3768,8 +3783,12 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if not file_path or not file_path.lower().endswith(".pdf") or not os.path.isfile(file_path) or not os.path.isfile(os.path.realpath(file_path)):
                 self.send_error(404, "PDF tidak ditemukan")
                 return
-            with open(file_path, "rb") as f:
-                content = f.read()
+            with file_guard.claim(file_path) as acquired:
+                if not acquired:
+                    self.send_error(409, "Berkas sedang ditulis pekerjaan lain")
+                    return
+                with open(file_path, "rb") as f:
+                    content = f.read()
             if not content.startswith(b"%PDF"):
                 self.send_error(415, "File bukan PDF valid")
                 return
@@ -3897,6 +3916,8 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_personnel_changer_apply()
         elif parsed.path == "/api/date-changer/scan":
             self._handle_date_changer_scan()
+        elif parsed.path == "/api/date-changer/check":
+            self._handle_date_changer_check()
         elif parsed.path == "/api/date-changer/apply":
             self._handle_date_changer_apply()
         else:
@@ -7749,27 +7770,90 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             _log(f"Date changer scan error: {e}")
             self._json({"error": str(e)}, 500)
 
+    def _date_changer_payload(self):
+        length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(length)
+        data = json.loads(body) if body else {}
+        return data.get("items", []), bool(data.get("create_backup", False))
+
+    def _handle_date_changer_check(self):
+        """Pratinjau konflik — tidak menulis berkas apa pun."""
+        try:
+            items, _ = self._date_changer_payload()
+            entries = date_changer_engine.preflight_date_changes(items)
+            self._json({
+                "ok": True,
+                "items": entries,
+                "ready_count": sum(1 for e in entries if e["ok"]),
+                "skipped_count": sum(1 for e in entries if not e["ok"])
+            })
+        except Exception as e:
+            _log(f"Date changer check error: {e}")
+            self._json({"error": str(e)}, 500)
+
     def _handle_date_changer_apply(self):
         try:
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(length)
-            data = json.loads(body) if body else {}
+            items, create_backup = self._date_changer_payload()
 
-            items = data.get("items", [])
-            create_backup = data.get("create_backup", False)
+            # Periksa SELURUH pilihan sebelum menulis satu berkas pun.
+            preflight = date_changer_engine.preflight_date_changes(items)
 
             results = []
             success_count = 0
+            skipped_count = 0
             error_count = 0
 
-            for it in items:
-                pdf_path = it.get("path")
-                new_date = it.get("new_date")
-                if not pdf_path or not new_date:
+            for it, pf in zip(items, preflight):
+                if not pf["ok"]:
+                    skipped_count += 1
+                    results.append({
+                        "ok": False,
+                        "conflict": True,
+                        "old_path": pf["path"],
+                        "new_path": pf["path"],
+                        "old_name": pf["source_name"],
+                        "new_name": pf["source_name"],
+                        "target_path": pf["target_path"] or pf["path"],
+                        "target_name": pf["target_name"] or pf["source_name"],
+                        "reason": pf["reason"],
+                        "action": pf["action"],
+                        "suggestion": pf["suggestion"],
+                        "conflicts_with": pf["conflicts_with"],
+                        "error": pf["reason"]
+                    })
                     continue
-                res = date_changer_engine.apply_date_change(pdf_path, new_date, create_backup=create_backup)
+
+                # Lindungi sumber dan tujuan selama penulisan. Pekerjaan lain yang
+                # hendak memakai path yang sama dilewati, bukan mengunci aplikasi.
+                with ExitStack() as stack:
+                    source_ok = stack.enter_context(file_guard.claim(pf["path"]))
+                    target_path = pf["target_path"] or pf["path"]
+                    target_ok = (source_ok if date_changer_engine._path_key(target_path) == date_changer_engine._path_key(pf["path"])
+                                 else stack.enter_context(file_guard.claim(target_path)))
+                    if not (source_ok and target_ok):
+                        skipped_count += 1
+                        results.append({
+                            "ok": False,
+                            "conflict": True,
+                            "old_path": pf["path"],
+                            "new_path": pf["path"],
+                            "old_name": pf["source_name"],
+                            "new_name": pf["source_name"],
+                            "target_path": target_path,
+                            "target_name": pf["target_name"] or pf["source_name"],
+                            "reason": "Berkas sedang ditulis pekerjaan lain.",
+                            "action": "Dilewati — pekerjaan lain tetap berjalan.",
+                            "suggestion": "Tunggu pekerjaan lain selesai, lalu ulangi.",
+                            "error": "Berkas sedang ditulis pekerjaan lain."
+                        })
+                        continue
+                    res = date_changer_engine.apply_date_change(
+                        pf["path"], it.get("new_date"), create_backup=create_backup
+                    )
                 if res.get("ok"):
                     success_count += 1
+                elif res.get("conflict"):
+                    skipped_count += 1
                 else:
                     error_count += 1
                 results.append(res)
@@ -7777,6 +7861,7 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             self._json({
                 "ok": True,
                 "success_count": success_count,
+                "skipped_count": skipped_count,
                 "error_count": error_count,
                 "results": results
             })
@@ -8125,23 +8210,44 @@ class ApiHandler(http.server.SimpleHTTPRequestHandler):
             if os.path.commonpath([root, path]) != root:
                 self._json({"error": "Path tujuan berada di luar folder root."}, 400)
                 return
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            if os.path.exists(path):
-                if conflict == "skip":
-                    return self._json({"ok": True, "status": "skipped", "path": path})
-                if conflict == "rename":
-                    stem, ext = os.path.splitext(path)
-                    counter = 2
-                    candidate = path
-                    while os.path.exists(candidate):
-                        candidate = f"{stem} ({counter}){ext}"
-                        counter += 1
-                    path = candidate
-            raw = base64.b64decode(data.get("data", ""))
-            with open(path, "wb") as f:
-                f.write(raw)
-            _log(f"Saved: {path}")
-            self._json({"ok": True, "status": "saved", "path": path})
+            # Klaim NAMA FINAL (termasuk kandidat "(2)", "(3)" ...) selama penulisan.
+            # Cek keberadaan dilakukan ulang saat klaim dipegang agar hasil skip/rename
+            # yang muncul di tengah proses tidak tertimpa.
+            stem, ext = os.path.splitext(path)
+            with ExitStack() as stack:
+                status = "busy"
+                chosen = path
+                for counter in range(2, 202):
+                    candidate = path if counter == 2 else f"{stem} ({counter - 1}){ext}"
+                    acquired = stack.enter_context(file_guard.claim(candidate))
+                    if acquired and (conflict == "overwrite" or not os.path.exists(candidate)):
+                        chosen = candidate
+                        status = "write"
+                        break
+                    if acquired and conflict == "skip":
+                        chosen = candidate
+                        status = "skipped"
+                        break
+                    stack.close()  # lepas klaim kandidat ini sebelum mencoba berikutnya
+                    if conflict != "rename":
+                        chosen = candidate
+                        break
+
+                if status == "skipped":
+                    return self._json({"ok": True, "status": "skipped", "path": chosen})
+                if status != "write":
+                    return self._json({
+                        "ok": False,
+                        "status": "busy",
+                        "reason": "Berkas sedang ditulis pekerjaan lain. Berkas ini dilewati.",
+                        "path": chosen
+                    }, 409)
+                os.makedirs(os.path.dirname(chosen), exist_ok=True)
+                raw = base64.b64decode(data.get("data", ""))
+                with open(chosen, "wb") as f:
+                    f.write(raw)
+                _log(f"Saved: {chosen}")
+            self._json({"ok": True, "status": "saved", "path": chosen})
         except Exception as e:
             _log(f"Save file error ({filename}): {e}")
             self._json({"error": f"{filename}: {str(e)}"}, 500)

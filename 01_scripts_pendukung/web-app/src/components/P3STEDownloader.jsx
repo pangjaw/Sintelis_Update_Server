@@ -36,7 +36,7 @@ function InfoTooltip({ text }) {
   );
 }
 
-export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
+export default function P3STEDownloader({ onSendToOCR, onProgress }) {
   // Accounts CRUD state (Multi-Akun NIPP & Password)
   const [accounts, setAccounts] = useState(() => {
     try {
@@ -132,6 +132,8 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
   const [downloadedFiles, setDownloadedFiles] = useState([]);
   const [copiedLog, setCopiedLog] = useState(false);
   const pollIntervalRef = useRef(null);
+  const sessionSeqRef = useRef(0); // membatalkan respons start/status usang
+  const pollingRef = useRef(false); // cegah polling tumpang tindih
   const logTerminalRef = useRef(null);
 
   // Load accounts from backend file on mount (persistent across restarts)
@@ -179,6 +181,7 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
   // Clean up polling interval on unmount
   useEffect(() => {
     return () => {
+      sessionSeqRef.current += 1;
       if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
     };
   }, []);
@@ -394,6 +397,7 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
       return;
     }
 
+    const mySeq = ++sessionSeqRef.current; // sesi baru: abaikan semua respons lama
     setIsDownloading(true);
     setProgress({ current: 0, total: 0, percentage: 0 });
     setLogs([]);
@@ -426,29 +430,34 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
       });
 
       const data = await res.json();
+      if (mySeq !== sessionSeqRef.current) return; // dibatalkan / sesi baru saat start tertunda
       if (!res.ok) {
         throw new Error(data.error || 'Gagal memulai download.');
       }
 
       addLog('success', 'Permintaan dikirim ke engine downloader. Memulai pemindaian PDF...');
-      startPollingStatus();
+      startPollingStatus(mySeq);
 
     } catch (err) {
+      if (mySeq !== sessionSeqRef.current) return;
       setIsDownloading(false);
       setErrorMsg(err.message);
       addLog('error', `Error: ${err.message}`);
     }
   };
 
-  const startPollingStatus = () => {
+  const startPollingStatus = (seq) => {
     if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+    pollingRef.current = false;
 
     pollIntervalRef.current = setInterval(async () => {
+      if (pollingRef.current || seq !== sessionSeqRef.current) return;
+      pollingRef.current = true;
       try {
         const res = await fetch('/api/p3ste/status');
         if (res.ok) {
           const status = await res.json();
-          
+          if (seq !== sessionSeqRef.current) return; // abaikan status terlambat setelah batal/sesi baru
           if (status.logs && status.logs.length > 0) {
             setLogs(status.logs.map(l => ({ type: l.type || 'info', msg: l.msg, ts: l.ts || '' })));
           }
@@ -457,6 +466,9 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
           const tot = status.total || 0;
           const pct = tot > 0 ? Math.min(100, Math.round((cur / tot) * 100)) : 0;
           setProgress({ current: cur, total: tot, percentage: pct });
+          if (typeof onProgress === 'function') {
+            onProgress('downloader', { running: true, current: cur, total: tot, percentage: pct });
+          }
 
           if (status.downloaded_files) {
             setDownloadedFiles(status.downloaded_files);
@@ -466,6 +478,9 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
             clearInterval(pollIntervalRef.current);
             pollIntervalRef.current = null;
             setIsDownloading(false);
+            if (typeof onProgress === 'function') {
+              onProgress('downloader', { running: false, current: cur, total: tot, percentage: pct });
+            }
 
             if (status.error) {
               setErrorMsg(status.error);
@@ -477,31 +492,51 @@ export default function P3STEDownloader({ onSendToOCR, onStopAllProcesses }) {
           }
         }
       } catch (e) {
-        console.error('Status polling error:', e);
+        if (seq === sessionSeqRef.current) console.error('Status polling error:', e);
+      } finally {
+        if (seq === sessionSeqRef.current) pollingRef.current = false;
       }
     }, 1000);
   };
 
   const handleCancelDownload = async () => {
+    const mySeq = ++sessionSeqRef.current; // batalkan respons start/status yang tertunda
     try {
       // 1. Hentikan timer polling di frontend seketika
       if (pollIntervalRef.current) {
         clearInterval(pollIntervalRef.current);
         pollIntervalRef.current = null;
       }
+      pollingRef.current = false;
       setIsDownloading(false);
-      setStatusMsg('🛑 Semua proses telah dihentikan.');
-      addLog('warn', '🛑 Menghentikan semua proses yang sedang berjalan...');
-
-      // 2. Hentikan proses OCR / Rename di Menu 1 jika aktif
-      if (typeof onStopAllProcesses === 'function') {
-        onStopAllProcesses();
+      setStatusMsg('🛑 Unduhan P3-STE telah dihentikan.');
+      addLog('warn', '🛑 Menghentikan unduhan P3-STE. Proses menu lain tetap berjalan.');
+      if (typeof onProgress === 'function') {
+        onProgress('downloader', { running: false, current: 0, total: 0, percentage: 0 });
       }
 
-      // 3. Panggil backend untuk mematikan browser engine dan thread unduhan
-      await fetch('/api/p3ste/cancel', { method: 'POST' });
+      // Hanya hentikan unduhan menu ini — jangan membatalkan Rename/Timemark.
+      const cancelRes = await fetch('/api/p3ste/cancel', { method: 'POST' });
+      if (!cancelRes.ok) {
+        let detail = `HTTP ${cancelRes.status}`;
+        try {
+          const body = await cancelRes.json();
+          detail = body.error || detail;
+        } catch (_) {}
+        setErrorMsg(`Gagal menghentikan unduhan: ${detail}`);
+        addLog('error', `✗ Gagal menghentikan unduhan P3-STE: ${detail}`);
+        // Backend belum berhenti: pulihkan pemantauan sesi ini bila belum diganti.
+        if (mySeq === sessionSeqRef.current) {
+          setIsDownloading(true);
+          if (typeof onProgress === 'function') {
+            onProgress('downloader', { running: true, current: 0, total: 0, percentage: 0 });
+          }
+          startPollingStatus(mySeq);
+        }
+      }
     } catch (err) {
-      console.error('Error saat membatalkan proses:', err);
+      setErrorMsg(`Gagal menghentikan unduhan: ${err.message}`);
+      addLog('error', `✗ Gagal menghentikan unduhan P3-STE: ${err.message}`);
     }
   };
 

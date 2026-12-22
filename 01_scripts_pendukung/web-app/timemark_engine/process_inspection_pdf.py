@@ -17,6 +17,7 @@ import os
 import sys
 import uuid
 from datetime import datetime
+from timemark_engine import file_guard
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -369,7 +370,14 @@ def _publish_pdf(src: Path, dest: Path, replacements):
                 )
                 if new_boxes != boxes:
                     return False, f"posisi gambar halaman {pno + 1} berubah"
-        os.replace(tmp, dest)
+        # Lindungi tujuan lintas proses: pekerjaan lain yang memegang path ini
+        # dilewati dengan alasan jelas, dan tujuan yang muncul tidak ditimpa.
+        with file_guard.claim(dest) as acquired:
+            if not acquired:
+                return False, f"berkas sedang dipakai pekerjaan lain: {dest.name}"
+            if dest.exists():
+                return False, f"tujuan muncul saat proses berjalan: {dest.name}"
+            os.replace(tmp, dest)
         return True, ""
     except Exception as e:
         return False, f"gagal menulis PDF {dest.name}: {e}"

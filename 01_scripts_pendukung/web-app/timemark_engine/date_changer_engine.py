@@ -12,6 +12,7 @@ import os
 import re
 import sys
 import shutil
+import uuid
 from datetime import datetime
 from pathlib import Path
 import warnings
@@ -153,6 +154,159 @@ def get_new_filename(orig_filename: str, new_date: datetime) -> str:
 
     # Fallback: tambahkan tanggal di akhir nama jika tidak ada pola tanggal
     return f"{name}_{dmy_dash}{ext}"
+
+
+def _path_key(path: str) -> str:
+    """Kunci identitas path Windows (huruf besar/kecil dan slash disamakan)."""
+    if not path:
+        return ""
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
+def preflight_date_changes(items: list) -> list:
+    """
+    Periksa seluruh pilihan SEBELUM ada berkas ditulis.
+
+    Menghasilkan satu entri per input (bukan per kelompok konflik) dengan:
+    - ok/status siap atau dilewati
+    - nama sumber, nama/path tujuan memakai aturan get_new_filename yang sama dengan apply
+    - alasan, tindakan aplikasi, saran, dan daftar berkas yang bentrok
+
+    Aturan yang dicegah:
+    - dua input menuju nama tujuan yang sama -> keduanya dilewati
+    - tujuan adalah sumber lain dalam batch -> input yang bersangkutan dilewati
+    - tujuan sudah dipakai berkas di luar batch -> dilewati
+    - sumber hilang atau tanggal tidak valid -> dilewati
+    """
+    entries = []
+    for it in (items or []):
+        path = it.get("path") if isinstance(it, dict) else None
+        date_str = it.get("new_date") if isinstance(it, dict) else None
+        entry = {
+            "path": os.path.normpath(path) if path else "",
+            "source_name": os.path.basename(path) if path else "",
+            "new_date": date_str,
+            "target_name": None,
+            "target_path": None,
+            "ok": True,
+            "reason": "",
+            "action": "",
+            "suggestion": "",
+            "conflicts_with": [],
+        }
+
+        if not path or not os.path.isfile(path):
+            entry["ok"] = False
+            entry["reason"] = "Berkas sumber tidak ditemukan."
+            entry["action"] = "Dilewati — tidak ada berkas yang diubah."
+            entry["suggestion"] = "Pindai ulang folder atau pilih berkas yang masih ada."
+            entries.append(entry)
+            continue
+
+        new_date = parse_date_flexible(date_str) if date_str else None
+        if not new_date:
+            entry["ok"] = False
+            entry["reason"] = "Tanggal baru tidak valid."
+            entry["action"] = "Dilewati — berkas sumber tidak diubah."
+            entry["suggestion"] = "Pilih tanggal yang valid terlebih dahulu."
+            entries.append(entry)
+            continue
+
+        entry["target_name"] = get_new_filename(entry["source_name"], new_date)
+        entry["target_path"] = os.path.normpath(
+            os.path.join(os.path.dirname(path), entry["target_name"])
+        )
+        entries.append(entry)
+
+    def mark_conflict(idx, reason, action, suggestion, with_idxs=()):
+        entry = entries[idx]
+        if not entry["ok"]:
+            return
+        entry["ok"] = False
+        entry["reason"] = reason
+        entry["action"] = action
+        entry["suggestion"] = suggestion
+        others = []
+        for j in with_idxs:
+            name = entries[j]["source_name"]
+            if name and name != entry["source_name"] and name not in others:
+                others.append(name)
+        entry["conflicts_with"] = others
+
+    source_keys = {}
+    for idx, entry in enumerate(entries):
+        if entry["path"]:
+            source_keys.setdefault(_path_key(entry["path"]), []).append(idx)
+
+    # 1. Sumber ganda dalam satu pilihan: cegah pemrosesan berkas yang sama dua kali.
+    for idxs in source_keys.values():
+        if len(idxs) > 1:
+            for i in idxs:
+                mark_conflict(
+                    i,
+                    "Berkas sumber yang sama muncul lebih dari sekali dalam pilihan.",
+                    "Semua entri berkas ini dilewati — berkas tetap utuh.",
+                    "Batalkan duplikasi pilihan, lalu periksa ulang.",
+                    [j for j in idxs if j != i],
+                )
+
+    # 2. Dua input menuju satu nama tujuan yang sama -> lewati keduanya.
+    target_groups = {}
+    for idx, entry in enumerate(entries):
+        if entry["ok"] and entry["target_path"]:
+            target_groups.setdefault(_path_key(entry["target_path"]), []).append(idx)
+
+    for idxs in target_groups.values():
+        if len(idxs) < 2:
+            continue
+        for i in idxs:
+            mark_conflict(
+                i,
+                "Dua berkas akan memiliki nama yang sama.",
+                "Keduanya dilewati — berkas tetap utuh.",
+                "Ubah tanggal salah satu berkas atau batalkan pilihannya, lalu periksa ulang.",
+                [j for j in idxs if j != i],
+            )
+
+    # 3. Tujuan adalah sumber lain dalam batch (A->B dan B->C, termasuk benturan
+    #    berantai): lindungi KEDUA sumber agar pesan "kedua berkas tetap utuh" benar.
+    for idx, entry in enumerate(entries):
+        if not entry["ok"] or not entry["target_path"]:
+            continue
+        target_key = _path_key(entry["target_path"])
+        other_source_idxs = [i for i in source_keys.get(target_key, []) if i != idx]
+        if other_source_idxs:
+            involved = [idx] + other_source_idxs
+            others = [i for i in involved if i != idx]
+            mark_conflict(
+                idx,
+                "Nama tujuan dipakai berkas lain dalam daftar ini.",
+                "Keduanya dilewati — kedua berkas tetap utuh.",
+                "Pilih tanggal lain atau batalkan salah satu berkas, lalu periksa ulang.",
+                others,
+            )
+            for other_idx in other_source_idxs:
+                mark_conflict(
+                    other_idx,
+                    "Berkas ini adalah tujuan dari berkas lain dalam daftar ini.",
+                    "Keduanya dilewati — kedua berkas tetap utuh.",
+                    "Pilih tanggal lain atau batalkan salah satu berkas, lalu periksa ulang.",
+                    [idx],
+                )
+
+    # 4. Tujuan sudah ada di disk (bukan sumber itu sendiri).
+    for idx, entry in enumerate(entries):
+        if not entry["ok"] or not entry["target_path"]:
+            continue
+        if _path_key(entry["target_path"]) != _path_key(entry["path"]) and os.path.exists(entry["target_path"]):
+            mark_conflict(
+                idx,
+                "Nama tujuan sudah dipakai berkas lain.",
+                "Dilewati — berkas sumber dan tujuan tetap utuh.",
+                "Pilih tanggal lain atau pindahkan berkas tujuan, lalu periksa ulang.",
+            )
+
+    return entries
 
 
 def scan_pdf_date(pdf_path: str) -> dict:
@@ -372,6 +526,42 @@ def _get_date_cell_bounds(page, date_rect):
     return x_left, x_right
 
 
+def _create_backup(pdf_path: str) -> str:
+    """Buat cadangan baru tanpa pernah menimpa cadangan lama (.bak / .bak_2 ...)."""
+    base = pdf_path + ".bak"
+    for counter in range(1, 1000):
+        candidate = base if counter == 1 else f"{base}_{counter}"
+        try:
+            fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        try:
+            with os.fdopen(fd, "wb") as dst, open(pdf_path, "rb") as src:
+                shutil.copyfileobj(src, dst)
+            shutil.copystat(pdf_path, candidate)
+            return candidate
+        except Exception:
+            try:
+                os.remove(candidate)
+            except OSError:
+                pass
+            raise
+    raise OSError("Tidak ada nama cadangan bebas")
+
+
+def _publish_no_clobber(temp_path: str, target_path: str):
+    """Publikasi atomik tanpa penimpaan: gagal bila tujuan muncul di batas final.
+
+    Windows ``os.rename`` memakai MoveFileW (menolak tujuan yang ada);
+    POSIX memakai ``os.link`` (EEXIST bila tujuan ada) lalu menghapus temp.
+    """
+    if os.name == "nt":
+        os.rename(temp_path, target_path)
+    else:
+        os.link(temp_path, target_path)
+        os.unlink(temp_path)
+
+
 def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = False) -> dict:
     """
     Menerapkan perubahan tanggal pada berkas PDF secara in-place:
@@ -388,6 +578,11 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
         "new_name": os.path.basename(pdf_path),
         "p1_modified": False,
         "photo_modified": False,
+        "conflict": False,
+        "source_removed": False,
+        "reason": "",
+        "action": "",
+        "warning": "",
         "error": None
     }
 
@@ -403,22 +598,39 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
     iso_date = new_date.strftime("%Y-%m-%d")
     indo_date = f"{new_date.day:02d} {INDONESIAN_MONTHS[new_date.month]} {new_date.year}"
     target_filename = get_new_filename(res["old_name"], new_date)
-    res["new_name"] = target_filename
-
     parent_dir = os.path.dirname(pdf_path)
     final_pdf_path = os.path.join(parent_dir, target_filename)
-    res["new_path"] = os.path.normpath(final_pdf_path)
+    # new_name/new_path hanya diisi setelah publikasi berhasil; target_* untuk catatan log.
+    res["target_name"] = target_filename
+    res["target_path"] = os.path.normpath(final_pdf_path)
 
-    # 1. Cadangkan berkas jika diminta
+    # Lindungi tujuan: tidak pernah menimpa berkas lain, bahkan bila pratinjau aman.
+    # Pemeriksaan awal (preflight) dilakukan backend sebelum memanggil fungsi ini;
+    # pemeriksaan ulang di sini menutup perubahan yang muncul di antara kedua langkah.
+    target_key = _path_key(final_pdf_path)
+    source_key = _path_key(pdf_path)
+    if target_key != source_key and os.path.exists(final_pdf_path):
+        res["conflict"] = True
+        res["reason"] = "Nama tujuan sudah dipakai berkas lain."
+        res["action"] = "Dilewati — berkas sumber dan tujuan tetap utuh."
+        res["error"] = res["reason"]
+        return res
+
+    # 1. Cadangkan berkas jika diminta — kegagalan cadangan menghentikan edit,
+    #    dan cadangan lama tidak pernah ditimpa.
     if create_backup:
-        backup_path = pdf_path + ".bak"
         try:
-            shutil.copy2(pdf_path, backup_path)
-            res["backup_path"] = backup_path
+            res["backup_path"] = _create_backup(pdf_path)
         except Exception as e:
-            print(f"[WARN] Gagal membuat backup: {e}")
+            res["error"] = f"Gagal membuat cadangan: {e}"
+            res["action"] = "Dilewati — berkas sumber tidak diubah."
+            return res
 
-    temp_out_path = os.path.join(parent_dir, f"_temp_dt_{os.getpid()}_{os.path.basename(pdf_path)}")
+    # Nama sementara unik per proses dan per panggilan agar dua pekerjaan tidak saling menimpa.
+    temp_out_path = os.path.join(
+        parent_dir,
+        f"_temp_dt_{os.getpid()}_{uuid.uuid4().hex}_{os.path.basename(pdf_path)}"
+    )
 
     try:
         doc = fitz.open(pdf_path)
@@ -677,25 +889,38 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
         doc.save(temp_out_path, deflate=True)
         doc.close()
 
-        # Ganti file asli
+        # Publikasi atomik tanpa penggantian bila nama berubah. Pemeriksaan
+        # ``exists`` saja tidak cukup: tujuan bisa muncul tepat sebelum operasi
+        # final, jadi mengandalkan primitif no-clobber (os.rename di Windows,
+        # os.link di POSIX) yang menolak tujuan yang sudah ada.
         if os.path.exists(temp_out_path):
-            if os.path.normpath(pdf_path) == os.path.normpath(final_pdf_path):
-                # Nama file sama
+            if target_key == source_key:
+                # Nama file sama: penggantian sumber memang diizinkan.
                 os.replace(temp_out_path, pdf_path)
+                res["source_removed"] = True
             else:
-                # Rename ke nama berkas baru
-                if os.path.isfile(final_pdf_path) and os.path.normpath(final_pdf_path) != os.path.normpath(pdf_path):
+                try:
+                    _publish_no_clobber(temp_out_path, final_pdf_path)
+                except (OSError, FileExistsError):
                     try:
-                        os.remove(final_pdf_path)
-                    except Exception:
+                        os.remove(temp_out_path)
+                    except OSError:
                         pass
-                os.replace(temp_out_path, final_pdf_path)
-                if os.path.isfile(pdf_path) and os.path.normpath(pdf_path) != os.path.normpath(final_pdf_path):
-                    try:
-                        os.remove(pdf_path)
-                    except Exception:
-                        pass
+                    res["conflict"] = True
+                    res["reason"] = "Nama tujuan muncul saat proses berjalan."
+                    res["action"] = "Dilewati — berkas sumber dan tujuan tetap utuh."
+                    res["error"] = res["reason"]
+                    return res
 
+                # Hapus sumber lama hanya setelah tujuan baru benar-benar tersimpan.
+                try:
+                    os.remove(pdf_path)
+                    res["source_removed"] = True
+                except OSError as rm_err:
+                    res["warning"] = f"Tujuan baru tersimpan, tetapi berkas sumber lama gagal dihapus: {rm_err}"
+
+        res["new_name"] = target_filename
+        res["new_path"] = os.path.normpath(final_pdf_path)
         res["ok"] = True
     except Exception as e:
         res["error"] = str(e)

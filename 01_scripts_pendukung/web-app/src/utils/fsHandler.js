@@ -83,6 +83,15 @@ export async function readPdfFile(file) {
   return file;
 }
 
+/**
+ * Berkas hasil handoff P3-STE memakai byte yang sudah diterima (seperti drag-drop).
+ * Jangan menyimpan nativePath: itu akan memaksa jalur /api/read-pdf yang butuh
+ * token izin picker, sehingga sesi tanpa picker ditolak.
+ */
+export function fileFromDownloadedBytes(name, blob) {
+  return new File([blob], name, { type: 'application/pdf' });
+}
+
 function uint8ToBase64(bytes) {
   let binary = '';
   const len = bytes.byteLength;

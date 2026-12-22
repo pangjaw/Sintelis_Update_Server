@@ -17,6 +17,7 @@ import time
 import http.client
 from datetime import datetime, timedelta
 from pathlib import Path
+from timemark_engine import file_guard
 
 # Proteksi aman protobuf untuk PaddleOCR
 os.environ["PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION"] = "python"
@@ -2170,21 +2171,26 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
                 print(f"  │   ├── [WARN] Fallback diffuse_fill gagal: {e_diff}", flush=True)
                 arr_clean = arr_orig.copy()
 
-        clean_path.parent.mkdir(parents=True, exist_ok=True)
-        img_clean = Image.fromarray(arr_clean)
-        img_clean.save(clean_path, quality=95, subsampling=0)
+        # Lindungi foto hasil lintas proses (pipeline, batch-date dan pekerjaan lain).
+        with file_guard.claim_many([clean_path, output_path]) as allowed:
+            if not allowed:
+                print(f"  │   ├── [SKIP] Berkas sedang dipakai pekerjaan lain: {output_path.name}", flush=True)
+                return "stage_file_busy"
+            clean_path.parent.mkdir(parents=True, exist_ok=True)
+            img_clean = Image.fromarray(arr_clean)
+            img_clean.save(clean_path, quality=95, subsampling=0)
 
-        # Virtual Layer: jangan membakar teks ke output kecuali bake_stamp=True (Ganti Tanggal Foto).
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        if bake_stamp and timemark_text:
-            img_baked = draw_textbox(img_clean, (ex1, ey1, ex2, ey2), timemark_text, no_bg=True)
-            img_baked.save(output_path, quality=95, subsampling=0)
-        elif archive and output_path.suffix.lower() == ".png":
-            img_clean.save(output_path)
-        elif clean_path != output_path:
-            shutil.copy2(clean_path, output_path)
-        else:
-            img_clean.save(output_path, quality=95, subsampling=0)
+            # Virtual Layer: jangan membakar teks ke output kecuali bake_stamp=True (Ganti Tanggal Foto).
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            if bake_stamp and timemark_text:
+                img_baked = draw_textbox(img_clean, (ex1, ey1, ex2, ey2), timemark_text, no_bg=True)
+                img_baked.save(output_path, quality=95, subsampling=0)
+            elif archive and output_path.suffix.lower() == ".png":
+                img_clean.save(output_path)
+            elif clean_path != output_path:
+                shutil.copy2(clean_path, output_path)
+            else:
+                img_clean.save(output_path, quality=95, subsampling=0)
 
         unedit_f = output_path.with_suffix(output_path.suffix + ".unedited")
         if unedit_f.exists():
