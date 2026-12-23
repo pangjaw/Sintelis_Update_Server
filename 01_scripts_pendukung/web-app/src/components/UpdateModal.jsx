@@ -1,21 +1,53 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import {
+  DEFAULT_UPDATE_URL,
+  checkForUpdate,
+  getCachedUpdateResult,
+  getEffectiveUpdateUrl,
+  getStoredUpdateUrl,
+  setStoredUpdateUrl,
+} from '../utils/updateService';
 
 export default function UpdateModal({ isOpen, onClose }) {
   const [serverUrl, setServerUrl] = useState(() => {
-    return localStorage.getItem('sintelis_update_server_url') || 'https://update.sintelboo.my.id/version.json';
+    return getStoredUpdateUrl() || DEFAULT_UPDATE_URL;
   });
   const [showSettings, setShowSettings] = useState(false);
 
   const [updateData, setUpdateData] = useState(null);
+  const [updateDataUrl, setUpdateDataUrl] = useState(null);
   const [loadingCheck, setLoadingCheck] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState({ percent: 0, downloaded: 0, status: 'idle' });
   const [isApplying, setIsApplying] = useState(false);
+  const checkSeqRef = useRef(0);
+  const pollTimerRef = useRef(null);
+
+  const clearPollTimer = () => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  };
 
   useEffect(() => {
-    if (isOpen) {
-      checkUpdate();
+    clearPollTimer();
+    if (!isOpen) return;
+    const stored = getStoredUpdateUrl();
+    const shown = stored || DEFAULT_UPDATE_URL;
+    setServerUrl(shown);
+    setDownloadProgress({ percent: 0, downloaded: 0, status: 'idle' });
+    clearPollTimer();
+    const cached = getCachedUpdateResult(shown);
+    if (cached) {
+      setUpdateData(cached.data || (cached.error ? { error: cached.error, offline: true } : null));
+      setUpdateDataUrl(cached.url || shown);
+      setLoadingCheck(false);
+    } else {
+      checkUpdate(false, shown);
     }
   }, [isOpen]);
+
+  useEffect(() => () => clearPollTimer(), []);
 
   // Otomatis pasang pembaruan dan restart saat download selesai (status === 'ready')
   useEffect(() => {
@@ -30,53 +62,93 @@ export default function UpdateModal({ isOpen, onClose }) {
     };
   }, [downloadProgress.status, isApplying]);
 
-  const checkUpdate = async () => {
+  const checkUpdate = async (force = false, overrideUrl = null) => {
+    const seq = ++checkSeqRef.current;
+    const target = overrideUrl !== null ? overrideUrl : serverUrl;
     setLoadingCheck(true);
     try {
-      const query = serverUrl ? `?url=${encodeURIComponent(serverUrl)}` : '';
-      const res = await fetch(`/api/update/check${query}`);
-      if (res.ok) {
-        const data = await res.json();
-        setUpdateData(data);
+      const entry = await checkForUpdate({ force, urlOverride: target });
+      if (seq !== checkSeqRef.current) return;
+      if (entry?.data) {
+        setUpdateData(entry.data);
+        setUpdateDataUrl(entry.url || getEffectiveUpdateUrl(target));
+      } else if (entry?.error) {
+        setUpdateData({ error: entry.error, offline: true });
+        setUpdateDataUrl(entry.url || getEffectiveUpdateUrl(target));
       }
     } catch (e) {
-      setUpdateData({ error: e.message, offline: true });
+      if (seq === checkSeqRef.current) setUpdateData({ error: e.message, offline: true });
     } finally {
-      setLoadingCheck(false);
+      if (seq === checkSeqRef.current) setLoadingCheck(false);
     }
   };
 
   const handleSaveUrl = (newUrl) => {
+    checkSeqRef.current += 1;
+    clearPollTimer();
     setServerUrl(newUrl);
-    localStorage.setItem('sintelis_update_server_url', newUrl);
+    setStoredUpdateUrl(newUrl);
+    setUpdateData(null);
+    setUpdateDataUrl(null);
+    setDownloadProgress({ percent: 0, downloaded: 0, status: 'idle' });
+  };
+
+  const handleSaveAndCheck = () => {
+    handleSaveUrl(serverUrl);
+    checkUpdate(true, getEffectiveUpdateUrl(serverUrl));
   };
 
   const handleStartDownload = async () => {
     if (!updateData || !updateData.downloadUrl) return;
+    const activeUrl = getEffectiveUpdateUrl();
+    const activeCached = getCachedUpdateResult(activeUrl);
+    if (updateDataUrl !== activeUrl || !activeCached?.data || activeCached.data.downloadUrl !== updateData.downloadUrl) {
+      setUpdateData({ error: 'Server pembaruan aktif berubah. Periksa ulang sebelum mengunduh.', offline: true });
+      setUpdateDataUrl(activeUrl);
+      return;
+    }
+    const startUrl = activeUrl;
     try {
+      clearPollTimer();
       setDownloadProgress({ percent: 1, downloaded: 0, status: 'downloading' });
       await fetch('/api/update/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ downloadUrl: updateData.downloadUrl })
       });
+      if (getEffectiveUpdateUrl() !== startUrl) {
+        setDownloadProgress({ percent: 0, downloaded: 0, status: 'idle' });
+        setUpdateData({ error: 'Server pembaruan aktif berubah saat unduhan dimulai. Periksa ulang.', offline: true });
+        setUpdateDataUrl(getEffectiveUpdateUrl());
+        return;
+      }
 
-      const timer = setInterval(async () => {
+      pollTimerRef.current = setInterval(async () => {
+        if (!isOpen || getEffectiveUpdateUrl() !== startUrl) {
+          clearPollTimer();
+          if (getEffectiveUpdateUrl() !== startUrl) {
+            setDownloadProgress({ percent: 0, downloaded: 0, status: 'idle' });
+            setUpdateData({ error: 'Server pembaruan aktif berubah saat mengunduh. Periksa ulang.', offline: true });
+            setUpdateDataUrl(getEffectiveUpdateUrl());
+          }
+          return;
+        }
         try {
           const res = await fetch('/api/update/progress');
           if (res.ok) {
             const data = await res.json();
+            if (getEffectiveUpdateUrl() !== startUrl) return;
             setDownloadProgress({
               percent: data.percent || 0,
               downloaded: data.downloaded_bytes || 0,
               status: data.status
             });
             if (data.status === 'ready' || data.status === 'error') {
-              clearInterval(timer);
+              clearPollTimer();
             }
           }
         } catch {
-          clearInterval(timer);
+          clearPollTimer();
         }
       }, 500);
     } catch (err) {
@@ -132,9 +204,20 @@ export default function UpdateModal({ isOpen, onClose }) {
             <span>🚀</span> Pembaruan Aplikasi Sintelis Utility
           </h2>
           {!isApplying && (
-            <button onClick={onClose} style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', fontSize: '1.25rem', cursor: 'pointer' }} title="Tutup">
-              ✕
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => checkUpdate(true)}
+                disabled={loadingCheck}
+                style={{ background: 'none', border: '1px solid var(--border-color)', color: 'var(--text-secondary)', borderRadius: '6px', padding: '0.25rem 0.6rem', fontSize: '0.78rem', cursor: loadingCheck ? 'default' : 'pointer' }}
+                title="Periksa ulang pembaruan dari server"
+              >
+                {loadingCheck ? 'Memeriksa...' : 'Periksa Ulang'}
+              </button>
+              <button onClick={onClose} style={{ background: 'none', border: 'none', color: 'var(--text-secondary)', fontSize: '1.25rem', cursor: 'pointer' }} title="Tutup">
+                ✕
+              </button>
+            </div>
           )}
         </div>
 
@@ -170,7 +253,7 @@ export default function UpdateModal({ isOpen, onClose }) {
               <div>Versi Terbaru: <strong style={{ color: 'var(--accent)' }}>v{updateData.serverVersion}</strong></div>
             </div>
 
-            {updateData.changelog && updateData.changelog.length > 0 && (
+            {Array.isArray(updateData.changelog) && updateData.changelog.length > 0 && (
               <div style={{ marginBottom: '1rem' }}>
                 <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-secondary)', marginBottom: '0.5rem' }}>
                   Catatan Pembaruan (Changelog):
@@ -252,14 +335,28 @@ export default function UpdateModal({ isOpen, onClose }) {
               {showSettings ? '▲ Sembunyikan Pengaturan URL Server' : '⚙️ Pengaturan Alamat URL Server Update'}
             </button>
             {showSettings && (
-              <div style={{ marginTop: '0.5rem' }}>
+              <div style={{ marginTop: '0.5rem', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                 <input
                   type="text"
                   value={serverUrl}
-                  onChange={e => handleSaveUrl(e.target.value)}
+                  onChange={e => setServerUrl(e.target.value)}
                   style={{ width: '100%', padding: '0.4rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.82rem' }}
-                  placeholder="https://update.sintelboo.my.id/version.json"
+                  placeholder={DEFAULT_UPDATE_URL}
+                  aria-label="Alamat URL server update"
                 />
+                <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={handleSaveAndCheck}
+                    disabled={loadingCheck}
+                    style={{ padding: '0.35rem 0.75rem', background: 'var(--accent)', color: '#21160d', border: 'none', borderRadius: '6px', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    Simpan URL & Periksa
+                  </button>
+                  <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                    URL kustom dipakai untuk cek otomatis dan manual.
+                  </span>
+                </div>
               </div>
             )}
           </div>

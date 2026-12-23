@@ -133,7 +133,7 @@ if os.path.exists(v_src):
         f"v{app_version}: Fix Ubah Personil & No. SC - Perbaikan error perhitungan panjang teks font kustom (Font 'dejavusans-bold' is unsupported) saat penimpaan personil PDF",
         f"v{app_version}: Perbaikan Menyeluruh Auto-Crop Kolase 2x2 & 3-in-1 - Ambang batas seam adaptif, smart auto-quadrant detection ke kuadran Bottom-Left (BL), fallback instan single crop ✂️, dan sinkronisasi preview mentah/editan terpotong",
         f"v{app_version}: Fitur Salin Log (Copy to Clipboard) - Tombol 1-klik salin log pada Console Pipeline dan seluruh window log terminal",
-        f"v{app_version}: Window Log Real-Time Koreksi Dokumen & Core Serat Optik - Output step-by-step proses audit personil dan koreksi core",
+        f"v{app_version}: Window Log Real-Time Editor Core Serat Optik - Output step-by-step proses pemindaian dan koreksi core",
         f"v{app_version}: Early Binding Multi-Tanggal Menyeluruh - Deteksi frekuensi inspeksi terpadu pada WESEL, PDSE, PTDS, PTLS, SINYAL, AXC",
         f"v{app_version}: Isolasi File Ganda Hari Sama (_part{{n}}) - Berkas bertanda (2).pdf otomatis mendapat suffix _part2 mencegah saling timpa"
     ]

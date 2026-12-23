@@ -1,18 +1,16 @@
 import { useState, useRef, useEffect } from 'react';
+import '../Task13aPanels.css';
+import '../DocCorePanels.css';
 
 export default function CorrectionPanel({ targetDir, onPickFolder }) {
-  const [activeSubSection, setActiveSubSection] = useState('personnel'); // 'personnel' | 'serat_optik'
-  
-  // State Serat Optik
+  // State Koreksi Core Serat Optik
   const [soScanning, setSoScanning] = useState(false);
   const [soItems, setSoItems] = useState([]);
+  const [soScanFolder, setSoScanFolder] = useState(null);
   const [soFeedback, setSoFeedback] = useState(null);
-
-  // State Personil
-  const [persScanning, setPersScanning] = useState(false);
-  const [persReport, setPersReport] = useState(null);
-  const [persFeedback, setPersFeedback] = useState(null);
-  const [filterStatus, setFilterStatus] = useState('all'); // 'all' | 'mismatch' | 'needs_sc' | 'compliant'
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [coreQuery, setCoreQuery] = useState('');
+  const reqSeqRef = useRef(0);
 
   // State Window Log Koreksi & Serat Optik
   const [corrLogs, setCorrLogs] = useState([]);
@@ -40,45 +38,138 @@ export default function CorrectionPanel({ targetDir, onPickFolder }) {
     logEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [corrLogs]);
 
-  // 1. Serat Optik Handler
-  const handleScanSeratOptik = async (apply = false) => {
-    if (!targetDir) {
-      alert('Silakan tentukan Folder Target PDF terlebih dahulu!');
+  // Hasil pindai hanya sah untuk folder target saat ini; ganti folder membatalkan tinjauan.
+  useEffect(() => {
+    reqSeqRef.current += 1;
+    setSoScanning(false);
+    setSoItems([]);
+    setSoScanFolder(null);
+    setSoFeedback(null);
+    setSelectedIdx(0);
+  }, [targetDir]);
+
+  const describeItemLog = (it) => {
+    if (it.applied) {
+      addLog('success', `[TERKOREKSI] ${it.filename} (${it.tipe || '-'}): ${it.current_core || '-'} Core -> ${it.target_core || '-'} Core (${it.message || 'Sukses'})`);
+    } else if (it.error || (it.needs_correction && !it.applied)) {
+      addLog('error', `[GAGAL] ${it.filename} (${it.tipe || '-'}): ${it.error || it.message || 'Koreksi gagal'}`);
+    } else if (it.needs_correction) {
+      addLog('warn', `[PERLU KOREKSI] ${it.filename} (${it.tipe || '-'}): Terbaca ${it.current_core || '-'} Core, Target: ${it.target_core} Core`);
+    } else {
+      addLog('info', `[SESUAI] ${it.filename} (${it.tipe || '-'}): Sudah ${it.target_core || '-'} Core (${it.message || 'Standar valid'})`);
+    }
+  };
+
+  // Handler Koreksi Core Serat Optik
+  // (Fitur personil hanya tersedia lewat API/CLI/Editor Dokumen;
+  // panduan pemulihan UI ada di 03_vault_docs/Architecture.md bagian 7.)
+  const handleScanSeratOptik = async () => {
+    const folder = targetDir;
+    if (!folder) {
+      setSoFeedback({ type: 'error', text: 'Silakan tentukan Folder Target PDF terlebih dahulu!' });
+      addLog('error', 'Silakan tentukan Folder Target PDF terlebih dahulu!');
       return;
     }
+    const token = ++reqSeqRef.current;
     setSoScanning(true);
     setSoFeedback(null);
-    addLog('info', `[SERAT OPTIK] Memulai ${apply ? 'koreksi nilai core fisik' : 'pemindaian berkas'} pada: ${targetDir}`);
+    addLog('info', `[SERAT OPTIK] Memulai pemindaian berkas pada: ${folder}`);
     try {
       const res = await fetch('/api/timemark/koreksi-serat-optik', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: targetDir, apply })
+        body: JSON.stringify({ folder, apply: false })
       });
       const data = await res.json();
+      if (token !== reqSeqRef.current || folder !== targetDir) return;
       if (res.ok && data.ok) {
-        const items = data.items || [];
+        const items = Array.isArray(data.items) ? data.items : [];
         setSoItems(items);
+        setSoScanFolder(folder);
+        setSelectedIdx(0);
         const needed = items.filter(i => i.needs_correction).length;
+        items.forEach(describeItemLog);
+        const txt = items.length
+          ? `Pemindaian selesai: Ditemukan ${items.length} berkas Serat Optik (${needed} perlu koreksi).`
+          : 'Pemindaian selesai: Tidak ada PDF Serat Optik/OTB di folder ini.';
+        setSoFeedback({ type: 'info', text: txt });
+        addLog('info', `[SERAT OPTIK] ${txt}`);
+      } else {
+        setSoItems([]);
+        setSoScanFolder(null);
+        setSelectedIdx(0);
+        const errTxt = data.error || 'Terjadi kesalahan';
+        setSoFeedback({ type: 'error', text: 'Gagal memindai: ' + errTxt });
+        addLog('error', `[SERAT OPTIK] Gagal memindai: ${errTxt}`);
+      }
+    } catch (err) {
+      if (token !== reqSeqRef.current) return;
+      setSoItems([]);
+      setSoScanFolder(null);
+      setSelectedIdx(0);
+      setSoFeedback({ type: 'error', text: 'Galat: ' + err.message });
+      addLog('error', `[SERAT OPTIK] Galat: ${err.message}`);
+    } finally {
+      if (token === reqSeqRef.current) setSoScanning(false);
+    }
+  };
+
+  const handleApplyCore = async () => {
+    const folder = targetDir;
+    if (!folder || soScanning || soScanFolder !== folder) return;
+    const pending = soItems.filter(i => i.needs_correction && !i.applied);
+    if (!pending.length) return;
+    const confirmed = window.confirm(
+      `Terapkan koreksi nilai core pada ${pending.length} PDF di folder:\n${folder}\n\n` +
+      'Jumlah itu mencakup seluruh hasil pindai yang perlu diubah (termasuk yang tidak tampil di filter). ' +
+      'Cadangan dibuat sebelum berkas diubah. Lanjutkan?'
+    );
+    if (!confirmed) {
+      setSoFeedback({ type: 'info', text: 'Koreksi core dibatalkan. Tidak ada berkas diubah.' });
+      addLog('info', '[SERAT OPTIK] Koreksi dibatalkan oleh pengguna; tidak ada berkas ditulis.');
+      return;
+    }
+    const token = ++reqSeqRef.current;
+    setSoScanning(true);
+    setSoFeedback(null);
+    addLog('info', `[SERAT OPTIK] Menerapkan koreksi nilai core pada ${pending.length} PDF di: ${folder}`);
+    try {
+      const res = await fetch('/api/timemark/koreksi-serat-optik', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder,
+          apply: true,
+          confirmed: pending.map(it => ({
+            path: it.file || it.path,
+            size: it.size,
+            mtime_ns: it.mtime_ns,
+          }))
+        })
+      });
+      const data = await res.json();
+      if (token !== reqSeqRef.current || folder !== targetDir) return;
+      if (res.ok && data.ok) {
+        const items = Array.isArray(data.items) ? data.items : [];
+        setSoItems(items);
+        setSoScanFolder(folder);
+        setSelectedIdx(0);
+        items.forEach(describeItemLog);
         const appliedCount = items.filter(i => i.applied).length;
-
-        // Detailkan ke Window Log
-        items.forEach(it => {
-          if (it.applied) {
-            addLog('success', `⚡ [TERKOREKSI] ${it.filename} (${it.tipe}): ${it.current_core} Core -> ${it.target_core} Core (${it.message || 'Sukses'})`);
-          } else if (it.needs_correction) {
-            addLog('warn', `⚠️ [PERLU KOREKSI] ${it.filename} (${it.tipe}): Terbaca ${it.current_core || '-'} Core, Target: ${it.target_core} Core`);
-          } else {
-            addLog('info', `✓ [SESUAI] ${it.filename} (${it.tipe}): Sudah ${it.target_core} Core (${it.message || 'Standar valid'})`);
-          }
-        });
-
-        if (apply) {
-          const txt = `✓ Koreksi nilai core Serat Optik selesai: ${appliedCount} berkas berhasil disesuaikan.`;
+        const failedCount = items.filter(i => i.error || (i.needs_correction && !i.applied)).length;
+        const skipped = items.filter(i => !i.applied && !i.error && !i.needs_correction).length;
+        if (failedCount > 0) {
+          const txt = appliedCount > 0
+            ? `Koreksi selesai sebagian: ${appliedCount} berkas berhasil, ${failedCount} gagal, ${skipped} dilewati.`
+            : `Koreksi gagal: ${failedCount} berkas gagal diproses, ${skipped} dilewati.`;
+          setSoFeedback({ type: 'error', text: txt });
+          addLog('error', `[SERAT OPTIK] ${txt}`);
+        } else if (appliedCount > 0) {
+          const txt = `Koreksi nilai core Serat Optik selesai: ${appliedCount} berkas berhasil disesuaikan${skipped ? `, ${skipped} dilewati` : ''}.`;
           setSoFeedback({ type: 'success', text: txt });
           addLog('success', `[SERAT OPTIK] ${txt}`);
         } else {
-          const txt = `Pemindaian selesai: Ditemukan ${items.length} berkas Serat Optik (${needed} perlu koreksi).`;
+          const txt = `Tidak ada berkas yang perlu diubah (${skipped} dilewati).`;
           setSoFeedback({ type: 'info', text: txt });
           addLog('info', `[SERAT OPTIK] ${txt}`);
         }
@@ -88,442 +179,124 @@ export default function CorrectionPanel({ targetDir, onPickFolder }) {
         addLog('error', `[SERAT OPTIK] Gagal memproses: ${errTxt}`);
       }
     } catch (err) {
+      if (token !== reqSeqRef.current) return;
       setSoFeedback({ type: 'error', text: 'Galat: ' + err.message });
       addLog('error', `[SERAT OPTIK] Galat: ${err.message}`);
     } finally {
-      setSoScanning(false);
+      if (token === reqSeqRef.current) setSoScanning(false);
     }
   };
 
-  // 2. Audit & Koreksi Personil Handler
-  const handleAuditPersonil = async (action = 'audit', refresh = false) => {
-    if (!targetDir) {
-      alert('Silakan tentukan Folder Target PDF terlebih dahulu!');
-      return;
-    }
-    setPersScanning(true);
-    setPersFeedback(null);
-    const actionLabel = action === 'auto-correct-batch' 
-      ? 'Koreksi Personil Sesuai Tim' 
-      : action === 'auto-correct-no-sc' 
-      ? 'Pelengkapan Nomor SC' 
-      : (refresh ? 'Scan Ulang Fisik Disk & Audit' : 'Audit Dokumen');
-    addLog('info', `[PERSONIL] Memulai ${actionLabel} pada: ${targetDir}...`);
-
-    try {
-      const res = await fetch('/api/timemark/audit-personil', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ folder: targetDir, action, refresh })
-      });
-      const data = await res.json();
-      if (res.ok && data.ok) {
-        setPersReport(data.result);
-        if (data.from_cache) {
-          addLog('info', `[PERSONIL] ⚡ Memuat hasil audit dari cache lokal.`);
-        }
-
-        const summary = data.result?.summary;
-        if (summary) {
-          addLog('info', `[PERSONIL] Ringkasan: Total ${summary.total_files} berkas | Sesuai: ${summary.compliant} | Beda Tim: ${summary.team_mismatch_count || 0} | Perlu Koreksi: ${summary.needs_correction} | SC Kurang: ${summary.needs_sc_correction || 0}`);
-        }
-
-        if (action === 'auto-correct-batch') {
-          const tot = data.result?.total_corrected || 0;
-          const txt = `✓ Koreksi & sinkronisasi personil berhasil! ${tot} berkas disesuaikan dengan tim jadwalnya.`;
-          setPersFeedback({ type: 'success', text: txt });
-          addLog('success', `[PERSONIL] ${txt}`);
-          if (Array.isArray(data.result?.corrected)) {
-            data.result.corrected.forEach(c => {
-              addLog('success', `⚡ [TERKOREKSI TIM] ${c.file}: KAUR=${c.kaur}, PNC=${(c.pnc || []).join(', ')}`);
-            });
-          }
-        } else if (action === 'auto-correct-no-sc') {
-          const totSc = data.result?.total_sc_corrected || 0;
-          const txt = `✓ Nomor SC pada ${totSc} berkas berhasil dilengkapi.`;
-          setPersFeedback({ type: 'success', text: txt });
-          addLog('success', `[PERSONIL] ${txt}`);
-        } else {
-          const needsCorrCount = summary?.needs_correction ?? data.result?.critical_count ?? 0;
-          const mismatchCount = summary?.team_mismatch_count ?? 0;
-          const cachePrefix = data.from_cache ? '⚡ Hasil dimuat instan dari cache: ' : 'Audit selesai: ';
-          const mismatchDesc = mismatchCount > 0 ? ` (${mismatchCount} berkas beda personil tim)` : '';
-          const txt = `${cachePrefix}${data.result?.total_files || 0} berkas dipindai (${needsCorrCount} berkas perlu penyesuaian${mismatchDesc}).`;
-          setPersFeedback({ type: 'info', text: txt });
-          addLog('info', `[PERSONIL] ${txt}`);
-
-          // Rincian berkas beda tim ke log
-          if (Array.isArray(data.result?.files)) {
-            const mismatches = data.result.files.filter(f => f.team_mismatch);
-            if (mismatches.length > 0) {
-              mismatches.forEach(m => {
-                const readNames = (m.kaur || []).concat(m.pnc || []).join(', ') || 'Kosong';
-                const expNames = (m.expected_kaur || []).concat(m.expected_pnc || []).join(', ') || '-';
-                addLog('warn', `⚠️ [BEDA TIM] ${m.file} (${m.team_label || 'Tim ?'}): Terbaca [${readNames}] -> Seharusnya [${expNames}]`);
-              });
-            }
-          }
-        }
-      } else {
-        const errTxt = data.error || 'Terjadi kesalahan';
-        setPersFeedback({ type: 'error', text: 'Gagal audit personil: ' + errTxt });
-        addLog('error', `[PERSONIL] Gagal audit personil: ${errTxt}`);
-      }
-    } catch (err) {
-      setPersFeedback({ type: 'error', text: 'Galat: ' + err.message });
-      addLog('error', `[PERSONIL] Galat: ${err.message}`);
-    } finally {
-      setPersScanning(false);
-    }
-  };
-
+  const neededCount = soItems.filter(i => i.needs_correction).length;
+  const pendingCount = soItems.filter(i => i.needs_correction && !i.applied).length;
+  const scanValidForFolder = Boolean(targetDir) && soScanFolder === targetDir && soItems.length > 0;
+  const selectedItem = soItems[selectedIdx] || soItems[0] || null;
+  const q = coreQuery.trim().toLowerCase();
+  const shownItems = soItems
+    .map((it, idx) => ({ it, idx }))
+    .filter(({ it }) => !q || `${it.filename} ${it.tipe || ''} ${it.current_core ?? ''} ${it.target_core ?? ''}`.toLowerCase().includes(q));
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: '100%', width: '100%', overflowY: 'auto', paddingRight: '0.5rem' }}>
-      
-      {/* Folder Indicator Bar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem 1.25rem', width: '100%' }}>
-        <div>
-          <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block' }}>Folder Target Berkas PDF:</span>
-          <strong style={{ fontSize: '0.9rem', color: 'var(--text-primary)' }}>{targetDir || 'Belum dipilih (Pilih folder di Tab Pipeline atau klik tombol di kanan)'}</strong>
-        </div>
+    <div className="t13a-page core-panel" data-panel="core">
+      <div className="t13a-toolbar">
         <button
-          onClick={onPickFolder}
-          style={{ padding: '0.45rem 0.85rem', background: 'var(--bg-secondary)', color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 500 }}
+          type="button"
+          className="t13a-btn primary"
+          onClick={handleScanSeratOptik}
+          disabled={soScanning}
         >
-          Ganti Folder...
+          {soScanning ? 'Memindai...' : 'Pindai PDF'}
         </button>
+        <span className="t13a-note">Koreksi Nilai Core Serat Optik &amp; OTB</span>
+        <div className="t13a-spacer" />
+        <input
+          type="search"
+          className="t13a-search"
+          placeholder="Cari berkas core/OTB…"
+          aria-label="Cari berkas Serat Optik"
+          value={coreQuery}
+          onChange={(e) => setCoreQuery(e.target.value)}
+        />
       </div>
 
-      {/* Sub-Section Toggle Buttons */}
-      <div style={{ display: 'flex', gap: '0.5rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.5rem' }}>
-        <button
-          onClick={() => setActiveSubSection('personnel')}
-          style={{
-            padding: '0.5rem 1rem',
-            background: activeSubSection === 'personnel' ? 'var(--accent)' : 'var(--bg-secondary)',
-            color: activeSubSection === 'personnel' ? '#ffffff' : 'var(--text-secondary)',
-            border: 'none',
-            borderRadius: '6px',
-            cursor: 'pointer',
-            fontSize: '0.85rem',
-            fontWeight: 500
-          }}
-        >
-          👤 Audit & Koreksi Personil (1 KAUR, 2 PNC)
-        </button>
-        <button
-          onClick={() => setActiveSubSection('serat_optik')}
-          style={{
-            padding: '0.5rem 1rem',
-            background: activeSubSection === 'serat_optik' ? 'var(--accent)' : 'var(--bg-secondary)',
-            color: activeSubSection === 'serat_optik' ? '#ffffff' : 'var(--text-secondary)',
-            border: 'none',
-            borderRadius: '6px',
-            cursor: 'pointer',
-            fontSize: '0.85rem',
-            fontWeight: 500
-          }}
-        >
-          🌐 Koreksi Core Serat Optik / OTB
-        </button>
-      </div>
-
-      {/* SECTION 1: AUDIT & KOREKSI PERSONIL */}
-      {activeSubSection === 'personnel' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', width: '100%' }}>
-          
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem', width: '100%' }}>
-            <div>
-              <h4 style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-                Kepatuhan Personil & Penugasan Tim Formulir Checklist PDF
-              </h4>
-              <p style={{ fontSize: '0.825rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0' }}>
-                Memeriksa halaman 1 berkas checklist agar terisi 1 KAUR dan 2 PNC resmi, serta sinkron dengan jadwal Tim (Tim 1, Tim 2, Tim 3).
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <button
-                onClick={() => handleAuditPersonil('audit', false)}
-                disabled={persScanning}
-                style={{ padding: '0.5rem 0.95rem', background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 500 }}
-              >
-                {persScanning ? 'Memindai...' : '🔍 Audit Dokumen'}
-              </button>
-              <button
-                onClick={() => handleAuditPersonil('audit', true)}
-                disabled={persScanning}
-                title="Pindai ulang seluruh berkas fisik dari disk dan cocokkan jadwal tim tanpa cache"
-                style={{ padding: '0.5rem 0.85rem', background: 'var(--bg-secondary)', color: 'var(--accent)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 500 }}
-              >
-                🔄 Scan Ulang & Audit Tim
-              </button>
-              <button
-                onClick={() => handleAuditPersonil('auto-correct-no-sc')}
-                disabled={persScanning}
-                style={{ padding: '0.5rem 0.95rem', background: 'var(--bg-card-hover)', color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 500 }}
-              >
-                🧾 Lengkapi No. SC
-              </button>
-              <button
-                onClick={() => handleAuditPersonil('auto-correct-batch')}
-                disabled={persScanning}
-                title="Koreksi personil berkas PDF agar sesuai dengan personil tim jadwalnya"
-                style={{ padding: '0.5rem 1.15rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 600 }}
-              >
-                ⚡ Koreksi Sesuai Tim
-              </button>
-            </div>
-          </div>
-
-          {persFeedback && (
-            <div style={{
-              padding: '0.75rem 1rem',
-              borderRadius: '6px',
-              fontSize: '0.85rem',
-              background: persFeedback.type === 'success' ? '#14532d' : persFeedback.type === 'error' ? '#7f1d1d' : '#1e3a5f',
-              color: persFeedback.type === 'success' ? '#86efac' : persFeedback.type === 'error' ? '#fca5a5' : '#93c5fd',
-              border: `1px solid ${persFeedback.type === 'success' ? '#22c55e' : persFeedback.type === 'error' ? '#ef4444' : '#3b82f6'}`
-            }}>
-              {persFeedback.text}
-            </div>
-          )}
-
-          {/* Ringkasan Metrik Audit */}
-          {(persReport?.summary || persReport?.total_files !== undefined) && (
-            <div style={{ display: 'grid', gridTemplateColumns: persReport.summary?.team_mismatch_count > 0 ? 'repeat(5, minmax(0, 1fr))' : 'repeat(4, minmax(0, 1fr))', gap: '0.75rem', width: '100%' }}>
-              <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.85rem 1rem' }}>
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block' }}>Total Dokumen</span>
-                <strong style={{ fontSize: '1.25rem', color: 'var(--text-primary)' }}>{persReport.summary?.total_files ?? persReport.total_files ?? 0}</strong>
+      <div className="t13a-split core-split">
+        <div className="t13a-center core-center">
+          <div className="t13a-folder core-folder">
+            <svg className="t13a-ico folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h8l2 3h10v12H2zM2 10h20" /></svg>
+            <div className="t13a-grow">
+              <b>PDF Serat Optik / OTB</b>
+              <div className="t13a-path-text">
+                {targetDir || 'Belum dipilih (Pilih folder di Tab Pipeline atau klik Ganti Folder)'}
               </div>
-              <div style={{ background: 'var(--bg-card)', border: '1px solid #16a34a', borderRadius: '6px', padding: '0.85rem 1rem' }}>
-                <span style={{ fontSize: '0.75rem', color: '#86efac', display: 'block' }}>Sesuai Aturan & Tim</span>
-                <strong style={{ fontSize: '1.25rem', color: '#86efac' }}>{persReport.summary?.compliant ?? persReport.ok_count ?? 0}</strong>
-              </div>
-              {persReport.summary?.team_mismatch_count > 0 && (
-                <div style={{ background: 'var(--bg-card)', border: '1px solid #d97706', borderRadius: '6px', padding: '0.85rem 1rem' }}>
-                  <span style={{ fontSize: '0.75rem', color: '#fde68a', display: 'block' }}>⚠️ Beda Personil Tim</span>
-                  <strong style={{ fontSize: '1.25rem', color: '#fde68a' }}>{persReport.summary?.team_mismatch_count || 0}</strong>
-                </div>
-              )}
-              <div style={{ background: 'var(--bg-card)', border: '1px solid #ef4444', borderRadius: '6px', padding: '0.85rem 1rem' }}>
-                <span style={{ fontSize: '0.75rem', color: '#fca5a5', display: 'block' }}>Perlu Koreksi Personil</span>
-                <strong style={{ fontSize: '1.25rem', color: '#fca5a5' }}>{persReport.summary?.needs_correction ?? persReport.critical_count ?? 0}</strong>
-              </div>
-              <div style={{ background: 'var(--bg-card)', border: '1px solid #3b82f6', borderRadius: '6px', padding: '0.85rem 1rem' }}>
-                <span style={{ fontSize: '0.75rem', color: '#93c5fd', display: 'block' }}>Nomor SC Kurang</span>
-                <strong style={{ fontSize: '1.25rem', color: '#93c5fd' }}>{persReport.summary?.needs_sc_correction ?? 0}</strong>
-              </div>
-            </div>
-          )}
-
-          {/* Filter Pills */}
-          {persReport?.files && (
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Filter Tampilan:</span>
-              <button
-                onClick={() => setFilterStatus('all')}
-                style={{
-                  padding: '0.25rem 0.65rem',
-                  borderRadius: '12px',
-                  fontSize: '0.75rem',
-                  border: 'none',
-                  cursor: 'pointer',
-                  background: filterStatus === 'all' ? 'var(--accent)' : 'var(--bg-secondary)',
-                  color: filterStatus === 'all' ? '#ffffff' : 'var(--text-secondary)'
-                }}
-              >
-                Semua ({persReport.files.length})
-              </button>
-              {persReport.summary?.team_mismatch_count > 0 && (
-                <button
-                  onClick={() => setFilterStatus('mismatch')}
-                  style={{
-                    padding: '0.25rem 0.65rem',
-                    borderRadius: '12px',
-                    fontSize: '0.75rem',
-                    border: 'none',
-                    cursor: 'pointer',
-                    background: filterStatus === 'mismatch' ? '#d97706' : 'var(--bg-secondary)',
-                    color: filterStatus === 'mismatch' ? '#ffffff' : '#fde68a'
-                  }}
-                >
-                  ⚠️ Beda Tim ({persReport.summary.team_mismatch_count})
-                </button>
-              )}
-              <button
-                onClick={() => setFilterStatus('needs_sc')}
-                style={{
-                  padding: '0.25rem 0.65rem',
-                  borderRadius: '12px',
-                  fontSize: '0.75rem',
-                  border: 'none',
-                  cursor: 'pointer',
-                  background: filterStatus === 'needs_sc' ? '#2563eb' : 'var(--bg-secondary)',
-                  color: filterStatus === 'needs_sc' ? '#ffffff' : '#93c5fd'
-                }}
-              >
-                🧾 SC Kurang ({persReport.summary?.needs_sc_correction ?? 0})
-              </button>
-              <button
-                onClick={() => setFilterStatus('compliant')}
-                style={{
-                  padding: '0.25rem 0.65rem',
-                  borderRadius: '12px',
-                  fontSize: '0.75rem',
-                  border: 'none',
-                  cursor: 'pointer',
-                  background: filterStatus === 'compliant' ? '#16a34a' : 'var(--bg-secondary)',
-                  color: filterStatus === 'compliant' ? '#ffffff' : '#86efac'
-                }}
-              >
-                ✅ Sesuai ({persReport.summary?.compliant ?? 0})
-              </button>
-            </div>
-          )}
-
-          {/* Tabel Hasil Audit Personil */}
-          {persReport?.files && (
-            <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', overflow: 'hidden', width: '100%' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.825rem' }}>
-                <thead>
-                  <tr style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)', textAlign: 'left', borderBottom: '1px solid var(--border-color)' }}>
-                    <th style={{ padding: '0.6rem 0.75rem' }}>Nama Berkas Checklist</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '70px' }}>Tim</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '130px' }}>Status</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '160px' }}>KAUR Terbaca</th>
-                    <th style={{ padding: '0.6rem 0.75rem' }}>Teknisi PNC Terbaca</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '220px' }}>Personil Tim Seharusnya</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {persReport.files
-                    .filter(f => {
-                      if (filterStatus === 'mismatch') return f.team_mismatch;
-                      if (filterStatus === 'needs_sc') return f.needs_sc_correction;
-                      if (filterStatus === 'compliant') return (f.status === 'compliant' || f.status === 'OK') && !f.team_mismatch && !f.needs_sc_correction;
-                      return true;
-                    })
-                    .map((f, idx) => (
-                    <tr key={idx} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                      <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-primary)', wordBreak: 'break-all' }}>{f.file}</td>
-                      <td style={{ padding: '0.6rem 0.75rem' }}>
-                        <span style={{
-                          padding: '0.2rem 0.5rem',
-                          borderRadius: '4px',
-                          fontSize: '0.75rem',
-                          fontWeight: 600,
-                          background: f.tim === 2 ? '#1e3a5f' : f.tim >= 3 ? '#581c87' : '#064e3b',
-                          color: f.tim === 2 ? '#93c5fd' : f.tim >= 3 ? '#d8b4fe' : '#6ee7b7'
-                        }}>
-                          {f.team_label || (f.tim ? `Tim ${f.tim}` : 'Tim 1')}
-                        </span>
-                      </td>
-                      <td style={{ padding: '0.6rem 0.75rem' }}>
-                        {f.team_mismatch ? (
-                          <span style={{ padding: '0.2rem 0.5rem', background: '#78350f', color: '#fde68a', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 500 }} title={f.status_label}>⚠️ Beda Tim</span>
-                        ) : (f.status === 'compliant' || f.status === 'OK' || (!f.needs_correction && !f.needs_sc_correction)) ? (
-                          <span style={{ padding: '0.2rem 0.5rem', background: '#14532d', color: '#86efac', borderRadius: '4px', fontSize: '0.75rem' }}>✅ Sesuai</span>
-                        ) : f.needs_sc_correction && !f.needs_correction ? (
-                          <span style={{ padding: '0.2rem 0.5rem', background: '#1e3a5f', color: '#93c5fd', borderRadius: '4px', fontSize: '0.75rem' }}>🧾 SC Kurang</span>
-                        ) : (
-                          <span style={{ padding: '0.2rem 0.5rem', background: '#7f1d1d', color: '#fca5a5', borderRadius: '4px', fontSize: '0.75rem' }} title={f.status_label}>🚨 Kurang Personil</span>
-                        )}
-                      </td>
-                      <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-secondary)' }}>
-                        {f.kaur?.length ? f.kaur.join(', ') : <span style={{ color: '#ef4444' }}>Tidak ada</span>}
-                      </td>
-                      <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-secondary)' }}>
-                        {f.pnc?.length ? f.pnc.join(', ') : <span style={{ color: '#ef4444' }}>Tidak ada</span>}
-                      </td>
-                      <td style={{ padding: '0.6rem 0.75rem', color: f.team_mismatch ? '#fde68a' : 'var(--text-muted)', fontSize: '0.775rem' }}>
-                        {f.expected_kaur?.length || f.expected_pnc?.length ? (
-                          <span>
-                            <strong>{f.expected_kaur?.join(', ')}</strong> + {f.expected_pnc?.join(', ')}
-                          </span>
-                        ) : '-'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-
-        </div>
-      )}
-
-      {/* SECTION 2: KOREKSI SERAT OPTIK */}
-      {activeSubSection === 'serat_optik' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', width: '100%' }}>
-          
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem', width: '100%' }}>
-            <div>
-              <h4 style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-                Koreksi Nilai Core Serat Optik & OTB
-              </h4>
-              <p style={{ fontSize: '0.825rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0' }}>
+              <small className="t13a-note">
                 Aturan standar: Master Database (Cilebut/Bogor: 12/24/48, Stasiun lain default: 24, JPL: 12). Angka saja, redaksi aman multi-kolom.
-              </p>
+              </small>
             </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button
-                onClick={() => handleScanSeratOptik(false)}
-                disabled={soScanning}
-                style={{ padding: '0.5rem 0.95rem', background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 500 }}
-              >
-                {soScanning ? 'Memindai...' : '🔍 Pindai Berkas'}
-              </button>
-              <button
-                onClick={() => handleScanSeratOptik(true)}
-                disabled={soScanning}
-                style={{ padding: '0.5rem 1.15rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 600 }}
-              >
-                ⚡ Terapkan Koreksi Core
-              </button>
-            </div>
+            <button
+              type="button"
+              className="t13a-btn"
+              onClick={onPickFolder}
+            >
+              Ganti Folder...
+            </button>
           </div>
 
           {soFeedback && (
-            <div style={{
-              padding: '0.75rem 1rem',
-              borderRadius: '6px',
-              fontSize: '0.85rem',
-              background: soFeedback.type === 'success' ? '#14532d' : soFeedback.type === 'error' ? '#7f1d1d' : '#1e3a5f',
-              color: soFeedback.type === 'success' ? '#86efac' : soFeedback.type === 'error' ? '#fca5a5' : '#93c5fd',
-              border: `1px solid ${soFeedback.type === 'success' ? '#22c55e' : soFeedback.type === 'error' ? '#ef4444' : '#3b82f6'}`
-            }}>
+            <div className={`message ${soFeedback.type} t13a-banner`} role="status">
               {soFeedback.text}
             </div>
           )}
 
-          {/* Tabel Serat Optik */}
-          {soItems.length > 0 && (
-            <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', overflow: 'hidden', width: '100%' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.825rem' }}>
+          <div className="t13a-row spread">
+            <h2 className="t13a-title">Hasil pemeriksaan core</h2>
+            <small className="t13a-note">
+              {soItems.length > 0 ? `${shownItems.length} dari ${soItems.length} PDF` : 'Belum ada hasil pemindaian'}
+            </small>
+          </div>
+
+          {soItems.length > 0 ? (
+            <div className="t13a-table-wrap core-table-wrap">
+              <table className="t13a-table core-table">
                 <thead>
-                  <tr style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)', textAlign: 'left', borderBottom: '1px solid var(--border-color)' }}>
-                    <th style={{ padding: '0.6rem 0.75rem' }}>Nama Berkas Serat Optik / OTB</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '100px' }}>Tipe</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '140px' }}>Core Saat Ini</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '140px' }}>Target Standar</th>
-                    <th style={{ padding: '0.6rem 0.75rem', width: '130px' }}>Status</th>
+                  <tr>
+                    <th>Berkas</th>
+                    <th style={{ width: '108px' }}>Jenis</th>
+                    <th style={{ width: '90px' }}>Terbaca</th>
+                    <th style={{ width: '100px' }}>Acuan aset</th>
+                    <th style={{ width: '130px' }}>Status</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {soItems.map((it, idx) => (
-                    <tr key={idx} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                      <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-primary)' }}>{it.filename}</td>
-                      <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-secondary)' }}>{it.tipe}</td>
-                      <td style={{ padding: '0.6rem 0.75rem', color: it.needs_correction ? '#ef4444' : '#10b981', fontWeight: 600 }}>{it.current_core || '-'}</td>
-                      <td style={{ padding: '0.6rem 0.75rem', color: 'var(--accent)', fontWeight: 600 }}>{it.target_core}</td>
-                      <td style={{ padding: '0.6rem 0.75rem' }}>
+                  {shownItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="t13a-empty">Tidak ada berkas yang cocok dengan pencarian.</td>
+                    </tr>
+                  ) : shownItems.map(({ it, idx }) => (
+                    <tr
+                      key={`${it.filename}-${idx}`}
+                      className={idx === selectedIdx ? 'core-row-selected' : ''}
+                    >
+                      <td title={it.filename}>
+                        <button
+                          type="button"
+                          className="core-file-btn"
+                          onClick={() => setSelectedIdx(idx)}
+                        >
+                          {it.filename}
+                        </button>
+                      </td>
+                      <td className="t13a-muted">{it.tipe || '-'}</td>
+                      <td className={it.needs_correction ? 't13a-bad' : 't13a-ok'} style={{ fontWeight: 600 }}>
+                        {it.current_core || '-'}
+                      </td>
+                      <td style={{ fontWeight: 600, color: '#ffb27a' }}>{it.target_core}</td>
+                      <td>
                         {it.applied ? (
-                          <span style={{ padding: '0.2rem 0.5rem', background: '#14532d', color: '#86efac', borderRadius: '4px', fontSize: '0.75rem' }}>⚡ Terkoreksi</span>
+                          <span className="t13a-status ok">⚡ Terkoreksi</span>
                         ) : it.needs_correction ? (
-                          <span style={{ padding: '0.2rem 0.5rem', background: '#78350f', color: '#fde68a', borderRadius: '4px', fontSize: '0.75rem' }}>⚠️ Perlu Koreksi</span>
+                          <span className="t13a-status warn">⚠️ Perlu koreksi</span>
                         ) : (
-                          <span style={{ padding: '0.2rem 0.5rem', background: '#14532d', color: '#86efac', borderRadius: '4px', fontSize: '0.75rem' }}>✅ Sudah Sesuai</span>
+                          <span className="t13a-status ok">✅ Sesuai</span>
                         )}
                       </td>
                     </tr>
@@ -531,118 +304,116 @@ export default function CorrectionPanel({ targetDir, onPickFolder }) {
                 </tbody>
               </table>
             </div>
-          )}
-
-          {soItems.length === 0 && !soScanning && (
-            <div style={{ textAlign: 'center', padding: '2.5rem', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
-              Klik tombol "Pindai Berkas" untuk memeriksa nilai core berkas Serat Optik pada folder target.
+          ) : !soScanning ? (
+            <div className="t13a-hint core-empty">
+              Klik tombol <strong>Pindai PDF</strong> untuk memeriksa nilai core berkas Serat Optik pada folder target.
             </div>
+          ) : (
+            <div className="t13a-hint core-empty">Memindai berkas Serat Optik / OTB…</div>
           )}
-
-        </div>
-      )}
-
-      {/* SECTION 3: WINDOW LOG KOREKSI & AUDIT (REAL-TIME TERMINAL CONSOLE) */}
-      <div style={{
-        marginTop: '0.5rem',
-        background: '#090d16',
-        border: '1px solid var(--border-color)',
-        borderRadius: '8px',
-        padding: '0.85rem 1rem',
-        fontFamily: 'monospace',
-        fontSize: '0.8rem',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '0.35rem',
-        minHeight: '175px',
-        maxHeight: '260px',
-        userSelect: 'text'
-      }}>
-        <div style={{
-          color: '#64748b',
-          borderBottom: '1px solid #1e293b',
-          paddingBottom: '0.45rem',
-          marginBottom: '0.35rem',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center'
-        }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span style={{ fontWeight: 600, color: 'var(--text-secondary)' }}>
-              🖥️ Window Log Koreksi & Audit ({corrLogs.length})
-            </span>
-            <span style={{ fontSize: '0.72rem', background: 'var(--bg-secondary)', padding: '0.15rem 0.45rem', borderRadius: '4px', color: 'var(--text-muted)' }}>
-              {activeSubSection === 'serat_optik' ? 'Core Serat Optik' : 'Audit & Koreksi Personil'}
-            </span>
-          </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            {corrLogs.length > 0 && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleCopyLogs}
-                  style={{
-                    padding: '0.2rem 0.6rem',
-                    background: copiedLog ? '#14532d' : 'var(--bg-secondary)',
-                    color: copiedLog ? '#86efac' : 'var(--accent)',
-                    border: `1px solid ${copiedLog ? '#22c55e' : 'var(--border-color)'}`,
-                    borderRadius: '4px',
-                    fontSize: '0.75rem',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.3rem',
-                    transition: 'all 0.2s'
-                  }}
-                  title="Salin seluruh isi log terminal koreksi ke clipboard"
-                >
-                  <span>{copiedLog ? '✓' : '📋'}</span>
-                  <span>{copiedLog ? 'Tersalin!' : 'Salin Log'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearLogs}
-                  style={{
-                    padding: '0.2rem 0.5rem',
-                    background: 'transparent',
-                    color: 'var(--text-muted)',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: '4px',
-                    fontSize: '0.75rem',
-                    cursor: 'pointer'
-                  }}
-                  title="Bersihkan catatan log"
-                >
-                  🗑️ Bersihkan
-                </button>
-              </>
-            )}
-          </div>
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.25rem', paddingRight: '0.3rem', userSelect: 'text' }}>
-          {corrLogs.map((lg, idx) => (
-            <div key={idx} style={{
-              color: lg.type === 'error' ? '#f87171' : lg.type === 'warn' ? '#fbbf24' : lg.type === 'success' ? '#4ade80' : '#e2e8f0',
-              lineHeight: 1.45,
-              wordBreak: 'break-all',
-              userSelect: 'text'
-            }}>
-              <span style={{ color: '#64748b', marginRight: '0.5rem' }}>[{lg.ts}]</span>
-              {lg.msg}
-            </div>
-          ))}
-          {corrLogs.length === 0 && (
-            <div style={{ color: '#475569', fontStyle: 'italic', margin: 'auto', textAlign: 'center', padding: '1rem' }}>
-              Log aktivitas koreksi akan ditampilkan di sini saat proses Audit Personil atau Pindai Core Serat Optik dijalankan.
+        <aside className="t13a-side core-side" aria-label="Detail koreksi core">
+          <h3>Detail koreksi</h3>
+          {selectedItem ? (
+            <>
+              <h2 className="core-detail-file">{selectedItem.filename}</h2>
+              <div className="t13a-hint core-detail-hint">
+                <small>Jumlah Core</small>
+                <div className="core-detail-row">
+                  <span>Terbaca</span>
+                  <strong className={selectedItem.needs_correction ? 't13a-bad' : 't13a-ok'}>
+                    {selectedItem.current_core || '-'}
+                  </strong>
+                </div>
+                <div className="core-detail-row">
+                  <span>Acuan aset</span>
+                  <strong className="t13a-ok">{selectedItem.target_core}</strong>
+                </div>
+                <div className="core-detail-meta">Jenis: {selectedItem.tipe || '-'}</div>
+              </div>
+              <p className="t13a-note core-detail-note">
+                Periksa nilai acuan sebelum mengubah isi formulir. Redaksi aman multi-kolom; nilai ditulis sebagai angka.
+              </p>
+              <div className="t13a-hint core-detail-status">
+                {selectedItem.applied
+                  ? '⚡ Berkas sudah terkoreksi pada pemindaian ini.'
+                  : selectedItem.needs_correction
+                    ? '⚠️ Berkas perlu koreksi core sebelum diproses lebih lanjut.'
+                    : '✅ Nilai core sudah sesuai acuan aset.'}
+                {selectedItem.message ? ` ${selectedItem.message}` : ''}
+              </div>
+            </>
+          ) : (
+            <div className="t13a-hint">
+              Pilih baris pada tabel atau jalankan <strong>Pindai PDF</strong> untuk melihat detail koreksi.
             </div>
           )}
-          <div ref={logEndRef} />
-        </div>
+        </aside>
       </div>
 
+      <div className="t13a-foot core-foot">
+        <small className="t13a-note">
+          {soItems.length} PDF · {neededCount} perlu koreksi
+        </small>
+        <div className="t13a-spacer" />
+        <button
+          type="button"
+          className="t13a-btn primary"
+          onClick={handleApplyCore}
+          disabled={soScanning || !scanValidForFolder || pendingCount === 0}
+          title={!scanValidForFolder ? 'Pindai ulang folder target sebelum menerapkan koreksi' : undefined}
+        >
+          {soScanning ? 'Memproses...' : `⚡ Terapkan koreksi core (${pendingCount})`}
+        </button>
+      </div>
+
+      <details className="t13a-log core-log" open>
+        <summary>
+          <span>🖥️ Window Log Koreksi &amp; Audit ({corrLogs.length})</span>
+          <small>Core Serat Optik</small>
+          <span className="t13a-spacer" />
+          {corrLogs.length > 0 && (
+            <>
+              <button
+                type="button"
+                className="t13a-btn compact"
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleCopyLogs(); }}
+                title="Salin seluruh isi log terminal koreksi ke clipboard"
+              >
+                {copiedLog ? '✓ Tersalin!' : '📋 Salin Log'}
+              </button>
+              <button
+                type="button"
+                className="t13a-btn compact"
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleClearLogs(); }}
+                title="Bersihkan catatan log"
+              >
+                🗑️ Bersihkan
+              </button>
+            </>
+          )}
+        </summary>
+        <div className="t13a-log-body">
+          <div className="t13a-log-terminal core-log-terminal">
+            {corrLogs.map((lg, idx) => (
+              <div
+                key={idx}
+                className={`t13a-log-item ${lg.type === 'error' ? 'error' : lg.type === 'warn' ? 'warn' : lg.type === 'success' ? 'success' : 'info'}`}
+              >
+                <span className="t13a-log-time">[{lg.ts}]</span>
+                {lg.msg}
+              </div>
+            ))}
+            {corrLogs.length === 0 && (
+              <div className="t13a-log-empty">
+                Log aktivitas koreksi akan ditampilkan di sini saat Pindai PDF dijalankan.
+              </div>
+            )}
+            <div ref={logEndRef} />
+          </div>
+        </div>
+      </details>
     </div>
   );
 }
-

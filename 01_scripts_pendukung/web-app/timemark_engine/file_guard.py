@@ -19,10 +19,33 @@ _LOCK_DIR = os.path.join(tempfile.gettempdir(), "sintelis_file_guard")
 
 
 def path_key(path: str) -> str:
-    """Identitas path Windows: absolut, normpath, dan normcase."""
+    """Identitas path Windows: realpath (mengurai alias 8.3/junction), normpath, normcase.
+
+    ``realpath`` menyatukan path pendek 8.3 dan panjang yang merujuk berkas
+    sama sebelum normcase, sehingga dua proses dengan bentuk alias berbeda
+    tetap berbagi satu kunci klaim. Path asli yang dipakai UI tidak diubah.
+    """
     if not path:
         return ""
-    return os.path.normcase(os.path.normpath(os.path.abspath(str(path))))
+    resolved = os.path.abspath(str(path))
+    try:
+        resolved = os.path.realpath(resolved)
+    except (OSError, ValueError):
+        pass
+    return os.path.normcase(os.path.normpath(resolved))
+
+
+def publish_no_clobber(temp_path: str, target_path: str):
+    """Publikasi atomik tanpa penggantian bila tujuan muncul di batas final.
+
+    Windows ``os.rename`` memakai MoveFileW (menolak tujuan yang sudah ada);
+    POSIX memakai ``os.link`` (EEXIST) lalu menghapus temp.
+    """
+    if os.name == "nt":
+        os.rename(temp_path, target_path)
+    else:
+        os.link(temp_path, target_path)
+        os.unlink(temp_path)
 
 
 def _lock_file_path(key: str) -> str:

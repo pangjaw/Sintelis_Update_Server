@@ -224,15 +224,15 @@ export async function extractDigitalText(arrayBuffer) {
  * @param {Function} detectFn
  * @returns {Promise<object>}
  */
-export async function processSingleFile(file, detectFn) {
+export async function processSingleFile(file, detectFn, preloadedBuffer = null) {
   const fname = file.name;
   if (!fname.toLowerCase().endsWith('.pdf')) {
     return { status: 'skip', filename: fname };
   }
 
   try {
-    const sourceFile = await readPdfFile(file);
-    const arrayBuffer = file._arrayBuffer || await sourceFile.arrayBuffer();
+    // Pakai buffer yang sudah dibaca pemanggil (hash+OCR sekali baca) bila ada.
+    const arrayBuffer = preloadedBuffer || file._arrayBuffer || await (await readPdfFile(file)).arrayBuffer();
 
     // 1. Prioritaskan ekstraksi digital text layer langsung (jauh lebih cepat & 100% akurat)
     let textCrop = '';

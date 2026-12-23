@@ -378,6 +378,39 @@ def _find_selection_file(unit_export_root, root_export_dir, unit_raw_dir, target
     return None
 
 
+def _photo_path_identity(path):
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    resolved = os.path.abspath(os.path.normpath(raw))
+    return os.path.normcase(os.path.realpath(resolved))
+
+
+def _photo_dirs_conflict(raw_dir, edited_dir):
+    """Konflik folder foto mentah vs hasil edit (alias Windows/realpath).
+
+    Tolak folder yang sama, atau folder hasil edit yang menjadi induk folder
+    foto mentah (termasuk folder periode). Subfolder 04 di dalam struktur BTP
+    lama yang sah tetap diperbolehkan.
+    """
+    raw_key = _photo_path_identity(raw_dir)
+    edited_key = _photo_path_identity(edited_dir)
+    if not raw_key or not edited_key:
+        return False
+    if raw_key == edited_key:
+        return True
+    try:
+        return os.path.commonpath([raw_key, edited_key]) == edited_key
+    except ValueError:
+        return False
+
+
+PHOTO_CONFLICT_ERROR = (
+    "Konflik: Folder foto sumber dan folder foto hasil edit menunjuk lokasi yang sama "
+    "atau hasil edit menjadi induk foto sumber. Pilih folder hasil edit lain."
+)
+
+
 def _run_pipeline_unit(
     steps_to_run,
     source_dir,
@@ -401,6 +434,13 @@ def _run_pipeline_unit(
     root_export_dir=None,
 ):
     """Jalankan rangkaian Step 1..5 untuk satu unit workspace (1 bulan penuh atau seluruh batch 1 bulan)."""
+    if _photo_dirs_conflict(unit_raw_dir, unit_edited_dir):
+        msg = f"{PHOTO_CONFLICT_ERROR} ({unit_raw_dir} vs {unit_edited_dir})"
+        with _state_lock:
+            state["running"] = False
+            state["error"] = msg
+        add_log("error", msg)
+        return False
     os.makedirs(unit_raw_dir, exist_ok=True)
     os.makedirs(unit_edited_dir, exist_ok=True)
     os.makedirs(unit_merged_out, exist_ok=True)
@@ -679,7 +719,37 @@ def _execute_inspection_task(source_dir, export_dir, merged_dir, overwrite_origi
             state["running"] = False
 
 
-def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False, activity_type="perawatan"):
+def _resolve_edited_root(raw):
+    """Lokasi manual peran 'Foto hasil edit'.
+
+    Folder pilihan dipakai langsung. Untuk kompatibilitas folder periode/
+    subfolder mode lama yang sudah berisi 04_photos_edited (atau 04_foto_edited),
+    pakai subfolder itu tanpa menulis ke folder lain.
+    """
+    path = os.path.normpath(str(raw).strip())
+    base = os.path.basename(path).lower()
+    if base in ("04_photos_edited", "04_foto_edited"):
+        return path
+    for cand in ("04_photos_edited", "04_foto_edited"):
+        child = os.path.join(path, cand)
+        if os.path.isdir(child):
+            return child
+    return path
+
+
+def _resolve_unit_edited_dir(edited_root, period_prefix, fallback):
+    """Folder foto editan per unit (root manual atau 04_photos_edited bawaan)."""
+    root = str(edited_root or "").strip()
+    if not root:
+        return fallback
+    base = os.path.normpath(root)
+    if period_prefix:
+        parts = [p for p in period_prefix.replace("\\", "/").split("/") if p]
+        return os.path.normpath(os.path.join(base, *parts))
+    return base
+
+
+def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False, activity_type="perawatan", edited_dir=None):
     from pathlib import Path
     _SKIP_EDITED["active"] = bool(skip_edited)
     with _state_lock:
@@ -720,6 +790,48 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
     ):
         raw_photos_dir = export_root
     edited_photos_dir = os.path.join(export_root, "04_photos_edited")
+    edited_root_override = _resolve_edited_root(edited_dir) if edited_dir else ""
+    if edited_root_override:
+        edited_photos_dir = edited_root_override
+
+    def _abort_photo_conflict(raw_u, edited_u):
+        msg = f"{PHOTO_CONFLICT_ERROR} ({raw_u} vs {edited_u})"
+        with _state_lock:
+            state["running"] = False
+            state["error"] = msg
+        add_log("error", msg)
+
+    def _check_unit_conflicts(prefixes):
+        for pref in prefixes:
+            m_root = os.path.join(export_root, pref)
+            raw_u = os.path.join(m_root, raw_subdir)
+            edited_u = _resolve_unit_edited_dir(edited_root_override, pref, os.path.join(m_root, "04_photos_edited"))
+            if _photo_dirs_conflict(raw_u, edited_u):
+                _abort_photo_conflict(raw_u, edited_u)
+                return False
+        return True
+
+    if _photo_dirs_conflict(raw_photos_dir, edited_photos_dir):
+        _abort_photo_conflict(raw_photos_dir, edited_photos_dir)
+        return
+
+    temp_merge_dir = None
+    actual_step5_output = merged_dir
+
+    def _prepare_output_dirs():
+        nonlocal temp_merge_dir, actual_step5_output
+        if mode == "single" and overwrite_original and "5" in steps_to_run:
+            temp_merge_dir = os.path.join(export_root, "_temp_merged")
+            if os.path.exists(temp_merge_dir):
+                try:
+                    shutil.rmtree(temp_merge_dir)
+                except Exception:
+                    pass
+            os.makedirs(temp_merge_dir, exist_ok=True)
+            actual_step5_output = temp_merge_dir
+        elif "5" in steps_to_run:
+            os.makedirs(merged_dir, exist_ok=True)
+
     sap_mapping = os.path.join(ENGINE_DIR, "sap_station_mapping.json")
     time_mapping = os.path.join(ENGINE_DIR, "asset_waktu_mapping.json")
     data_acuan = os.path.join(ENGINE_DIR, "data_acuan_tenaga_gabungan.json")
@@ -747,21 +859,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
     src_map, src_multi, src_cross = resolve_pdf_period_map(src_pdfs) if src_pdfs else ({}, False, False)
     tgt_map, tgt_multi, tgt_cross = resolve_pdf_period_map(tgt_pdfs) if tgt_pdfs else ({}, False, False)
 
-    # Backup 1x di awal jika mode overwrite_original
-    temp_merge_dir = None
-    actual_step5_output = merged_dir
-    if mode == "single" and overwrite_original and "5" in steps_to_run:
-        temp_merge_dir = os.path.join(export_root, "_temp_merged")
-        if os.path.exists(temp_merge_dir):
-            try:
-                shutil.rmtree(temp_merge_dir)
-            except Exception:
-                pass
-        os.makedirs(temp_merge_dir, exist_ok=True)
-        actual_step5_output = temp_merge_dir
-    elif "5" in steps_to_run:
-        os.makedirs(merged_dir, exist_ok=True)
-
+    # Backup 1x di awal jika mode overwrite_original (dibuat setelah validasi konflik unit).
     try:
         has_custom_sched = bool(custom_schedule_file and os.path.isfile(custom_schedule_file))
         existing_workspaces = [] if has_custom_sched else discover_period_workspaces(Path(export_root), raw_subdir)
@@ -793,11 +891,15 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                 unit_prefs = [pr for pr, _ in existing_workspaces]
                 kind_msg = "Tahun/Bulan" if any("/" in pr for pr in unit_prefs) else "Per Bulan"
                 add_log("info", f"📅 Menjalankan pemrosesan folder periode ({kind_msg}): {', '.join(unit_prefs)}")
+                if not _check_unit_conflicts(unit_prefs):
+                    return
+                _prepare_output_dirs()
                 for idx_u, pref in enumerate(unit_prefs):
                     m_root = os.path.join(export_root, pref)
                     ok = _run_pipeline_unit(
                         steps_to_run, source_dir, target_dir,
-                        m_root, os.path.join(m_root, raw_subdir), os.path.join(m_root, "04_photos_edited"),
+                        m_root, os.path.join(m_root, raw_subdir),
+                        _resolve_unit_edited_dir(edited_root_override, pref, os.path.join(m_root, "04_photos_edited")),
                         os.path.join(actual_step5_output, pref),
                         mode, overwrite_original, detector, split_multi_asset, include_time, None,
                         sap_mapping, time_mapping, data_acuan,
@@ -813,11 +915,16 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                 add_log("info", f"📅 Mode Lintas Periode: Step 1 -> [{', '.join(src_prefs)}], Step 1.5-5 -> [{', '.join(tgt_prefs)}]")
                 total_units = len(src_prefs) + len(tgt_prefs)
                 other_steps = [s for s in steps_to_run if s != "1"]
+                check_prefs = list(src_prefs) + (list(tgt_prefs) if other_steps else [])
+                if not _check_unit_conflicts(check_prefs):
+                    return
+                _prepare_output_dirs()
                 for idx_u, pref in enumerate(src_prefs):
                     m_root = os.path.join(export_root, pref)
                     ok = _run_pipeline_unit(
                         ["1"], source_dir, target_dir,
-                        m_root, os.path.join(m_root, raw_subdir), os.path.join(m_root, "04_photos_edited"),
+                        m_root, os.path.join(m_root, raw_subdir),
+                        _resolve_unit_edited_dir(edited_root_override, pref, os.path.join(m_root, "04_photos_edited")),
                         os.path.join(actual_step5_output, pref),
                         mode, overwrite_original, detector, split_multi_asset, include_time, None,
                         sap_mapping, time_mapping, data_acuan,
@@ -833,7 +940,8 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                         m_root = os.path.join(export_root, pref)
                         ok = _run_pipeline_unit(
                             other_steps, source_dir, target_dir,
-                            m_root, os.path.join(m_root, raw_subdir), os.path.join(m_root, "04_photos_edited"),
+                            m_root, os.path.join(m_root, raw_subdir),
+                            _resolve_unit_edited_dir(edited_root_override, pref, os.path.join(m_root, "04_photos_edited")),
                             os.path.join(actual_step5_output, pref),
                             mode, overwrite_original, detector, split_multi_asset, include_time, None,
                             sap_mapping, time_mapping, data_acuan,
@@ -848,11 +956,15 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                 unit_prefs = pdf_only_periods or [pr for pr, _ in existing_workspaces]
                 is_cross = src_cross or tgt_cross or any("/" in pr for pr in unit_prefs)
                 add_log("info", f"📅 Terdeteksi banyak tanggal ({'Tahun -> Bulan' if is_cross else 'Per Bulan'}): {', '.join(unit_prefs)}")
+                if not _check_unit_conflicts(unit_prefs):
+                    return
+                _prepare_output_dirs()
                 for idx_u, pref in enumerate(unit_prefs):
                     m_root = os.path.join(export_root, pref)
                     ok = _run_pipeline_unit(
                         steps_to_run, source_dir, target_dir,
-                        m_root, os.path.join(m_root, raw_subdir), os.path.join(m_root, "04_photos_edited"),
+                        m_root, os.path.join(m_root, raw_subdir),
+                        _resolve_unit_edited_dir(edited_root_override, pref, os.path.join(m_root, "04_photos_edited")),
                         os.path.join(actual_step5_output, pref),
                         mode, overwrite_original, detector, split_multi_asset, include_time, None,
                         sap_mapping, time_mapping, data_acuan,
@@ -864,6 +976,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
                     if not ok:
                         return
         else:
+            _prepare_output_dirs()
             ok = _run_pipeline_unit(
                 steps_to_run, source_dir, target_dir,
                 export_root, raw_photos_dir, edited_photos_dir,
@@ -918,7 +1031,7 @@ def _execute_pipeline_task(source_dir, target_dir, export_dir, merged_dir, selec
         with _state_lock:
             state["running"] = False
 
-def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None, selected_steps=None, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False, activity_type=None):
+def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None, selected_steps=None, mode="dual", overwrite_original=False, detector="paddle_ocr", split_multi_asset=False, include_time=True, custom_schedule_file=None, skip_edited=False, activity_type=None, edited_dir=None):
     steps_list = selected_steps if isinstance(selected_steps, list) else ["1", "1.5", "2", "3", "4", "5"]
     activity_norm = "perawatan" if activity_type is None else str(activity_type).strip().lower()
     if not activity_norm:
@@ -948,7 +1061,7 @@ def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None
             export_dir = os.path.join(default_base, "03_export_foto")
         t = threading.Thread(
             target=_execute_pipeline_task,
-            args=(source_dir, target_dir, export_dir, merged_dir, steps_list, mode, overwrite, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited, activity_norm),
+            args=(source_dir, target_dir, export_dir, merged_dir, steps_list, mode, overwrite, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited, activity_norm, edited_dir),
             daemon=True
         )
         t.start()
@@ -975,10 +1088,79 @@ def start_pipeline(source_dir, target_dir=None, export_dir=None, merged_dir=None
         export_dir = os.path.join(default_base, "03_export_foto")
     if not merged_dir:
         merged_dir = os.path.join(default_base, "05_pdf_merged")
+    if edited_dir and os.path.exists(edited_dir) and not os.path.isdir(edited_dir):
+        return {"ok": False, "error": f"Folder foto hasil edit tidak valid: {edited_dir}"}
+
+    # Tolak bentrok foto mentah (03) dan hasil edit (04), termasuk alias Windows/realpath
+    # dan folder hasil edit yang menjadi induk foto mentah. Pemeriksaan sudah keluar di atas.
+    def _photo_key(path_value):
+        raw_path = str(path_value or "").strip()
+        if not raw_path:
+            return ""
+        resolved = os.path.abspath(os.path.normpath(raw_path))
+        return os.path.normcase(os.path.realpath(resolved))
+
+    def _photo_conflict(raw_dir, edited_dir_value):
+        raw_key = _photo_key(raw_dir)
+        edited_key = _photo_key(edited_dir_value)
+        if not raw_key or not edited_key:
+            return False
+        if raw_key == edited_key:
+            return True
+        try:
+            return os.path.commonpath([raw_key, edited_key]) == edited_key
+        except ValueError:
+            return False
+
+    export_norm = os.path.normpath(str(export_dir).strip())
+    export_bname = os.path.basename(export_norm).lower()
+    if export_bname in ("03_export_foto", "03_photos_export"):
+        raw_subdir = os.path.basename(export_norm)
+        export_root = os.path.dirname(export_norm)
+    elif export_bname in ("04_photos_edited", "04_foto_edited"):
+        export_root = os.path.dirname(export_norm)
+        raw_subdir = "03_export_foto"
+    else:
+        export_root = export_norm
+        if os.path.isdir(os.path.join(export_root, "03_photos_export")) and not os.path.isdir(os.path.join(export_root, "03_export_foto")):
+            raw_subdir = "03_photos_export"
+        else:
+            raw_subdir = "03_export_foto"
+    raw_check_dir = os.path.join(export_root, raw_subdir)
+    try:
+        if not os.path.isdir(raw_check_dir) and os.path.isdir(export_root) and any(
+            os.path.isdir(os.path.join(export_root, d)) and d.upper().startswith("BTP")
+            for d in os.listdir(export_root) if os.path.isdir(os.path.join(export_root, d))
+        ):
+            raw_check_dir = export_root
+    except OSError:
+        pass
+    if edited_dir:
+        edited_check_dir = os.path.normpath(str(edited_dir).strip())
+        edited_base = os.path.basename(edited_check_dir).lower()
+        if edited_base not in ("04_photos_edited", "04_foto_edited"):
+            for cand in ("04_photos_edited", "04_foto_edited"):
+                child = os.path.join(edited_check_dir, cand)
+                if os.path.isdir(child):
+                    edited_check_dir = child
+                    break
+    else:
+        edited_check_dir = os.path.join(export_root, "04_photos_edited")
+    if _photo_conflict(raw_check_dir, edited_check_dir):
+        return {
+            "ok": False,
+            "error": (
+                "Konflik: Folder foto sumber dan folder foto hasil edit menunjuk lokasi yang sama "
+                "atau hasil edit menjadi induk foto sumber. Pilih folder hasil edit lain."
+            ),
+        }
+
+    # Normalisasi batas: hanya boolean true dan hanya mode 1 folder.
+    overwrite = overwrite_original is True and mode == "single"
 
     t = threading.Thread(
         target=_execute_pipeline_task,
-        args=(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode, overwrite_original, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited, activity_norm),
+        args=(source_dir, target_dir, export_dir, merged_dir, selected_steps, mode, overwrite, detector, split_multi_asset, include_time, custom_schedule_file, skip_edited, activity_norm, edited_dir),
         daemon=True
     )
     t.start()

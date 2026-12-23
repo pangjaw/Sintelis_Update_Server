@@ -31,6 +31,7 @@ import openpyxl
 from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
 from datetime import datetime
 import argparse
+from contextlib import ExitStack
 
 from export_pdf_foto import (
     extract_station_from_description, load_sap_mapping, SAP_MAPPING_PATH,
@@ -51,6 +52,7 @@ except ImportError:
     extract_missing_no_sc = None
     get_roster_sets = None
 from date_changer_engine import _get_date_cell_bounds, _get_date_font
+from file_guard import claim as guard_claim, path_key as guard_path_key, publish_no_clobber
 from selection_filter import load_excluded, is_selected, asset_key
 
 
@@ -846,7 +848,20 @@ def load_excluded_photos(manifest_path, photos_dir: Path) -> set[Path]:
     return excluded
 
 
-def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
+def process_pdf(*args, **kwargs):
+    """Entrypoint publikasi dengan klaim sumber sebelum pembacaan sampai selesai.
+
+    Menjaga kompatibilitas penuh dengan pemanggil CLI/API ``process_pdf``;
+    tanda tangan asli tersedia lewat ``__wrapped__``.
+    """
+    pdf_path = args[0] if args else kwargs["pdf_path"]
+    with guard_claim(str(pdf_path), owner=f"merge-src-{os.getpid()}") as acquired:
+        if not acquired:
+            return f"skipped: {pdf_path.name} sedang ditulis pekerjaan lain"
+        return _process_pdf_impl(*args, **kwargs)
+
+
+def _process_pdf_impl(pdf_path: Path, photos_dir: Path, output_dir: Path,
                  input_root: Path | None = None,
                  sap_mapping: dict | None = None,
                  schedule_map: dict | None = None,
@@ -1294,23 +1309,44 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
     
     ensure_dir(out_pdf_path.parent)
     
-    if os.environ.get("OVERWRITE", "1") == "0" and out_pdf_path.exists():
-        doc.close()
-        return f"skipped: {out_pdf_path.name} sudah ada (overwrite=off)"
-    
-    try:
-        doc.save(str(out_pdf_path), garbage=4, deflate=True, clean=True)
-    except Exception as save_err:
+    overwrite = os.environ.get("OVERWRITE", "1") != "0"
+    temp_out = None
+    # Klaim sumber dipegang sejak pembacaan oleh process_pdf; hindari klaim
+    # ganda bila tujuan identical dengan sumber (timpa eksplisit). Untuk tujuan
+    # berbeda, klaim dipegang dari pengecekan OVERWRITE=0 sampai publikasi
+    # akhir agar dua proses (termasuk alias 8.3 vs path panjang) tidak menulis
+    # bersamaan.
+    with ExitStack() as dest_stack:
+        if guard_path_key(str(out_pdf_path)) != guard_path_key(str(pdf_path)):
+            if not dest_stack.enter_context(guard_claim(str(out_pdf_path), owner=f"merge-{os.getpid()}")):
+                doc.close()
+                return f"skipped: {out_pdf_path.name} sedang ditulis pekerjaan lain"
+        if not overwrite and out_pdf_path.exists():
+            doc.close()
+            return f"skipped: {out_pdf_path.name} sudah ada (overwrite=off)"
         try:
-            temp_out = out_pdf_path.with_name(f"{out_pdf_path.stem}_tmp_{os.getpid()}{out_pdf_path.suffix}")
+            temp_out = out_pdf_path.with_name(
+                f".{out_pdf_path.stem}_tmp_{os.getpid()}_{os.urandom(4).hex()}{out_pdf_path.suffix}"
+            )
             doc.save(str(temp_out), garbage=4, deflate=True, clean=True)
             doc.close()
-            temp_out.replace(out_pdf_path)
-        except Exception:
-            doc.close()
+            if overwrite:
+                os.replace(temp_out, out_pdf_path)
+            else:
+                publish_no_clobber(str(temp_out), str(out_pdf_path))
+            temp_out = None
+        except Exception as save_err:
+            try:
+                doc.close()
+            except Exception:
+                pass
             return f"failed: cannot save {out_pdf_path.name} (file may be open in viewer/browser): {save_err}"
-    else:
-        doc.close()
+        finally:
+            if temp_out is not None and temp_out.exists():
+                try:
+                    temp_out.unlink()
+                except OSError:
+                    pass
 
     _log(f"  ├── PDF Baru : {out_pdf_path.name} ({len(entry_list)} aset)")
 
@@ -1328,7 +1364,8 @@ def process_pdf(pdf_path: Path, photos_dir: Path, output_dir: Path,
 
     return "ok"
 
-    return "ok"
+
+process_pdf.__wrapped__ = _process_pdf_impl
 
 
 # ── Auto-export Gagal & Fallback ──

@@ -1,6 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 
-export default function EmployeeManagerPanel() {
+function employeeKey(kind, index) {
+  return `${kind}:${index}`;
+}
+
+export default function EmployeeManagerPanel({ onSubTabChange }) {
   const [presets, setPresets] = useState([]);
   const [activePresetId, setActivePresetId] = useState('');
   const [resor, setResor] = useState({ nama: '', nipp: '', no_sc: '' });
@@ -10,6 +14,8 @@ export default function EmployeeManagerPanel() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedEmployee, setSelectedEmployee] = useState(null);
 
   // Load employee data from backend
   const fetchEmployeeData = async () => {
@@ -28,6 +34,7 @@ export default function EmployeeManagerPanel() {
           setKaurList(data.daftar_pegawai.kaur || []);
           setPncList(data.daftar_pegawai.pnc || []);
         }
+        setSelectedEmployee({ kind: 'resor', index: 0 });
       } else {
         setFeedback({ type: 'error', text: 'Gagal memuat data profil pegawai dari server.' });
       }
@@ -50,46 +57,144 @@ export default function EmployeeManagerPanel() {
       setResor(selected.data.resor || { nama: '', nipp: '', no_sc: '' });
       setKaurList(selected.data.kaur || []);
       setPncList(selected.data.pnc || []);
-      setFeedback({ type: 'info', text: `Preset "${selected.name}" dimuat. Klik "Simpan ke Profil Aktif" untuk mengaktifkan.` });
+      setSelectedEmployee({ kind: 'resor', index: 0 });
+      setFeedback({ type: 'info', text: `Preset "${selected.name}" dimuat. Klik "Simpan data" untuk mengaktifkan.` });
     }
   };
 
-  // Add new PNC row
-  const handleAddPnc = () => {
-    setPncList(prev => [...prev, { nama: '', nipp: '', no_sc: '' }]);
-  };
-
-  // Remove PNC row
-  const handleRemovePnc = (index) => {
-    setPncList(prev => prev.filter((_, i) => i !== index));
-  };
-
-  // Update PNC row
-  const handlePncChange = (index, field, value) => {
-    setPncList(prev => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], [field]: value };
-      return updated;
+  // Daftar gabungan KUPT/KAUR/PNC untuk tabel dan detail
+  const allEmployees = useMemo(() => {
+    const list = [];
+    list.push({
+      key: employeeKey('resor', 0),
+      kind: 'resor',
+      index: 0,
+      data: resor || {},
+      jabatan: (resor && (resor.jabatan || 'KUPT')) || 'KUPT',
+      tim: (resor && resor.tim) || '—'
     });
-  };
-
-  // Add new KAUR row
-  const handleAddKaur = () => {
-    setKaurList(prev => [...prev, { nama: '', nipp: '', no_sc: '' }]);
-  };
-
-  // Remove KAUR row
-  const handleRemoveKaur = (index) => {
-    setKaurList(prev => prev.filter((_, i) => i !== index));
-  };
-
-  // Update KAUR row
-  const handleKaurChange = (index, field, value) => {
-    setKaurList(prev => {
-      const updated = [...prev];
-      updated[index] = { ...updated[index], [field]: value };
-      return updated;
+    (Array.isArray(kaurList) ? kaurList : []).forEach((k, idx) => {
+      list.push({
+        key: employeeKey('kaur', idx),
+        kind: 'kaur',
+        index: idx,
+        data: k || {},
+        jabatan: (k && (k.jabatan || 'KAUR')) || 'KAUR',
+        tim: (k && k.tim) || '—'
+      });
     });
+    (Array.isArray(pncList) ? pncList : []).forEach((p, idx) => {
+      list.push({
+        key: employeeKey('pnc', idx),
+        kind: 'pnc',
+        index: idx,
+        data: p || {},
+        jabatan: (p && (p.jabatan || 'PNC')) || 'PNC',
+        tim: (p && p.tim) || '—'
+      });
+    });
+    return list;
+  }, [resor, kaurList, pncList]);
+
+  const filteredEmployees = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return allEmployees;
+    return allEmployees.filter((e) => {
+      const d = e.data || {};
+      return `${d.nama || ''} ${d.nipp || ''} ${d.no_sc || ''} ${e.jabatan || ''} ${e.tim || ''}`.toLowerCase().includes(q);
+    });
+  }, [allEmployees, searchQuery]);
+
+  const selectedEntry = useMemo(() => {
+    if (selectedEmployee) {
+      const hit = allEmployees.find(
+        (e) => e.kind === selectedEmployee.kind && e.index === selectedEmployee.index
+      );
+      if (hit) return hit;
+    }
+    return allEmployees[0] || null;
+  }, [allEmployees, selectedEmployee]);
+
+  const selectRow = (entry) => {
+    setSelectedEmployee({ kind: entry.kind, index: entry.index });
+  };
+
+  // Update field pegawai terpilih; perubahan Jabatan KAUR/PNC memindahkan daftar.
+  const updateSelected = (field, value) => {
+    if (!selectedEntry) return;
+    const { kind, index } = selectedEntry;
+    if (field === 'jabatan' && kind !== 'resor' && (value === 'KAUR' || value === 'PNC')) {
+      const targetKind = value === 'KAUR' ? 'kaur' : 'pnc';
+      if (targetKind !== kind) {
+        const sourceList = kind === 'kaur' ? kaurList : pncList;
+        const item = { ...sourceList[index], jabatan: value };
+        const nextSource = sourceList.filter((_, i) => i !== index);
+        if (kind === 'kaur') {
+          setKaurList(nextSource);
+          const newIndex = pncList.length;
+          setPncList((prev) => [...prev, item]);
+          setSelectedEmployee({ kind: 'pnc', index: newIndex });
+        } else {
+          setPncList(nextSource);
+          const newIndex = kaurList.length;
+          setKaurList((prev) => [...prev, item]);
+          setSelectedEmployee({ kind: 'kaur', index: newIndex });
+        }
+        return;
+      }
+    }
+    if (kind === 'resor') {
+      setResor((prev) => ({ ...prev, [field]: value }));
+    } else if (kind === 'kaur') {
+      setKaurList((prev) => prev.map((x, i) => (i === index ? { ...x, [field]: value } : x)));
+    } else {
+      setPncList((prev) => prev.map((x, i) => (i === index ? { ...x, [field]: value } : x)));
+    }
+  };
+
+  const handleAddPegawai = () => {
+    const newIndex = pncList.length;
+    setPncList((prev) => [...prev, { nama: '', nipp: '', no_sc: '', jabatan: 'PNC', tim: 'Tim 1', ttd: '' }]);
+    setSelectedEmployee({ kind: 'pnc', index: newIndex });
+    setFeedback({ type: 'info', text: 'Pegawai baru ditambahkan. Lengkapi detail lalu klik "Simpan data".' });
+  };
+
+  const handleRemoveSelected = () => {
+    if (!selectedEntry) return;
+    if (selectedEntry.kind === 'resor') {
+      setFeedback({ type: 'error', text: 'KUPT/Resor tidak dapat dihapus. Ubah datanya melalui detail pegawai.' });
+      return;
+    }
+    const { kind, index } = selectedEntry;
+    if (kind === 'kaur') setKaurList((prev) => prev.filter((_, i) => i !== index));
+    else setPncList((prev) => prev.filter((_, i) => i !== index));
+    setSelectedEmployee(null);
+    setFeedback({ type: 'info', text: 'Pegawai dihapus dari daftar. Klik "Simpan data" untuk menyimpan perubahan.' });
+  };
+
+  const handlePickSignature = async () => {
+    if (!selectedEntry) return;
+    try {
+      const res = await fetch('/api/select-file', { method: 'POST' });
+      const data = await res.json();
+      if (data && data.path) {
+        updateSelected('ttd', data.path);
+        setFeedback({ type: 'info', text: `Tanda tangan dipilih: ${data.path}` });
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: 'Gagal memilih tanda tangan: ' + err.message });
+    }
+  };
+
+  const validateEmployees = () => {
+    if (!String(resor.nama || '').trim()) return 'Nama KUPT/Resor wajib diisi.';
+    for (let i = 0; i < kaurList.length; i += 1) {
+      if (!String(kaurList[i]?.nama || '').trim()) return `Nama KAUR baris ${i + 1} wajib diisi.`;
+    }
+    for (let i = 0; i < pncList.length; i += 1) {
+      if (!String(pncList[i]?.nama || '').trim()) return `Nama PNC baris ${i + 1} wajib diisi.`;
+    }
+    return '';
   };
 
   // Save current changes to the active/opened preset
@@ -101,6 +206,11 @@ export default function EmployeeManagerPanel() {
     const presetIndex = presets.findIndex(p => p.id === activePresetId);
     if (presetIndex === -1) {
       alert('Preset tidak ditemukan dalam daftar.');
+      return;
+    }
+    const validationError = validateEmployees();
+    if (validationError) {
+      setFeedback({ type: 'error', text: validationError });
       return;
     }
 
@@ -157,6 +267,11 @@ export default function EmployeeManagerPanel() {
 
   // Save current profile to backend
   const handleSaveActive = async () => {
+    const validationError = validateEmployees();
+    if (validationError) {
+      setFeedback({ type: 'error', text: validationError });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
@@ -205,6 +320,11 @@ export default function EmployeeManagerPanel() {
 
   // Create new preset
   const handleSaveNewPreset = async () => {
+    const validationError = validateEmployees();
+    if (validationError) {
+      setFeedback({ type: 'error', text: validationError });
+      return;
+    }
     const name = prompt('Masukkan nama preset baru (contoh: Reguler Shift Pagi, Roster 2026):');
     if (!name || !name.trim()) return;
 
@@ -292,6 +412,7 @@ export default function EmployeeManagerPanel() {
             setResor(activeObj.data.resor || { nama: '', nipp: '', no_sc: '' });
             setKaurList(activeObj.data.kaur || []);
             setPncList(activeObj.data.pnc || []);
+            setSelectedEmployee({ kind: 'resor', index: 0 });
           }
         }
         setFeedback({
@@ -313,283 +434,256 @@ export default function EmployeeManagerPanel() {
     }
   };
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: '100%', width: '100%', overflowY: 'auto', paddingRight: '0.5rem' }}>
-      
-      {/* Header Panel */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem 1.25rem', width: '100%' }}>
-        <div>
-          <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span>👥</span> Manajemen Profil Pegawai & Roster Dinasan
-          </h3>
-          <p style={{ fontSize: '0.825rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0' }}>
-            Tersimpan aman & permanen di AppData pengguna. Data otomatis dipakai untuk Koreksi Personil PDF, Tablo, dan Jadwal Dinasan.
-          </p>
-        </div>
+  const detailData = selectedEntry?.data || {};
+  const detailKind = selectedEntry?.kind || 'resor';
+  const detailJabatan = detailKind === 'resor'
+    ? (detailData.jabatan || 'KUPT')
+    : (detailKind === 'kaur'
+      ? (detailData.jabatan === 'PNC' ? 'PNC' : 'KAUR')
+      : (detailData.jabatan === 'KAUR' ? 'KAUR' : 'PNC'));
+  const detailTim = detailData.tim || '';
 
-        {/* Preset Selector & Action Buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-          <label style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>Pilih Preset:</label>
-          <select
-            value={activePresetId}
-            onChange={(e) => handleSelectPreset(e.target.value)}
-            style={{ padding: '0.45rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem', minWidth: '150px' }}
-          >
-            {presets.map(p => (
-              <option key={p.id} value={p.id}>{p.name}</option>
-            ))}
-          </select>
-          <button
-            onClick={handleSaveCurrentPreset}
-            disabled={saving || !activePresetId}
-            title="Simpan perubahan langsung ke preset yang sedang dibuka ini"
-            style={{ padding: '0.45rem 0.85rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-          >
-            <span>💾</span> Simpan Preset Ini
-          </button>
-          <button
-            onClick={handleSaveNewPreset}
-            disabled={saving}
-            title="Simpan data saat ini sebagai preset baru dengan nama berbeda"
-            style={{ padding: '0.45rem 0.85rem', background: 'var(--bg-card-hover)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 500 }}
-          >
-            + Preset Baru
-          </button>
-          <button
-            onClick={handleExportPresets}
-            disabled={saving || loading}
-            title="Ekspor seluruh preset ke berkas JSON untuk cadangan"
-            style={{ padding: '0.45rem 0.85rem', background: 'rgba(59, 130, 246, 0.12)', color: '#60A5FA', border: '1px solid rgba(59, 130, 246, 0.35)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-          >
-            <span>📤</span> Cadangkan
-          </button>
-          <button
-            onClick={handleImportPresets}
-            disabled={saving || loading}
-            title="Pulihkan preset dari berkas JSON cadangan"
-            style={{ padding: '0.45rem 0.85rem', background: 'rgba(16, 185, 129, 0.12)', color: '#34D399', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.35rem' }}
-          >
-            <span>📥</span> Pulihkan
-          </button>
-        </div>
+  return (
+    <div className="t13c-page" data-panel="users">
+      <div className="t13c-toolbar">
+        <button type="button" className="t13c-btn primary" onClick={handleAddPegawai} disabled={saving}>
+          + Tambah pegawai
+        </button>
+        <input
+          type="search"
+          className="t13c-search t13c-grow"
+          aria-label="Cari pegawai"
+          placeholder="Cari di tabel..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
+        <span className="t13c-spacer" />
+        <span className="t13c-note">{allEmployees.length} pegawai</span>
       </div>
 
       {feedback && (
-        <div style={{
-          padding: '0.75rem 1rem',
-          borderRadius: '6px',
-          fontSize: '0.85rem',
-          background: feedback.type === 'success' ? '#14532d' : feedback.type === 'error' ? '#7f1d1d' : '#1e3a5f',
-          color: feedback.type === 'success' ? '#86efac' : feedback.type === 'error' ? '#fca5a5' : '#93c5fd',
-          border: `1px solid ${feedback.type === 'success' ? '#22c55e' : feedback.type === 'error' ? '#ef4444' : '#3b82f6'}`
-        }}>
+        <div className={`t13c-banner ${feedback.type === 'success' ? 'success' : feedback.type === 'error' ? 'error' : 'info'}`} role="status">
           {feedback.text}
         </div>
       )}
 
-      {/* Grid: KUPT Resor & KAUR */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem' }}>
-        
-        {/* KUPT Resor */}
-        <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem' }}>
-          <h4 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.85rem' }}>
-            🏢 KUPT Resor Sintel
-          </h4>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-            <div>
-              <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.25rem' }}>Nama Lengkap & Gelar</label>
-              <input
-                type="text"
-                value={resor.nama || ''}
-                onChange={e => setResor(prev => ({ ...prev, nama: e.target.value }))}
-                placeholder="Contoh: S. SLAMET RIYADI"
-                style={{ width: '100%', padding: '0.5rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem' }}
-              />
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
-              <div>
-                <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.25rem' }}>NIPP</label>
-                <input
-                  type="text"
-                  value={resor.nipp || ''}
-                  onChange={e => setResor(prev => ({ ...prev, nipp: e.target.value }))}
-                  placeholder="Contoh: 54321"
-                  style={{ width: '100%', padding: '0.5rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem' }}
-                />
-              </div>
-              <div>
-                <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.25rem' }}>Nomor SC (Kompetensi)</label>
-                <input
-                  type="text"
-                  value={resor.no_sc || ''}
-                  onChange={e => setResor(prev => ({ ...prev, no_sc: e.target.value }))}
-                  placeholder="Contoh: PRP.12345.67890"
-                  style={{ width: '100%', padding: '0.5rem 0.75rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '0.85rem' }}
-                />
-              </div>
-            </div>
+      <div className="t13c-split">
+        <section className="t13c-center" aria-label="Daftar pegawai">
+          <div className="t13c-table-wrap">
+            <table className="t13c-table" aria-label="Tabel data pegawai">
+              <thead>
+                <tr>
+                  <th>Nama</th>
+                  <th>Jabatan</th>
+                  <th>Tim</th>
+                  <th aria-label="Edit" />
+                </tr>
+              </thead>
+              <tbody>
+                {filteredEmployees.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="t13c-empty">
+                      {loading ? 'Memuat data pegawai…' : 'Tidak ada pegawai yang cocok dengan pencarian.'}
+                    </td>
+                  </tr>
+                ) : (
+                  filteredEmployees.map((entry) => {
+                    const isSel = selectedEntry && selectedEntry.key === entry.key;
+                    return (
+                      <tr
+                        key={entry.key}
+                        className={isSel ? 'selected' : ''}
+                        aria-selected={isSel}
+                        onClick={() => selectRow(entry)}
+                      >
+                        <td title={entry.data.nama || ''}>{entry.data.nama || '(belum diisi)'}</td>
+                        <td>{entry.jabatan}</td>
+                        <td>{entry.tim}</td>
+                        <td>
+                          <button
+                            type="button"
+                            className="t13c-btn compact"
+                            aria-label={`Edit ${entry.data.nama || 'pegawai'}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectRow(entry);
+                            }}
+                          >
+                            Edit
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
           </div>
-        </div>
+        </section>
 
-        {/* KAUR Preventif & Perbaikan */}
-        <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.85rem' }}>
-            <h4 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-              🛡️ Kepala Urusan (KAUR)
-            </h4>
-            <button
-              onClick={handleAddKaur}
-              style={{ padding: '0.3rem 0.65rem', background: 'var(--bg-secondary)', color: 'var(--accent)', border: '1px solid var(--accent)', borderRadius: '5px', cursor: 'pointer', fontSize: '0.75rem', fontWeight: 500 }}
-            >
-              + Tambah KAUR
-            </button>
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', maxHeight: '180px', overflowY: 'auto' }}>
-            {kaurList.map((k, idx) => (
-              <div key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+        <aside className="t13c-side" aria-label="Detail pegawai">
+          <h3>Detail pegawai</h3>
+          {selectedEntry ? (
+            <>
+              <div className="t13c-field">
+                <label htmlFor="t13c-emp-nama">Nama</label>
                 <input
+                  id="t13c-emp-nama"
                   type="text"
-                  placeholder="Nama KAUR (Preventif / Perbaikan)"
-                  value={k.nama || ''}
-                  onChange={e => handleKaurChange(idx, 'nama', e.target.value)}
-                  style={{ flex: 2, padding: '0.45rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
+                  value={detailData.nama || ''}
+                  placeholder="Nama lengkap pegawai"
+                  onChange={(e) => updateSelected('nama', e.target.value)}
                 />
-                <input
-                  type="text"
-                  placeholder="NIPP"
-                  value={k.nipp || ''}
-                  onChange={e => handleKaurChange(idx, 'nipp', e.target.value)}
-                  style={{ flex: 1, padding: '0.45rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
-                />
-                <input
-                  type="text"
-                  placeholder="No. SC"
-                  value={k.no_sc || ''}
-                  onChange={e => handleKaurChange(idx, 'no_sc', e.target.value)}
-                  style={{ flex: 1.5, padding: '0.45rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
-                />
-                <button
-                  onClick={() => handleRemoveKaur(idx)}
-                  style={{ padding: '0.45rem 0.65rem', background: '#7f1d1d', color: '#fca5a5', border: 'none', borderRadius: '5px', cursor: 'pointer', fontSize: '0.8rem' }}
-                  title="Hapus baris KAUR"
+              </div>
+              <div className="t13c-grid2">
+                <div className="t13c-field">
+                  <label htmlFor="t13c-emp-nipp">NIPP</label>
+                  <input
+                    id="t13c-emp-nipp"
+                    type="text"
+                    value={detailData.nipp || ''}
+                    placeholder="NIPP"
+                    onChange={(e) => updateSelected('nipp', e.target.value)}
+                  />
+                </div>
+                <div className="t13c-field">
+                  <label htmlFor="t13c-emp-sc">No. SC</label>
+                  <input
+                    id="t13c-emp-sc"
+                    type="text"
+                    value={detailData.no_sc || ''}
+                    placeholder="No. SC"
+                    onChange={(e) => updateSelected('no_sc', e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="t13c-field">
+                <label htmlFor="t13c-emp-jabatan">Jabatan</label>
+                {detailKind === 'resor' ? (
+                  <select id="t13c-emp-jabatan" value={detailJabatan} disabled>
+                    <option value={detailJabatan}>{detailJabatan}</option>
+                  </select>
+                ) : (
+                  <select
+                    id="t13c-emp-jabatan"
+                    value={detailJabatan}
+                    onChange={(e) => updateSelected('jabatan', e.target.value)}
+                  >
+                    <option value="KAUR">KAUR</option>
+                    <option value="PNC">PNC</option>
+                  </select>
+                )}
+              </div>
+              <div className="t13c-field">
+                <label htmlFor="t13c-emp-tim">Tim</label>
+                <select
+                  id="t13c-emp-tim"
+                  value={detailTim}
+                  disabled={detailKind === 'resor'}
+                  onChange={(e) => updateSelected('tim', e.target.value)}
                 >
-                  ✕
+                  <option value="">—</option>
+                  <option value="Tim 1">Tim 1</option>
+                  <option value="Tim 2">Tim 2</option>
+                  <option value="Tim 3">Tim 3</option>
+                </select>
+              </div>
+              <div className="t13c-field">
+                <span>Tanda tangan</span>
+                <div className="t13c-signature" title={detailData.ttd || ''}>
+                  {detailData.ttd || 'Belum ada berkas tanda tangan'}
+                </div>
+                <button type="button" className="t13c-btn compact" onClick={handlePickSignature}>
+                  Pilih tanda tangan
                 </button>
               </div>
-            ))}
-          </div>
-        </div>
-      </div>
 
-      {/* Tabel Teknisi PNC */}
-      <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-          <div>
-            <h4 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0 }}>
-              🔧 Daftar Teknisi Pemeliharaan (PNC)
-            </h4>
-            <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0' }}>
-              Teknisi yang melaksanakan pekerjaan di lapangan (Tim 1 dan Tim 2).
-            </p>
-          </div>
-          <button
-            onClick={handleAddPnc}
-            style={{ padding: '0.4rem 0.85rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontSize: '0.825rem', fontWeight: 500 }}
-          >
-            + Tambah Teknisi PNC
-          </button>
-        </div>
-
-        <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
-            <thead>
-              <tr style={{ background: 'var(--bg-secondary)', color: 'var(--text-secondary)', textAlign: 'left', borderBottom: '1px solid var(--border-color)' }}>
-                <th style={{ padding: '0.6rem 0.75rem', width: '40px' }}>No</th>
-                <th style={{ padding: '0.6rem 0.75rem' }}>Nama Lengkap Teknisi</th>
-                <th style={{ padding: '0.6rem 0.75rem', width: '160px' }}>NIPP</th>
-                <th style={{ padding: '0.6rem 0.75rem', width: '220px' }}>Nomor Sertifikat (SC)</th>
-                <th style={{ padding: '0.6rem 0.75rem', width: '60px', textAlign: 'center' }}>Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pncList.map((p, idx) => (
-                <tr key={idx} style={{ borderBottom: '1px solid var(--border-color)' }}>
-                  <td style={{ padding: '0.6rem 0.75rem', color: 'var(--text-secondary)' }}>{idx + 1}</td>
-                  <td style={{ padding: '0.6rem 0.75rem' }}>
-                    <input
-                      type="text"
-                      value={p.nama || ''}
-                      onChange={e => handlePncChange(idx, 'nama', e.target.value)}
-                      placeholder="Nama teknisi..."
-                      style={{ width: '100%', padding: '0.4rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
-                    />
-                  </td>
-                  <td style={{ padding: '0.6rem 0.75rem' }}>
-                    <input
-                      type="text"
-                      value={p.nipp || ''}
-                      onChange={e => handlePncChange(idx, 'nipp', e.target.value)}
-                      placeholder="NIPP..."
-                      style={{ width: '100%', padding: '0.4rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
-                    />
-                  </td>
-                  <td style={{ padding: '0.6rem 0.75rem' }}>
-                    <input
-                      type="text"
-                      value={p.no_sc || ''}
-                      onChange={e => handlePncChange(idx, 'no_sc', e.target.value)}
-                      placeholder="Nomor SC..."
-                      style={{ width: '100%', padding: '0.4rem 0.65rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.825rem' }}
-                    />
-                  </td>
-                  <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center' }}>
-                    <button
-                      onClick={() => handleRemovePnc(idx)}
-                      style={{ padding: '0.35rem 0.6rem', background: '#7f1d1d', color: '#fca5a5', border: 'none', borderRadius: '5px', cursor: 'pointer', fontSize: '0.75rem' }}
-                      title="Hapus baris teknisi"
-                    >
-                      ✕
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {pncList.length === 0 && (
-                <tr>
-                  <td colSpan="5" style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                    Belum ada data teknisi PNC. Klik tombol "+ Tambah Teknisi PNC" di atas.
-                  </td>
-                </tr>
+              <button
+                type="button"
+                className="t13c-btn primary full"
+                onClick={handleSaveActive}
+                disabled={saving}
+              >
+                {saving ? 'Menyimpan...' : 'Simpan data'}
+              </button>
+              {detailKind !== 'resor' && (
+                <button type="button" className="t13c-btn danger compact" onClick={handleRemoveSelected} disabled={saving}>
+                  Hapus pegawai
+                </button>
               )}
-            </tbody>
-          </table>
+
+              <div className="t13c-section">
+                <h3>Profil &amp; preset</h3>
+                <div className="t13c-field">
+                  <label htmlFor="t13c-emp-preset">Profil pegawai</label>
+                  <select
+                    id="t13c-emp-preset"
+                    value={activePresetId}
+                    onChange={(e) => handleSelectPreset(e.target.value)}
+                  >
+                    {presets.length === 0 && <option value="">Standar</option>}
+                    {presets.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="t13c-grid2">
+                  <button
+                    type="button"
+                    className="t13c-btn compact"
+                    onClick={handleSaveCurrentPreset}
+                    disabled={saving || !activePresetId}
+                    title="Simpan perubahan langsung ke preset yang sedang dibuka ini"
+                  >
+                    Simpan preset
+                  </button>
+                  <button
+                    type="button"
+                    className="t13c-btn compact"
+                    onClick={handleSaveNewPreset}
+                    disabled={saving}
+                    title="Simpan data saat ini sebagai preset baru"
+                  >
+                    + Preset baru
+                  </button>
+                  <button
+                    type="button"
+                    className="t13c-btn compact"
+                    onClick={handleExportPresets}
+                    disabled={saving || loading}
+                    title="Ekspor seluruh preset ke berkas JSON cadangan"
+                  >
+                    Cadangkan
+                  </button>
+                  <button
+                    type="button"
+                    className="t13c-btn compact"
+                    onClick={handleImportPresets}
+                    disabled={saving || loading}
+                    title="Pulihkan preset dari berkas JSON cadangan"
+                  >
+                    Pulihkan
+                  </button>
+                </div>
+                <button type="button" className="t13c-btn compact" onClick={fetchEmployeeData} disabled={saving || loading}>
+                  Muat ulang
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="t13c-hint">Belum ada data pegawai. Klik "+ Tambah pegawai".</div>
+          )}
+        </aside>
+      </div>
+
+      <footer className="t13c-foot">
+        <div className="t13c-foot-links">
+          <button type="button" className="t13c-link" onClick={() => onSubTabChange && onSubTabChange('schedule')}>Jadwal Pekerjaan</button>
+          <button type="button" className="t13c-link" onClick={() => onSubTabChange && onSubTabChange('export')}>Export Data Checklist</button>
         </div>
-      </div>
-
-      {/* Tombol Simpan Utama */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: 'auto', paddingTop: '0.5rem', flexWrap: 'wrap' }}>
-        <button
-          onClick={fetchEmployeeData}
-          disabled={saving}
-          style={{ padding: '0.65rem 1.25rem', background: 'var(--bg-secondary)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontSize: '0.85rem' }}
-        >
-          Muat Ulang
-        </button>
-        <button
-          onClick={handleSaveCurrentPreset}
-          disabled={saving || !activePresetId}
-          style={{ padding: '0.65rem 1.5rem', background: 'var(--bg-card-hover)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '0.875rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}
-        >
-          <span>💾</span> {saving ? 'Menyimpan...' : `Simpan ke Preset "${presets.find(p => p.id === activePresetId)?.name || 'Aktif'}"`}
-        </button>
-        <button
-          onClick={handleSaveActive}
-          disabled={saving}
-          style={{ padding: '0.65rem 1.75rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '6px', cursor: 'pointer', fontWeight: 600, fontSize: '0.875rem' }}
-        >
-          {saving ? 'Menyimpan...' : '💾 Simpan & Terapkan Profil Aktif'}
-        </button>
-      </div>
-
+        <span className="t13c-spacer" />
+        <small className="t13c-note">{allEmployees.length} pegawai · {presets.length} preset</small>
+      </footer>
     </div>
   );
 }

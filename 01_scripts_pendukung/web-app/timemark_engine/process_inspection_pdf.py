@@ -12,12 +12,13 @@ ponytail: penggantian memakai page.replace_image (global per xref); PDF dengan
 xref dipakai di lebih dari satu slot/posisi dilewati (fail closed).
 """
 import argparse
+import http.client
 import json
 import os
 import sys
 import uuid
+from contextlib import ExitStack
 from datetime import datetime
-from timemark_engine import file_guard
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -26,8 +27,14 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 _ENGINE_DIR = Path(__file__).resolve().parent
-if str(_ENGINE_DIR) not in sys.path:
-    sys.path.insert(0, str(_ENGINE_DIR))
+for _path in (_ENGINE_DIR.parent, _ENGINE_DIR):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
+
+try:
+    from timemark_engine import file_guard
+except ImportError:  # CLI langsung tanpa paket timemark_engine
+    import file_guard
 
 import fitz  # PyMuPDF
 from PIL import Image
@@ -166,12 +173,24 @@ def find_photo_slots(doc):
     if not doc_pages:
         return None, "halaman FOTO DOKUMENTASI tidak ditemukan"
 
+    # Kumpulkan indeks gambar semua halaman SEKALI; dipakai untuk slot dan
+    # hitungan pemakaian xref lintas halaman.
+    all_infos = {}
+    rendered_counts = {}
+    for pno in range(len(doc)):
+        try:
+            infos = doc[pno].get_image_info(xrefs=True)
+        except Exception as e:
+            return None, f"gagal memindai gambar halaman {pno + 1}: {e}"
+        all_infos[pno] = infos
+        for info in infos:
+            xref = int(info.get("xref") or 0)
+            if xref > 0:
+                rendered_counts[xref] = rendered_counts.get(xref, 0) + 1
+
     slots = []
     for pno, page, heading in doc_pages:
-        try:
-            infos = page.get_image_info(xrefs=True)
-        except Exception as e:
-            return None, f"gagal membaca gambar halaman {pno + 1}: {e}"
+        infos = all_infos.get(pno) or []
         page_slots = []
         for info in infos:
             bbox_raw = info.get("bbox")
@@ -198,18 +217,6 @@ def find_photo_slots(doc):
     if not slots:
         return None, "tidak ada foto dokumentasi"
 
-    # Daftar semua pemakaian gambar yang tampil di seluruh dokumen.
-    rendered_counts = {}
-    for pno in range(len(doc)):
-        try:
-            infos = doc[pno].get_image_info(xrefs=True)
-        except Exception as e:
-            return None, f"gagal memindai gambar halaman {pno + 1}: {e}"
-        for info in infos:
-            xref = int(info.get("xref") or 0)
-            if xref > 0:
-                rendered_counts[xref] = rendered_counts.get(xref, 0) + 1
-
     seen = set()
     for slot in slots:
         xref = slot["xref"]
@@ -229,6 +236,8 @@ def find_photo_slots(doc):
                 f"({rendered_counts.get(xref, 0)} pemakaian; gagal aman)"
             )
         slot["ext"] = (meta.get("ext") or "jpg").lower()
+        # Simpan byte hasil ekstraksi yang sama; jangan ekstrak ulang saat menulis foto kerja.
+        slot["image"] = meta.get("image")
     return slots, ""
 
 
@@ -308,21 +317,82 @@ def _read_meta_entry(meta_path: Path, name: str):
     return {}
 
 
-def _edit_photo(src_photo: Path, edited: Path, timemark_text: str, detector: str):
-    """Edit satu foto. Return (ok, reason)."""
+def _resident_port() -> int:
+    """Port Resident dari env; 0 = nonaktif, tanpa env = default CLI 58253."""
+    raw = os.environ.get("SINTELIS_RESIDENT_PORT")
+    if raw is None or raw == "":
+        return 58253
     try:
-        stage = process_image(
-            src_photo,
-            edited,
-            timemark_text,
-            detector=detector,
-            bake_stamp=True,
-            archive=True,
+        value = int(raw)
+    except ValueError:
+        return 0
+    return value if 0 <= value < 65536 else 0
+
+
+def _resident_ready(port: int) -> bool:
+    """Health check loopback: hanya pakai Resident yang benar-benar siap."""
+    if port <= 0:
+        return False
+    conn = None
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+        conn.request("GET", "/health")
+        resp = conn.getresponse()
+        raw = resp.read()
+        if resp.status != 200 or not raw:
+            return False
+        data = json.loads(raw.decode("utf-8"))
+        return bool(data.get("usable") and data.get("ready") and data.get("status") == "ready")
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _resident_edit(src_photo: Path, edited: Path, timemark_text: str, detector: str, port: int):
+    """Proses satu foto via Resident loopback. Return (ok, err_or_stage)."""
+    if port <= 0 or detector not in ("paddle_ocr", "lama_ai") or not _resident_ready(port):
+        return False, ""
+    payload = {
+        "image_path": str(src_photo),
+        "output_path": str(edited),
+        "timemark_text": timemark_text,
+        "detector": detector,
+        "bake_stamp": True,
+        "archive": True,
+    }
+    conn = None
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=180.0)
+        conn.request(
+            "POST",
+            "/process_archive_image",
+            body=json.dumps(payload),
+            headers={"Content-Type": "application/json"},
         )
+        resp = conn.getresponse()
+        raw = resp.read()
+        data = json.loads(raw.decode("utf-8")) if raw else {}
+        if resp.status != 200 or not data.get("ok"):
+            return False, str(data.get("error") or f"HTTP {resp.status}")
+        if not edited.is_file():
+            return False, f"hasil edit tidak terbentuk: {edited.name}"
+        return True, str(data.get("stage") or "")
     except Exception as e:
-        return False, f"gagal edit foto {src_photo.name}: {e}"
-    if not edited.is_file():
-        return False, f"hasil edit tidak terbentuk: {edited.name}"
+        return False, str(e)
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _validate_edit_result(edited: Path, stage) -> tuple[bool, str]:
     try:
         with Image.open(edited) as im:
             im.verify()
@@ -336,8 +406,30 @@ def _edit_photo(src_photo: Path, edited: Path, timemark_text: str, detector: str
     return True, ""
 
 
-def _publish_pdf(src: Path, dest: Path, replacements):
-    """Tulis PDF baru ke temp di folder tujuan, validasi, lalu os.replace atomik."""
+def _edit_photo(src_photo: Path, edited: Path, timemark_text: str, detector: str):
+    """Edit satu foto lokal. Return (ok, reason)."""
+    try:
+        stage = process_image(
+            src_photo,
+            edited,
+            timemark_text,
+            detector=detector,
+            bake_stamp=True,
+            archive=True,
+        )
+    except Exception as e:
+        return False, f"gagal edit foto {src_photo.name}: {e}"
+    if not edited.is_file():
+        return False, f"hasil edit tidak terbentuk: {edited.name}"
+    return _validate_edit_result(edited, stage)
+
+
+def _publish_pdf(src: Path, dest: Path, replacements, overwrite: bool = False, source_claimed: bool = False):
+    """Tulis PDF baru ke temp di folder tujuan, validasi, lalu publikasi atomik.
+
+    Tanpa ``overwrite`` tujuan yang muncul di batas final tidak boleh tertimpa;
+    dengan ``--overwrite-original`` penggantian PDF sumber memang diizinkan.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.parent / f".{dest.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp.pdf"
     try:
@@ -372,12 +464,21 @@ def _publish_pdf(src: Path, dest: Path, replacements):
                     return False, f"posisi gambar halaman {pno + 1} berubah"
         # Lindungi tujuan lintas proses: pekerjaan lain yang memegang path ini
         # dilewati dengan alasan jelas, dan tujuan yang muncul tidak ditimpa.
-        with file_guard.claim(dest) as acquired:
-            if not acquired:
+        # Klaim sumber sudah dipegang process_one_pdf; untuk timpa sumber
+        # eksplisit (dest == src) hindari pengambilan klaim ganda.
+        with ExitStack() as stack:
+            reuse_src_claim = (
+                source_claimed
+                and file_guard.path_key(str(dest)) == file_guard.path_key(str(src))
+            )
+            if not reuse_src_claim and not stack.enter_context(file_guard.claim(dest)):
                 return False, f"berkas sedang dipakai pekerjaan lain: {dest.name}"
-            if dest.exists():
-                return False, f"tujuan muncul saat proses berjalan: {dest.name}"
-            os.replace(tmp, dest)
+            if overwrite:
+                os.replace(tmp, dest)
+            else:
+                if dest.exists():
+                    return False, f"tujuan muncul saat proses berjalan: {dest.name}"
+                file_guard.publish_no_clobber(str(tmp), str(dest))
         return True, ""
     except Exception as e:
         return False, f"gagal menulis PDF {dest.name}: {e}"
@@ -389,57 +490,71 @@ def _publish_pdf(src: Path, dest: Path, replacements):
             pass
 
 
-def process_one_pdf(src: Path, source_root: Path, dest: Path, work_root: Path, detector: str):
+def process_one_pdf(src: Path, source_root: Path, dest: Path, work_root: Path, detector: str, overwrite: bool = False):
     """Return (status, reason). status: 'ok' | 'skip' | 'fail'."""
     try:
-        with fitz.open(str(src)) as doc:
-            if doc.needs_pass:
-                return "skip", "PDF terenkripsi"
-            kind, reason = detect_activity(doc, src)
-            if kind != "pemeriksaan":
-                return "skip", reason
+        with file_guard.claim(src) as source_claimed:
+            if not source_claimed:
+                return "skip", f"berkas sedang dipakai pekerjaan lain: {src.name}"
+            with fitz.open(str(src)) as doc:
+                if doc.needs_pass:
+                    return "skip", "PDF terenkripsi"
+                kind, reason = detect_activity(doc, src)
+                if kind != "pemeriksaan":
+                    return "skip", reason
 
-            date_obj, date_err = parse_filename_date(src.name)
-            if date_obj is None:
-                return "skip", date_err
+                date_obj, date_err = parse_filename_date(src.name)
+                if date_obj is None:
+                    return "skip", date_err
 
-            slots, slot_err = find_photo_slots(doc)
-            if slots is None:
-                return "skip", slot_err
+                slots, slot_err = find_photo_slots(doc)
+                if slots is None:
+                    return "skip", slot_err
 
-            rel = src.relative_to(source_root)
-            doc_work_dir = work_root / rel.parent / rel.stem
-            doc_work_dir.mkdir(parents=True, exist_ok=True)
-            timemark_text = format_timemark(
-                datetime(date_obj.year, date_obj.month, date_obj.day),
-                include_time=False,
+                rel = src.relative_to(source_root)
+                # Isolasi file kerja per run agar run berikutnya/timeout/batal tidak
+                # berbagi path keluaran yang sama dengan Resident atau proses lokal.
+                doc_work_dir = work_root / rel.parent / rel.stem / f"run_{os.getpid()}_{uuid.uuid4().hex}"
+                doc_work_dir.mkdir(parents=True, exist_ok=True)
+                timemark_text = format_timemark(
+                    datetime(date_obj.year, date_obj.month, date_obj.day),
+                    include_time=False,
+                )
+                resident_port = _resident_port()
+
+                # Ekstrak + edit semua foto dulu; jangan sentuh PDF sebelum semua sukses.
+                for idx, slot in enumerate(slots, start=1):
+                    ext = slot["ext"] if slot["ext"] in ("jpg", "jpeg", "png") else "jpg"
+                    if ext == "jpeg":
+                        ext = "jpg"
+                    photo_src = doc_work_dir / f"p{slot['page'] + 1}_{idx:02d}_x{slot['xref']}.{ext}"
+                    try:
+                        raw = slot.get("image")
+                        if not raw:
+                            return "fail", f"gambar xref {slot['xref']} kosong"
+                        photo_src.write_bytes(raw)
+                    except Exception as e:
+                        return "fail", f"gagal ekstrak gambar xref {slot['xref']}: {e}"
+
+                    edited = doc_work_dir / f"p{slot['page'] + 1}_{idx:02d}_x{slot['xref']}_edited.jpg"
+                    resident_out = doc_work_dir / f"p{slot['page'] + 1}_{idx:02d}_x{slot['xref']}_edited_resident.jpg"
+                    ok, res_info = _resident_edit(photo_src, resident_out, timemark_text, detector, resident_port)
+                    if ok:
+                        ok, err = _validate_edit_result(resident_out, res_info)
+                        edited = resident_out
+                    else:
+                        edited = doc_work_dir / f"p{slot['page'] + 1}_{idx:02d}_x{slot['xref']}_edited_local.jpg"
+                        ok, err = _edit_photo(photo_src, edited, timemark_text, detector)
+                    if not ok:
+                        return "fail", f"{rel}: {err}"
+                    slot["edited"] = edited
+
+            ok, err = _publish_pdf(
+                src, dest, slots, overwrite=overwrite, source_claimed=source_claimed
             )
-
-            # Ekstrak + edit semua foto dulu; jangan sentuh PDF sebelum semua sukses.
-            for idx, slot in enumerate(slots, start=1):
-                ext = slot["ext"] if slot["ext"] in ("jpg", "jpeg", "png") else "jpg"
-                if ext == "jpeg":
-                    ext = "jpg"
-                photo_src = doc_work_dir / f"p{slot['page'] + 1}_{idx:02d}_x{slot['xref']}.{ext}"
-                try:
-                    meta = doc.extract_image(slot["xref"]) or {}
-                    raw = meta.get("image")
-                    if not raw:
-                        return "fail", f"gambar xref {slot['xref']} kosong"
-                    photo_src.write_bytes(raw)
-                except Exception as e:
-                    return "fail", f"gagal ekstrak gambar xref {slot['xref']}: {e}"
-
-                edited = doc_work_dir / f"p{slot['page'] + 1}_{idx:02d}_x{slot['xref']}_edited.jpg"
-                ok, err = _edit_photo(photo_src, edited, timemark_text, detector)
-                if not ok:
-                    return "fail", f"{rel}: {err}"
-                slot["edited"] = edited
-
-        ok, err = _publish_pdf(src, dest, slots)
-        if not ok:
-            return "fail", f"{rel}: {err}"
-        return "ok", str(dest)
+            if not ok:
+                return "fail", f"{rel}: {err}"
+            return "ok", str(dest)
     except Exception as e:
         return "fail", f"{src.name}: {e}"
 
@@ -488,13 +603,13 @@ def main(argv=None) -> int:
 
     # Lindungi duplikat tujuan dalam satu batch (mis. nama sama di subfolder
     # berbeda tetap aman karena path relatif; tabrakan nama-case tetap dicegah).
-    source_keys = {os.path.normcase(os.path.abspath(str(p.resolve()))) for p in pdfs}
+    source_keys = {file_guard.path_key(str(p.resolve())) for p in pdfs}
     out_nested = out_dir is not None and not overwrite and _is_strict_within(out_dir, source_root)
     destinations = {}
     plan = []
     for src in pdfs:
         dest = destination_for(src, source_root, out_dir, overwrite)
-        key = os.path.normcase(os.path.abspath(str(dest)))
+        key = file_guard.path_key(str(dest))
         err = ""
         if key in destinations:
             err = f"tujuan duplikat dengan {destinations[key]}"
@@ -505,7 +620,7 @@ def main(argv=None) -> int:
                 own_side = _is_within(dest, src.parent) and dest.resolve() == src.with_name(src.stem + "_merged.pdf").resolve()
                 in_out_subtree = out_nested and _is_within(dest, out_dir)
                 if in_source_area and not own_side and not in_out_subtree:
-                    if dest.exists() or os.path.normcase(os.path.abspath(str(dest.resolve()))) in source_keys:
+                    if dest.exists() or file_guard.path_key(str(dest.resolve())) in source_keys:
                         err = "tujuan bertabrakan dengan berkas sumber lain"
                     else:
                         err = "tujuan berada di area sumber dan akan terbaca sebagai PDF sumber pada proses ulang"
@@ -518,7 +633,7 @@ def main(argv=None) -> int:
         if dup_err:
             status, detail = "skip", dup_err
         else:
-            status, detail = process_one_pdf(src, source_root, dest, work_root, args.detector)
+            status, detail = process_one_pdf(src, source_root, dest, work_root, args.detector, overwrite=overwrite)
         if status == "ok":
             ok_count += 1
             print(f"[OK] {rel} -> {detail}", flush=True)

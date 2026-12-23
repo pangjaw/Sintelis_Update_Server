@@ -423,16 +423,19 @@ export function FolderGroupsPanel({
       const next = {};
       for (const g of groups) {
         if (!g.rootPath) { next[g.key] = false; continue; }
+        // Root terbuka sudah diambil TreeBody lewat status=1 (isi + onMissing);
+        // jangan pindai ulang akar yang sama dengan probe status=0.
+        if (g.key === openKey) continue;
         try {
           const res = await fetch(`/api/fs/tree?path=${encodeURIComponent(g.rootPath)}&status=0`);
           const js = await res.json();
           next[g.key] = !js.ok;
         } catch (_) { next[g.key] = true; }
       }
-      if (alive) setMissing(next);
+      if (alive) setMissing((prev) => ({ ...prev, ...next }));
     })();
     return () => { alive = false; };
-  }, [isActive, rootsSig]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isActive, rootsSig, openKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const railButton = (g) => {
     const filled = !!(g.rootPath && !missing[g.key]);

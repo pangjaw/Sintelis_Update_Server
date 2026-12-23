@@ -4,7 +4,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 
-export default function PersonnelChangerSubTab({ isActive = true }) {
+export default function PersonnelChangerSubTab({ isActive = true, onBusyChange = null, apiRef = null }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [processing, setProcessing] = useState(false);
@@ -267,6 +267,16 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
     }
   };
 
+  // 6b. API imperatif untuk handoff Editor Dokumen (dipanggil hanya saat subtab aktif).
+  useEffect(() => {
+    if (apiRef) apiRef.current = { loadPaths: (paths) => handleScanPaths(paths) };
+  });
+  useEffect(() => () => { if (apiRef) apiRef.current = null; }, [apiRef]);
+
+  useEffect(() => {
+    if (typeof onBusyChange === 'function') onBusyChange(loading || processing);
+  }, [loading, processing, onBusyChange]);
+
   // 7. Pilih File PDF
   const handleSelectFiles = async () => {
     try {
@@ -449,7 +459,9 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
         height: '100%',
         width: '100%',
         boxSizing: 'border-box',
-        overflow: 'hidden'
+        minHeight: 0,
+        overflowY: 'auto',
+        overflowX: 'hidden'
       }}
     >
       {/* ── TOP ACTION BAR (PEMILIH BERKAS) ── */}
@@ -463,7 +475,8 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
-          gap: '1rem'
+          gap: '1rem',
+          flexShrink: 0
         }}
       >
         <div>
@@ -590,7 +603,8 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
                         feedback.type === 'error' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(59, 130, 246, 0.15)',
             color: feedback.type === 'success' ? '#22c55e' :
                    feedback.type === 'error' ? '#ef4444' : '#3b82f6',
-            border: `1px solid ${feedback.type === 'success' ? '#22c55e' : feedback.type === 'error' ? '#ef4444' : '#3b82f6'}`
+            border: `1px solid ${feedback.type === 'success' ? '#22c55e' : feedback.type === 'error' ? '#ef4444' : '#3b82f6'}`,
+            flexShrink: 0
           }}
         >
           {feedback.text}
@@ -598,9 +612,9 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
       )}
 
       {/* ── 2-COLUMN PERSONNEL WORKSPACE ── */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '1rem', minHeight: 0 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: '1rem', minHeight: 0, flexShrink: 0 }}>
         
-        {/* KOLOM KIRI: BASE DATA PEGAWAI + INPUT KUSTOM */}
+        {/* KOLOM KIRI: DATA PEGAWAI + INPUT KUSTOM */}
         <div
           style={{
             background: 'var(--bg-card)',
@@ -616,7 +630,7 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-              👥 Base Data Profil Pegawai
+              👥 Data Pegawai
             </span>
             {presets.length > 0 && (
               <select
@@ -638,7 +652,7 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
             )}
           </div>
 
-          {/* List Pegawai dari Base Data Profil */}
+          {/* List Pegawai dari Data Pegawai */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
             {/* KAUR */}
             <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase' }}>
@@ -1033,7 +1047,7 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
                 ? `Tanggal ${activeDateKey} saat ini mengikuti Default (${targetEmployees.map(e => e.nama).join(', ')}).`
                 : 'Belum ada personil target yang dipilih.'}
               <span style={{ fontSize: '0.725rem', marginTop: '0.25rem' }}>
-                Klik tombol <strong>"+ Masukkan"</strong> dari Base Data di sebelah kiri atau ketik nama pada form kustom.
+                Klik tombol <strong>"+ Masukkan"</strong> dari Data Pegawai di sebelah kiri atau ketik nama pada form kustom.
               </span>
             </div>
           ) : (
@@ -1146,7 +1160,8 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
             justifyContent: 'space-between',
             alignItems: 'center',
             flexWrap: 'wrap',
-            gap: '1rem'
+            gap: '1rem',
+            flexShrink: 0
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
@@ -1181,14 +1196,14 @@ export default function PersonnelChangerSubTab({ isActive = true }) {
       {/* ── TABEL DAFTAR BERKAS PDF ── */}
       <div
         style={{
-          flex: 1,
+          flex: '1 0 auto',
           background: 'var(--bg-card)',
           border: '1px solid var(--border-color)',
           borderRadius: '10px',
           overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          minHeight: 0
+          minHeight: '220px'
         }}
       >
         {items.length === 0 ? (

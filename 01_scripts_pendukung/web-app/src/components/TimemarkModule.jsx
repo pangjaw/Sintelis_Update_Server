@@ -1,11 +1,13 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef, forwardRef, useImperativeHandle } from 'react';
+import './Task13cPanels.css';
 import GalleryPanel from './timemark/GalleryPanel';
 import EmployeeManagerPanel from './timemark/EmployeeManagerPanel';
 import CorrectionPanel from './timemark/CorrectionPanel';
 import ExcelExportPanel from './timemark/ExcelExportPanel';
 import ScheduleSheetPanel from './timemark/ScheduleSheetPanel';
 import BatchDateEditorPanel from './timemark/BatchDateEditorPanel';
-import { FolderGroupsPanel } from './FolderTreePanel';
+import { FolderExplorer } from './ExplorerPanel';
+import { validateExplorerRoles } from './ExplorerPanel';
 
 // X8: model 4 grup folder. Migrasi sekali dari key lama sintelis.timemark.dirs.
 const OLD_DIRS = (() => {
@@ -17,32 +19,18 @@ function loadGroups() {
     const j = JSON.parse(localStorage.getItem('sintelis.timemark.groups') || '{}');
     if (j && j.groups) {
       return {
-        groups: { source: '', target: '', foto: '', simpan: '', schedule: '', ...(j.groups || {}) },
-        follow: { foto: true, simpan: true, ...(j.follow || {}) },
+        groups: { source: '', target: '', foto: '', edited: '', simpan: '', schedule: '', ...(j.groups || {}) },
+        follow: { foto: true, edited: true, simpan: true, ...(j.follow || {}) },
       };
     }
   } catch (_) {}
   return {
-    groups: { source: OLD_DIRS.sharedDir || '', target: '', foto: '', simpan: '', schedule: '' },
-    follow: { foto: true, simpan: true },
+    groups: { source: OLD_DIRS.sharedDir || '', target: '', foto: '', edited: '', simpan: '', schedule: '' },
+    follow: { foto: true, edited: true, simpan: true },
   };
 }
 const INITIAL_GROUPS = loadGroups();
 
-// X17: konstanta modul — tidak dibuat ulang tiap render
-const TAB_GROUP = {
-  pipeline: 'source', schedule: 'schedule', gallery: 'foto', 'batch-date': 'foto',
-  correction: 'source', export: 'simpan', employee: '',
-};
-const RELEVANT_MAP = {
-  pipeline: ['source', 'target', 'foto', 'simpan', 'schedule'],
-  schedule: ['source', 'target', 'schedule'],
-  gallery: ['source', 'target', 'foto', 'schedule'],
-  'batch-date': ['foto'],
-  correction: ['source', 'target'],
-  export: ['target', 'simpan'],
-  employee: [],
-};
 const STEP_LABELS = [
   { id: '1', key: 'step1', short: 'Ekstrak & Ceklis PDF', name: 'Step 1: Ekstraksi Foto PDF' },
   { id: '1.5', key: 'step1_5', short: 'Crop Kolase', name: 'Step 1.5: Auto-Crop Kolase (White-Seam)' },
@@ -60,8 +48,13 @@ const INSPECTION_STEPS = [
 const INSPECTION_SELECTED_STEPS = ['1', '2', '4', '5'];
 const EMPTY_STATUS = {};
 
-export default function TimemarkModule({ isActive = true, onProgress }) {
-  const [activeSubTab, setActiveSubTab] = useState('pipeline'); // 'pipeline' | 'gallery' | 'employee' | 'correction' | 'export'
+const TimemarkModule = forwardRef(function TimemarkModule({ isActive = true, onProgress, subTab = null, onSubTabChange = null, incomingPdfJob = null, onIncomingPdfJobHandled = null }, ref) {
+  const [internalSubTab, setInternalSubTab] = useState('pipeline'); // 'pipeline' | 'gallery' | 'employee' | 'correction' | 'export'
+  const activeSubTab = subTab || internalSubTab;
+  const setActiveSubTab = useCallback((id) => {
+    if (typeof onSubTabChange === 'function') onSubTabChange(id);
+    else setInternalSubTab(id);
+  }, [onSubTabChange]);
 
   // Folder state (X8: 4 grup)
   const [folderMode, setFolderMode] = useState('single'); // 'single' | 'dual'
@@ -72,8 +65,12 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
   const [groups, setGroups] = useState(INITIAL_GROUPS.groups);
   const [follow, setFollow] = useState(INITIAL_GROUPS.follow);
   const [selectedPaths, setSelectedPaths] = useState({}); // folder kerja hasil klik node (bukan root)
+  const [coreFolder, setCoreFolder] = useState('');
+  const [coreExplorerOpen, setCoreExplorerOpen] = useState(false);
+  const [pendingIncomingJob, setPendingIncomingJob] = useState(null);
+  const incomingSeenRef = useRef(null);
 
-  // Pemeriksaan selalu 1 folder, khusus tab Pipeline Proses; pilihan Perawatan (folderMode/steps/opsi) tetap tersimpan di state.
+  // Pemeriksaan selalu 1 folder, khusus tab Proses Timemark; pilihan Perawatan (folderMode/steps/opsi) tetap tersimpan di state.
   const isInspection = activeSubTab === 'pipeline' && activityType === 'pemeriksaan';
   const effectiveFolderMode = isInspection ? 'single' : folderMode;
   // X13: foto/simpan mengikuti TARGET saat dual, SUMBER saat single
@@ -96,6 +93,7 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
       return (!follow.simpan && groups.simpan) ? groups.simpan : anchor;
     }
     if (key === 'foto' && follow.foto && anchor) return `${anchor}\\03_export_foto`;
+    if (key === 'edited' && follow.edited && anchor) return `${anchor}\\04_photos_edited`;
     if (key === 'simpan' && follow.simpan && anchor) return `${anchor}\\05_pdf_merged`;
     return groups[key] || '';
   }, [groups, follow, anchorKey, isOverwriteActive, isInspection]);
@@ -106,6 +104,7 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
   }, [selectedPaths, dirOf, isOverwriteActive]);
   const srcPath = useCallback(() => pathOf('source'), [pathOf]);
   const fotoPath = useCallback(() => pathOf('foto'), [pathOf]);
+  const editedPath = useCallback(() => pathOf('edited'), [pathOf]);
   const simpanPath = useCallback(() => pathOf('simpan'), [pathOf]);
   const targetPath = useCallback(() => pathOf('target'), [pathOf]);
 
@@ -127,12 +126,12 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
   const setDir = useCallback((key, p) => {
     setGroups((g) => ({ ...g, [key]: p }));
     setSelectedPaths((s) => ({ ...s, [key]: '' }));
-    if (key === 'foto' || key === 'simpan') setFollow((f) => ({ ...f, [key]: false }));
+    if (key === 'foto' || key === 'edited' || key === 'simpan') setFollow((f) => ({ ...f, [key]: false }));
   }, []);
   const clearGroup = useCallback((key) => {
     setGroups((g) => ({ ...g, [key]: '' }));
     setSelectedPaths((s) => ({ ...s, [key]: '' }));
-    if (key === 'foto' || key === 'simpan') setFollow((f) => ({ ...f, [key]: true }));
+    if (key === 'foto' || key === 'edited' || key === 'simpan') setFollow((f) => ({ ...f, [key]: true }));
   }, []);
   const toggleFollow = useCallback((key) => {
     setFollow((f) => ({ ...f, [key]: !f[key] }));
@@ -151,8 +150,12 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
   const [customSchedulePath, setCustomSchedulePath] = useState('');
   const [scheduleInfo, setScheduleInfo] = useState(null);
   const [syncVersion, setSyncVersion] = useState(0);
+  const [galleryExplorerOpen, setGalleryExplorerOpen] = useState(false);
   const wasRunningRef = useRef(false);
   const isPickingFolderRef = useRef(false);
+  const statusEpochRef = useRef(0); // abaikan respons status usang sesudah batal
+  const statusInFlightEpochRef = useRef(null);
+  const suppressRunningRef = useRef(false); // sesudah batal, jangan hidupkan lagi dari status lama
 
   const fetchScheduleInfo = useCallback(async (path) => {
     if (!path || !path.trim()) {
@@ -203,6 +206,44 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
     error: null
   });
 
+  // Handoff dari Unduh/Rename: tinjau folder & daftar berkas sebelum mengganti lokasi.
+  useEffect(() => {
+    if (!incomingPdfJob || typeof incomingPdfJob !== 'object') return;
+    const jobId = incomingPdfJob.id ?? `${incomingPdfJob.folder || ''}|${(incomingPdfJob.files || []).length}`;
+    if (incomingSeenRef.current === jobId) return;
+    incomingSeenRef.current = jobId;
+    const files = Array.isArray(incomingPdfJob.files)
+      ? incomingPdfJob.files
+        .filter((f) => f && (f.name || f.path))
+        .map((f) => ({ name: String(f.name || f.path || ''), path: String(f.path || '') }))
+      : [];
+    setPendingIncomingJob({
+      id: jobId,
+      folder: String(incomingPdfJob.folder || '').trim(),
+      files
+    });
+  }, [incomingPdfJob]);
+
+  const finishIncomingJob = useCallback((job) => {
+    setPendingIncomingJob(null);
+    if (typeof onIncomingPdfJobHandled === 'function') {
+      try { onIncomingPdfJobHandled(job ? job.id : undefined); } catch (_) {}
+    }
+  }, [onIncomingPdfJobHandled]);
+
+  const handleIncomingCancel = useCallback(() => {
+    // Batal: nol mutasi folder/pilihan/proses dan tidak memulai apa pun.
+    finishIncomingJob(pendingIncomingJob);
+  }, [finishIncomingJob, pendingIncomingJob]);
+
+  const handleIncomingConfirm = useCallback(() => {
+    if (!pendingIncomingJob || !pendingIncomingJob.folder) return;
+    if (pipelineState.running) return;
+    setDir('source', pendingIncomingJob.folder);
+    setSyncVersion((v) => v + 1);
+    finishIncomingJob(pendingIncomingJob);
+  }, [pendingIncomingJob, pipelineState.running, setDir, finishIncomingJob]);
+
   const [copiedLog, setCopiedLog] = useState(false);
   const logEndRef = useRef(null);
 
@@ -219,10 +260,17 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
   useEffect(() => {
     let interval = null;
     const checkStatus = async () => {
+      const epoch = statusEpochRef.current;
+      if (statusInFlightEpochRef.current === epoch) return;
+      statusInFlightEpochRef.current = epoch;
       try {
         const res = await fetch('/api/timemark/status');
+        if (epoch !== statusEpochRef.current) return;
         if (res.ok) {
           const data = await res.json();
+          if (epoch !== statusEpochRef.current) return;
+          if (data.running && suppressRunningRef.current) return;
+          if (!data.running) suppressRunningRef.current = false;
           if (wasRunningRef.current && !data.running) {
             setSyncVersion(v => v + 1);
             if (!useCustomSchedule) {
@@ -244,7 +292,9 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
           }
         }
       } catch (err) {
-        console.error('Error polling timemark status:', err);
+        if (epoch === statusEpochRef.current) console.error('Error polling timemark status:', err);
+      } finally {
+        if (statusInFlightEpochRef.current === epoch) statusInFlightEpochRef.current = null;
       }
     };
 
@@ -307,6 +357,7 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
     const effectiveSource = srcPath();
     const effectiveTarget = isSingle ? srcPath() : targetPath();
     const efoto = fotoPath();
+    const eedited = isInspection ? '' : editedPath();
     const esimpan = isInspection ? (inspectionSimpanPath() || undefined) : (simpanPath() || undefined);
     const effectiveSteps = isInspection ? INSPECTION_SELECTED_STEPS : selectedSteps;
 
@@ -326,6 +377,10 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
       alert('Pilih minimal satu tahap untuk dijalankan!');
       return;
     }
+    if (pipelineErrors.length > 0) {
+      alert(pipelineErrors[0]);
+      return;
+    }
 
     try {
       const res = await fetch('/api/timemark/start', {
@@ -337,6 +392,7 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
           sourceDir: effectiveSource || effectiveTarget || efoto,
           targetDir: effectiveTarget || effectiveSource || efoto,
           exportDir: efoto || undefined,
+          editedDir: eedited || undefined,
           // Pemeriksaan: folder simpan kosong = server fallback ke samping PDF sumber.
           mergedDir: isOverwriteActive ? effectiveSource : esimpan,
           overwriteOriginal: isOverwriteActive,
@@ -352,6 +408,7 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
       if (!data.ok) {
         alert('Gagal memulai pipeline: ' + (data.error || 'Terjadi kesalahan'));
       } else {
+        suppressRunningRef.current = false;
         setPipelineState(prev => ({ ...prev, running: true, error: null, logs: [] }));
       }
     } catch (err) {
@@ -359,17 +416,37 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
     }
   };
 
+  const cancelPipeline = async ({ ask = false } = {}) => {
+    if (ask && !window.confirm('Apakah Anda yakin ingin membatalkan proses pipeline?')) return false;
+    const res = await fetch('/api/timemark/cancel', { method: 'POST' });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const body = await res.json();
+        detail = body.error || detail;
+      } catch (_) {}
+      throw new Error(detail);
+    }
+    statusEpochRef.current += 1;
+    statusInFlightEpochRef.current = null;
+    suppressRunningRef.current = true;
+    wasRunningRef.current = false;
+    setPipelineState(prev => ({ ...prev, running: false, cancelled: true }));
+    if (typeof onProgress === 'function') {
+      onProgress('timemark', { running: false, current: 0, total: 0, percentage: 0 });
+    }
+    return true;
+  };
+
   const handleCancelPipeline = async () => {
-    if (!confirm('Apakah Anda yakin ingin membatalkan proses pipeline?')) return;
     try {
-      await fetch('/api/timemark/cancel', { method: 'POST' });
+      await cancelPipeline({ ask: true });
     } catch (err) {
       console.error('Cancel error:', err);
     }
   };
 
-  // X17: daftar relevan di-useMemo agar array tidak dibuat ulang tiap render
-  const RELEVANT = useMemo(() => RELEVANT_MAP[activeSubTab] || [], [activeSubTab]);
+  useImperativeHandle(ref, () => ({ cancelTimemark: cancelPipeline }));
 
   // Mode 1 Folder: TAB_GROUP.gallery = 'foto' dulu membuat targetDir = ...\FOTO,
   // sehingga _resolve_target_schedule_file gagal menemukan schedule.json di aset sumber.
@@ -400,563 +477,366 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
     if (key === 'target' && !groups.target) return 'menunggu target';
     return groups[key] ? 'terisi' : 'belum';
   }, [groups, follow, anchorKey, isOverwriteActive, isInspection, inspectionSimpanPath]);
-  const groupList = useMemo(() => [
-    { key: 'source', label: 'FOLDER SUMBER PDF', icon: '📄', rootPath: groups.source, selectedPath: pathOf('source'), chip: chipOf('source'), dim: !RELEVANT.includes('source') },
-    ...(effectiveFolderMode === 'dual' ? [{
-      key: 'target', label: 'FOLDER TARGET PDF', icon: '🎯', rootPath: pathOf('target'), selectedPath: pathOf('target'), chip: chipOf('target'), dim: !RELEVANT.includes('target'),
-    }] : []),
-    { key: 'foto', label: 'FOLDER FOTO', icon: '🖼️', rootPath: dirOf('foto'), selectedPath: pathOf('foto'), chip: chipOf('foto'), followOf: follow.foto ? anchorKey : null, dim: !RELEVANT.includes('foto') },
-    { key: 'simpan', label: 'FOLDER SIMPAN PDF', icon: '📦', rootPath: dirOf('simpan'), selectedPath: pathOf('simpan'), chip: chipOf('simpan'), followOf: !isInspection && follow.simpan ? anchorKey : null, dim: !RELEVANT.includes('simpan'), lockedReason: isOverwriteActive ? 'Otomatis mengikuti FOLDER SUMBER PDF (Mode Timpa Langsung aktif)' : '' },
-  ], [groups, follow, effectiveFolderMode, anchorKey, RELEVANT, chipOf, dirOf, pathOf, isOverwriteActive, isInspection]);
+  const coreTargetDir = coreFolder || folderFor('correction', 'target', currentActiveTarget);
 
-  // X17: handler panel stabil — memo TreeBody tidak terpicu oleh arrow baru
-  const onSelectNode = useCallback((key, path, node) => {
-    if (key === 'schedule' && node.type !== 'dir' && /\.(json|xlsx)$/i.test(node.name || '')) {
-      handleCustomScheduleChange(path);
-      setUseCustomSchedule(true);
-      return;
+  // Task 10: Explorer internal multi-peran untuk Proses Timemark.
+  const explorerMode = isInspection ? 'inspection' : 'maintenance';
+  const explorerDual = effectiveFolderMode === 'dual' ? 2 : 1;
+  const explorerManual = {
+    photos: !isInspection && !follow.foto,
+    edited: !isInspection && !follow.edited,
+    out: !follow.simpan,
+  };
+  const explorerRoles = {
+    source: groups.source || '',
+    target: explorerMode === 'maintenance' && explorerDual === 2 ? (groups.target || '') : '',
+    photos: explorerManual.photos ? (groups.foto || '') : '',
+    edited: explorerManual.edited ? (groups.edited || '') : '',
+    out: explorerManual.out ? (groups.simpan || '') : '',
+  };
+  const explorerAutoPaths = {
+    photos: isInspection ? '' : dirOf('foto'),
+    edited: isInspection ? '' : dirOf('edited'),
+    out: dirOf('simpan'),
+  };
+  const pipelineValidation = validateExplorerRoles({
+    mode: explorerMode,
+    dual: explorerDual,
+    roles: explorerRoles,
+    manual: explorerManual,
+    overwrite: isOverwriteActive,
+    autoPaths: explorerAutoPaths,
+  });
+  const pipelineErrors = pipelineValidation.errors || [];
+
+  const handleExplorerAssign = useCallback((role, path) => {
+    const map = { photos: 'foto', edited: 'edited', out: 'simpan' };
+    if (map[role]) {
+      setDir(map[role], path);
+      return { ok: true };
     }
-    if (node.type === 'dir') setSelectedPaths((s) => ({ ...s, [key]: path }));
-  }, [handleCustomScheduleChange]);
-  const onChangeRoot = useCallback((key) => {
-    const countType = { source: 'single', target: 'target', foto: 'export', simpan: 'merged', schedule: 'source' }[key];
-    handlePickFolder((p) => setDir(key, p), countType);
-  }, [handlePickFolder, setDir]);
+    if (role === 'source' || role === 'target') {
+      setDir(role, path);
+      return { ok: true };
+    }
+    return { ok: false, error: 'Peran tidak dikenal.' };
+  }, [setDir]);
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', gap: '1rem', overflow: 'hidden' }}>
-      
-      {/* 5 Floating Pill Sub-Tabs Navigation Bar */}
-      <div className="floating-pill-container" style={{ width: '100%' }}>
-        {[
-          { id: 'pipeline', label: '🚀 Pipeline Proses' },
-          { id: 'schedule', label: '📅 Schedule Sheet' },
-          { id: 'gallery', label: '🖼️ Galeri & Edit Foto' },
-          { id: 'batch-date', label: '🗓️ Ganti Tanggal Foto' },
-          { id: 'employee', label: '👥 Profil Pegawai' },
-          { id: 'correction', label: '📑 Koreksi Dokumen' },
-          { id: 'export', label: '📊 Ekspor Dokumen Excel' }
-        ].map(tab => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`floating-pill-btn ${activeSubTab === tab.id ? 'active' : ''}`}
-            onClick={() => setActiveSubTab(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
+  const handleExplorerClear = useCallback((role) => {
+    const map = { photos: 'foto', edited: 'edited', out: 'simpan' };
+    clearGroup(map[role] || role);
+  }, [clearGroup]);
+
+  const handleExplorerManual = useCallback((role, next) => {
+    const map = { photos: 'foto', edited: 'edited', out: 'simpan' };
+    const key = map[role];
+    if (!key) return;
+    if (next) setFollow((f) => ({ ...f, [key]: false }));
+    else clearGroup(key);
+  }, [clearGroup]);
+
+  const handleExplorerOverwrite = useCallback((next) => {
+    if (isInspection) setInspectionOverwrite(next === true);
+    else if (folderMode === 'single') setOverwriteOriginal(next === true);
+  }, [isInspection, folderMode]);
+
+  const handleExplorerMode = useCallback((nextMode) => {
+    if (pipelineState.running) return;
+    setActivityType(nextMode === 'inspection' ? 'pemeriksaan' : 'perawatan');
+  }, [pipelineState.running]);
+
+  const handleExplorerDual = useCallback((n) => {
+    if (pipelineState.running) return;
+    const nextDual = Number(n) === 2;
+    setFolderMode(nextDual ? 'dual' : 'single');
+    if (nextDual) setOverwriteOriginal(false);
+  }, [pipelineState.running]);
+
+  const pipelineActionBar = (
+    <div className="tm-action-bar">
+      <div className="tm-progress-line">
+        <small>
+          {pipelineState.running
+            ? `Sedang berjalan: ${pipelineState.step_name || 'proses'}${pipelineState.sub_total > 0 ? ` (${pipelineState.sub_current}/${pipelineState.sub_total})` : ''}`
+            : 'Siap menjalankan proses'}
+        </small>
+        <b>{pipelineState.progress}%</b>
       </div>
+      <div className="tm-progress-track">
+        <div className="tm-progress-fill" style={{ width: `${pipelineState.progress}%`, background: pipelineState.error ? '#dc2626' : 'var(--accent)' }} />
+      </div>
+      <div className="row">
+        {!pipelineState.running && typeof onSubTabChange === 'function' && (
+          <>
+            <button type="button" className="small bare" onClick={() => onSubTabChange('schedule')}>Lihat jadwal</button>
+            <button type="button" className="small bare" onClick={() => onSubTabChange('gallery')}>Periksa posisi tanggal</button>
+          </>
+        )}
+      </div>
+      {!pipelineState.running ? (
+        <button type="button" id="btn-start" className="primary wide" disabled={pipelineErrors.length > 0} onClick={handleStartPipeline}>
+          Mulai {isInspection ? 'Pemeriksaan' : 'Perawatan'} · {displaySelectedSteps.length} tahap
+        </button>
+      ) : (
+        <button type="button" id="btn-cancel" className="wide tm-cancel-btn" onClick={handleCancelPipeline}>
+          Batalkan Proses
+        </button>
+      )}
+    </div>
+  );
 
-      {/* X8: 4 grup folder — tampil di semua sub-tab */}
-      <div style={{ display: 'flex', flex: 1, minHeight: 0, gap: '1rem', width: '100%', overflow: 'hidden' }}>
-        <FolderGroupsPanel
-          groups={groupList}
-          activeKey={TAB_GROUP[activeSubTab] || 'source'}
-          running={pipelineState.running}
-          isActive={isActive}
-          storageKey="timemark"
-          mode={effectiveFolderMode}
-          onModeChange={setFolderMode}
-          lockMode={isInspection}
-          stepsReadOnly={isInspection}
-          steps={displaySteps}
-          selectedSteps={displaySelectedSteps}
-          onToggleStep={handleToggleStep}
-          stepStatus={pipelineState.step_statuses || EMPTY_STATUS}
-          progress={pipelineState.running && pipelineState.sub_total > 0 ? `${pipelineState.sub_current}/${pipelineState.sub_total}` : ''}
-          onSelectNode={onSelectNode}
-          onChangeRoot={onChangeRoot}
-          onClearGroup={clearGroup}
-          onToggleFollow={toggleFollow}
-        />
-        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
-
-      {/* SUB-TAB 1: PIPELINE PROSES */}
-      <div style={{ display: activeSubTab === 'pipeline' ? 'flex' : 'none', gap: '1.25rem', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
-        
-        {/* Kolom Kiri: Form Konfigurasi Folder & Step */}
-        <div style={{ flex: '0 0 360px', display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto', paddingRight: '0.5rem' }}>
-          
-          {/* X13/X14: card mode & tahapan pindah ke panel folder; form tinggal Opsi Proses */}
-          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem' }}>
-            <h3 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '0.75rem' }}>
-              ⚙️ Opsi Proses
-            </h3>
-            {/* Jenis Kegiatan: Perawatan (perilaku lama) / Pemeriksaan */}
-            <div style={{ marginBottom: '0.5rem' }}>
-              <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <span>🧾</span> Jenis Kegiatan:
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '0.5rem' }}>
-                {[['perawatan', 'Perawatan'], ['pemeriksaan', 'Pemeriksaan']].map(([val, label]) => (
+  const pipelineExplorerFooter = (
+    <>
+      <details className="tm-details" open>
+        <summary>Tahapan proses · {displaySelectedSteps.length} dari {displaySteps.length} dipilih</summary>
+        <div className="tm-steps">
+          {displaySteps.map((s) => {
+            const checked = displaySelectedSteps.includes(s.id);
+            const status = pipelineState.step_statuses?.[s.key] || 'pending';
+            return (
+              <label className="tm-step" key={s.id}>
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  disabled={pipelineState.running || isInspection}
+                  onChange={() => handleToggleStep(s.id)}
+                />
+                <span className="tm-step-name">
+                  {s.short || s.name}
+                  <small>{status === 'done' ? 'selesai' : status === 'running' ? 'berjalan' : 'tahap ' + s.id}</small>
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      </details>
+      <details className="tm-details">
+        <summary>Opsi lanjutan dan pengaturan Timemark</summary>
+        <div className="tm-options">
+          {displaySelectedSteps.includes('4') && (
+            <div className="tm-option-box">
+              <strong style={{ display: 'block', marginBottom: 6 }}>Detektor Timemark (Step 4)</strong>
+              <div className="tm-detectors">
+                {[
+                  ['paddle_ocr', 'LaMa AI (Hapus Teks)', 'Inpainting offline'],
+                  ['google_vision', 'Google AI Vision', 'Deteksi bounding-box online'],
+                  ['timpa_tanggal', 'Timpa Tanggal', 'PaddleOCR + timpa box blur'],
+                ].map(([val, label, desc]) => (
                   <button
                     key={val}
                     type="button"
+                    aria-pressed={detector === val}
                     disabled={pipelineState.running}
-                    aria-pressed={activityType === val}
-                    onClick={() => setActivityType(val)}
-                    style={{
-                      padding: '0.55rem 0.65rem',
-                      borderRadius: '8px',
-                      border: activityType === val ? '2px solid #f59e0b' : '1px solid var(--border-color)',
-                      background: activityType === val ? 'rgba(245, 158, 11, 0.15)' : 'var(--bg-secondary)',
-                      color: activityType === val ? '#fbbf24' : 'var(--text-secondary)',
-                      cursor: pipelineState.running ? 'not-allowed' : 'pointer',
-                      fontWeight: 700,
-                      fontSize: '0.8rem',
-                      textAlign: 'center',
-                    }}
+                    onClick={() => setDetector(val)}
                   >
-                    {label}
+                    <b>{label}</b>
+                    <small>{desc}</small>
                   </button>
                 ))}
               </div>
-              {isInspection && (
-                <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.45rem', lineHeight: 1.4 }}>
-                  Mode Pemeriksaan: 1 folder sumber, tanggal dari nama PDF, tanpa jam/jadwal. Foto dokumentasi diganti di posisi asli. Folder Simpan PDF kosong = salinan di samping PDF sumber.
-                </div>
-              )}
             </div>
-            {/* Pilihan Metode Deteksi Timemark (Jika Step 4 Aktif) */}
-            {displaySelectedSteps.includes('4') && (
-              <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
-                <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                  <span>🔍</span> Detektor Timemark (Step 4):
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.6rem' }}>
-                  <button
-                    type="button"
-                    disabled={pipelineState.running}
-                    onClick={() => setDetector('paddle_ocr')}
-                    style={{
-                      padding: '0.6rem 0.75rem',
-                      borderRadius: '8px',
-                      border: detector === 'paddle_ocr' ? '2px solid #10b981' : '1px solid var(--border-color)',
-                      background: detector === 'paddle_ocr' ? 'rgba(16, 185, 129, 0.15)' : 'var(--bg-secondary)',
-                      color: detector === 'paddle_ocr' ? '#34d399' : 'var(--text-secondary)',
-                      cursor: pipelineState.running ? 'not-allowed' : 'pointer',
-                      textAlign: 'left',
-                      transition: 'all 0.2s',
-                      boxShadow: detector === 'paddle_ocr' ? '0 0 12px rgba(16, 185, 129, 0.25)' : 'none'
-                    }}
-                  >
-                    <div style={{ fontWeight: 800, fontSize: '0.8rem', display: 'flex', alignItems: 'center' }}>
-                      LaMa AI (Hapus Teks)
-                    </div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.3 }}>
-                      AI inpainting hapus teks bersih + watermark teks murni tanpa box hitam, 100% offline
-                    </div>
-                  </button>
+          )}
 
-                  <button
-                    type="button"
-                    disabled={pipelineState.running}
-                    onClick={() => setDetector('google_vision')}
-                    style={{
-                      padding: '0.6rem 0.75rem',
-                      borderRadius: '8px',
-                      border: detector === 'google_vision' ? '2px solid #a855f7' : '1px solid var(--border-color)',
-                      background: detector === 'google_vision' ? 'rgba(168, 85, 247, 0.15)' : 'var(--bg-secondary)',
-                      color: detector === 'google_vision' ? '#c084fc' : 'var(--text-secondary)',
-                      cursor: pipelineState.running ? 'not-allowed' : 'pointer',
-                      textAlign: 'left',
-                      transition: 'all 0.2s',
-                      boxShadow: detector === 'google_vision' ? '0 0 12px rgba(168, 85, 247, 0.25)' : 'none'
-                    }}
-                  >
-                    <div style={{ fontWeight: 800, fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                      <span>✨</span> Google AI Vision (Otomatis)
-                    </div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.3 }}>
-                      Deteksi bounding-box tulisan waktu via AI Cloud Vision
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={pipelineState.running}
-                    onClick={() => setDetector('timpa_tanggal')}
-                    style={{
-                      padding: '0.6rem 0.75rem',
-                      borderRadius: '8px',
-                      border: detector === 'timpa_tanggal' ? '2px solid #0284c7' : '1px solid var(--border-color)',
-                      background: detector === 'timpa_tanggal' ? 'rgba(2, 132, 199, 0.15)' : 'var(--bg-secondary)',
-                      color: detector === 'timpa_tanggal' ? '#38bdf8' : 'var(--text-secondary)',
-                      cursor: pipelineState.running ? 'not-allowed' : 'pointer',
-                      textAlign: 'left',
-                      transition: 'all 0.2s',
-                      boxShadow: detector === 'timpa_tanggal' ? '0 0 12px rgba(2, 132, 199, 0.25)' : 'none'
-                    }}
-                  >
-                    <div style={{ fontWeight: 800, fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                      <span>🎯</span> Timpa Tanggal
-                    </div>
-                    <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.3 }}>
-                      PaddleOCR cari tanggal lama, lalu timpa box blur + teks baru langsung
-                    </div>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Opsi Lewati Foto yang Sudah Diedit (khusus Step 4) */}
-            {!isInspection && selectedSteps.includes('4') && (
-              <div style={{ marginTop: '0.85rem' }}>
-                <div style={{
-                  background: skipEdited ? 'rgba(16, 185, 129, 0.12)' : 'var(--bg-secondary)',
-                  border: skipEdited ? '1px solid #10b981' : '1px solid var(--border-color)',
-                  borderRadius: '8px',
-                  padding: '0.75rem 0.85rem',
-                  transition: 'all 0.2s'
-                }}>
-                  <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      disabled={pipelineState.running}
-                      checked={skipEdited}
-                      onChange={e => setSkipEdited(e.target.checked)}
-                      style={{ marginTop: '0.2rem', accentColor: '#10b981' }}
-                    />
-                    <div>
-                      <div style={{ fontSize: '0.825rem', fontWeight: 700, color: skipEdited ? '#34d399' : 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                        <span>⏭️</span> Lewati Foto yang Sudah Diedit (Step 4)
-                      </div>
-                      <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.35 }}>
-                        Foto yang sudah berhasil diedit dan tanggalnya masih cocok akan dilewati (tidak dihapus/di-OCR ulang). Matikan bila ingin memproses ulang seluruh foto.
-                      </div>
-                    </div>
-                  </label>
-                </div>
-              </div>
-            )}
-
-              {/* Opsi Jadwal Tersimpan / Eksternal (schedule.json) */}
-              {!isInspection && (
-              <div style={{
-                marginTop: '0.55rem',
-                background: useCustomSchedule ? 'rgba(99, 102, 241, 0.12)' : 'var(--bg-secondary)',
-                border: useCustomSchedule ? '1px solid #6366f1' : '1px solid var(--border-color)',
-                borderRadius: '8px',
-                padding: '0.75rem 0.85rem',
-                transition: 'all 0.2s'
-              }}>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    disabled={pipelineState.running}
-                    checked={useCustomSchedule}
-                    onChange={e => setUseCustomSchedule(e.target.checked)}
-                    style={{ marginTop: '0.2rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer', accentColor: '#6366f1' }}
-                  />
-                  <div style={{ flex: 1 }}>
-                    <div style={{ fontSize: '0.85rem', fontWeight: 700, color: useCustomSchedule ? '#818cf8' : 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                      <span>📅</span> Folder Schedule (schedule.json) — {useCustomSchedule ? 'ON' : 'OFF'}
-                    </div>
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.4 }}>
-                      Sangat cocok untuk memproses sebagian file (misal 5 file). Step 3 otomatis dilewati, Step 4 & 5 langsung memakai tanggal & jam aset dari berkas jadwal ini.
-                    </div>
-                  </div>
-                </label>
-
-                {useCustomSchedule && (
-                  <div style={{ marginTop: '0.65rem', display: 'flex', flexDirection: 'column', gap: '0.4rem', borderTop: '1px dashed var(--border-color)', paddingTop: '0.55rem' }}>
-                    <div style={{ display: 'flex', gap: '0.4rem' }}>
-                      <input
-                        type="text"
-                        placeholder="Pilih berkas schedule.json yang sudah ada..."
-                        value={customSchedulePath}
-                        onChange={e => handleCustomScheduleChange(e.target.value)}
-                        disabled={pipelineState.running}
-                        style={{
-                          flex: 1,
-                          padding: '0.45rem 0.65rem',
-                          background: 'var(--bg-card)',
-                          border: '1px solid var(--border-color)',
-                          borderRadius: '6px',
-                          color: 'var(--text-primary)',
-                          fontSize: '0.8rem'
-                        }}
-                      />
-                      <button
-                        type="button"
-                        disabled={pipelineState.running}
-                        onClick={handlePickCustomSchedule}
-                        style={{
-                          padding: '0.45rem 0.75rem',
-                          background: '#6366f1',
-                          color: '#ffffff',
-                          border: 'none',
-                          borderRadius: '6px',
-                          cursor: pipelineState.running ? 'not-allowed' : 'pointer',
-                          fontSize: '0.8rem',
-                          fontWeight: 600,
-                          whiteSpace: 'nowrap'
-                        }}
-                      >
-                        📄 Pilih Schedule…
-                      </button>
-                    </div>
-
-                    {scheduleInfo && (
-                      <div style={{
-                        fontSize: '0.75rem',
-                        color: scheduleInfo.ok ? '#22c55e' : '#ef4444',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '0.35rem',
-                        padding: '0.3rem 0.5rem',
-                        background: scheduleInfo.ok ? 'rgba(34, 197, 94, 0.12)' : 'rgba(239, 68, 68, 0.12)',
-                        border: `1px solid ${scheduleInfo.ok ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`,
-                        borderRadius: '6px'
-                      }}>
-                        {scheduleInfo.ok ? (
-                          <span>✓ Berkas valid: <b>{scheduleInfo.recordCount} aset</b> terdaftar dalam <b>{scheduleInfo.dayCount} hari kerja</b>.</span>
-                        ) : (
-                          <span>⚠️ {scheduleInfo.error || 'Berkas jadwal tidak valid atau tidak terbaca.'}</span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-              )}
-
-            {/* Opsi Bagi Foto & Jam Multi-Baris Aset */}
-            {!isInspection && (
-            <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
-              <div style={{
-                background: splitMultiAssetRows ? 'rgba(59, 130, 246, 0.12)' : 'var(--bg-secondary)',
-                border: splitMultiAssetRows ? '1px solid #3b82f6' : '1px solid var(--border-color)',
-                borderRadius: '8px',
-                padding: '0.75rem 0.85rem',
-                transition: 'all 0.2s'
-              }}>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    disabled={pipelineState.running}
-                    checked={splitMultiAssetRows}
-                    onChange={e => setSplitMultiAssetRows(e.target.checked)}
-                    style={{ marginTop: '0.2rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer', accentColor: '#3b82f6' }}
-                  />
-                  <div>
-                    <div style={{ fontSize: '0.825rem', fontWeight: 700, color: splitMultiAssetRows ? '#60a5fa' : 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                      <span>📑</span> Bagi Foto & Jam Sesuai Jumlah Baris Aset
-                    </div>
-                    <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.35 }}>
-                      Jika dokumen memiliki beberapa baris aset (misal PDSE), total durasi (420 menit) dibagi rata ke seluruh aset dan foto diduplikasi per baris pada lembar PDF.
-                    </div>
-                  </div>
-                </label>
-              </div>
-
-              {/* Opsi Jam Watermark (ON / OFF) */}
-              <div style={{
-                marginTop: '0.55rem',
-                background: includeTime ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.08)',
-                border: includeTime ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(239, 68, 68, 0.25)',
-                borderRadius: '8px',
-                padding: '0.75rem 0.85rem',
-                transition: 'all 0.2s'
-              }}>
-                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.6rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    disabled={pipelineState.running}
-                    checked={includeTime}
-                    onChange={e => setIncludeTime(e.target.checked)}
-                    style={{ marginTop: '0.2rem', cursor: pipelineState.running ? 'not-allowed' : 'pointer', accentColor: '#10b981' }}
-                  />
-                  <div>
-                    <div style={{ fontSize: '0.825rem', fontWeight: 700, color: includeTime ? '#34d399' : '#f87171', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                      <span>⏰</span> Sertakan Jam pada Watermark ({includeTime ? 'ON / Ada Jam' : 'OFF / Tanggal Saja'})
-                    </div>
-                    <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.2rem', lineHeight: 1.35 }}>
-                      {includeTime
-                        ? 'Watermark foto menyertakan tanggal dan jam dinas (contoh: Sabtu, 11 Januari 2025 08:30).'
-                        : 'Watermark foto hanya mencantumkan hari dan tanggal tanpa jam (contoh: Sabtu, 11 Januari 2025).'}
-                    </div>
-                  </div>
-                </label>
-              </div>
-
-            </div>
-            )}
-            {/* X13: Timpa PDF sumber dipindah dari card mode yang dihapus */}
-            <div style={{ marginTop: '0.85rem', paddingTop: '0.85rem', borderTop: '1px solid var(--border-color)' }}>
-              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: effectiveFolderMode === 'single' ? 'pointer' : 'not-allowed', opacity: effectiveFolderMode === 'single' ? 1 : 0.55 }}>
-                <input
-                  type="checkbox"
-                  checked={isOverwriteActive}
-                  disabled={effectiveFolderMode !== 'single' || pipelineState.running}
-                  onChange={e => (isInspection ? setInspectionOverwrite(e.target.checked) : setOverwriteOriginal(e.target.checked))}
-                  style={{ marginTop: '0.2rem' }}
-                />
-                <div>
-                  <strong style={{ fontSize: '0.825rem', color: 'var(--text-primary)', display: 'block' }}>
-                    Timpa Langsung Berkas PDF di Folder Sumber
-                  </strong>
-                  <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', display: 'block', marginTop: '0.15rem' }}>
-                    {effectiveFolderMode !== 'single'
-                      ? 'Khusus mode 1 Folder. Pada mode 2 Folder, hasil merge tetap disimpan ke FOLDER SIMPAN PDF.'
-                      : (isOverwriteActive
-                        ? '⚠️ Aktif: Berkas PDF di folder sumber ditimpa langsung tanpa cadangan. FOLDER SIMPAN PDF otomatis mengikuti folder sumber.'
-                        : (isInspection && !inspectionSimpanPath()
-                          ? 'Tidak aktif: Hasil disalin di samping PDF sumber (<nama>_merged.pdf) tanpa menyentuh file asli.'
-                          : 'Tidak aktif: Hasil merge disimpan ke folder output terpisah tanpa menyentuh file asli.'))}
-                  </span>
-                </div>
+          {!isInspection && selectedSteps.includes('4') && (
+            <div className="tm-option-box">
+              <label>
+                <input type="checkbox" disabled={pipelineState.running} checked={skipEdited} onChange={(e) => setSkipEdited(e.target.checked)} />
+                <span><b>Lewati Foto yang Sudah Diedit (Step 4)</b><small>Foto yang sudah berhasil diedit dan tanggalnya cocok dilewati.</small></span>
               </label>
             </div>
-          </div>
+          )}
 
-          {/* Action Buttons */}
-          <div style={{ display: 'flex', gap: '0.6rem', marginTop: 'auto', paddingBottom: '0.5rem' }}>
-            {!pipelineState.running ? (
-              <button
-                onClick={handleStartPipeline}
-                style={{
-                  flex: 1,
-                  padding: '0.75rem',
-                  background: 'var(--accent)',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '6px',
-                  fontWeight: 600,
-                  fontSize: '0.88rem',
-                  cursor: 'pointer',
-                  transition: 'background 0.2s'
-                }}
-              >
-                🚀 Mulai Pipeline
-              </button>
-            ) : (
-              <button
-                onClick={handleCancelPipeline}
-                style={{
-                  flex: 1,
-                  padding: '0.75rem',
-                  background: '#dc2626',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '6px',
-                  fontWeight: 600,
-                  fontSize: '0.9rem',
-                  cursor: 'pointer'
-                }}
-              >
-                🛑 Batalkan Proses
-              </button>
-            )}
-          </div>
-
-        </div>
-
-        {/* Kolom Kanan: Progres & Terminal Log */}
-        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '1rem', minHeight: 0, overflow: 'hidden' }}>
-          
-          {/* Progress Bar Card */}
-          <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem 1.25rem' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
-                {pipelineState.running
-                  ? `Sedang Berjalan: ${pipelineState.step_name}${pipelineState.sub_total > 0 ? ` (${pipelineState.sub_current}/${pipelineState.sub_total})` : ''}`
-                  : 'Siap menjalankan proses'}
-              </span>
-              <strong style={{ fontSize: '0.9rem', color: 'var(--text-primary)' }}>
-                {pipelineState.progress}%
-              </strong>
-            </div>
-            <div style={{ width: '100%', height: '8px', background: 'var(--bg-secondary)', borderRadius: '4px', overflow: 'hidden' }}>
-              <div
-                style={{
-                  width: `${pipelineState.progress}%`,
-                  height: '100%',
-                  background: pipelineState.error ? '#dc2626' : 'var(--accent)',
-                  transition: 'width 0.3s ease'
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Terminal Console Log */}
-          <div style={{
-            flex: 1,
-            background: '#090d16',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            padding: '1rem',
-            fontFamily: 'monospace',
-            fontSize: '0.8rem',
-            overflowY: 'auto',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.25rem',
-            userSelect: 'text'
-          }}>
-            <div style={{
-              color: '#64748b',
-              borderBottom: '1px solid #1e293b',
-              paddingBottom: '0.4rem',
-              marginBottom: '0.4rem',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center'
-            }}>
-              <span style={{ fontWeight: 600 }}>
-                Console Log Pipeline — Output Real-Time {pipelineState.logs.length > 0 ? `(${pipelineState.logs.length})` : ''}
-              </span>
-              {pipelineState.logs.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handleCopyLogs}
-                  style={{
-                    padding: '0.2rem 0.6rem',
-                    background: copiedLog ? '#14532d' : 'var(--bg-secondary)',
-                    color: copiedLog ? '#86efac' : 'var(--accent)',
-                    border: `1px solid ${copiedLog ? '#22c55e' : 'var(--border-color)'}`,
-                    borderRadius: '4px',
-                    fontSize: '0.75rem',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.35rem',
-                    transition: 'all 0.2s'
-                  }}
-                  title="Salin seluruh isi log terminal ke clipboard"
-                >
-                  <span>{copiedLog ? '✓' : '📋'}</span>
-                  <span>{copiedLog ? 'Tersalin!' : 'Salin Log'}</span>
-                </button>
+          {!isInspection && (
+            <div className="tm-option-box">
+              <label>
+                <input type="checkbox" disabled={pipelineState.running} checked={useCustomSchedule} onChange={(e) => setUseCustomSchedule(e.target.checked)} />
+                <span><b>Folder Schedule (schedule.json) — {useCustomSchedule ? 'ON' : 'OFF'}</b><small>Step 3 dilewati; Step 4 &amp; 5 memakai tanggal dan jam dari jadwal.</small></span>
+              </label>
+              {useCustomSchedule && (
+                <div style={{ marginTop: 7, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    <input
+                      type="text"
+                      placeholder="Pilih berkas schedule.json yang sudah ada..."
+                      value={customSchedulePath}
+                      disabled={pipelineState.running}
+                      onChange={(e) => handleCustomScheduleChange(e.target.value)}
+                      style={{ flex: 1, minWidth: 0 }}
+                    />
+                    <button type="button" className="small" disabled={pipelineState.running} onClick={handlePickCustomSchedule}>Pilih Schedule…</button>
+                  </div>
+                  {scheduleInfo && (
+                    <small style={{ color: scheduleInfo.ok ? '#22c55e' : '#ef4444' }}>
+                      {scheduleInfo.ok
+                        ? `✓ Valid: ${scheduleInfo.recordCount} aset dalam ${scheduleInfo.dayCount} hari kerja.`
+                        : `⚠ ${scheduleInfo.error || 'Berkas jadwal tidak valid atau tidak terbaca.'}`}
+                    </small>
+                  )}
+                </div>
               )}
             </div>
-            {pipelineState.logs.map((lg, idx) => (
-              <div key={idx} style={{
-                color: lg.type === 'error' ? '#f87171' : lg.type === 'warn' ? '#fbbf24' : lg.type === 'success' ? '#4ade80' : '#e2e8f0',
-                lineHeight: 1.45,
-                wordBreak: 'break-all',
-                userSelect: 'text'
-              }}>
-                <span style={{ color: '#64748b', marginRight: '0.5rem' }}>[{lg.ts}]</span>
-                {lg.msg}
-              </div>
-            ))}
-            {pipelineState.logs.length === 0 && (
-              <div style={{ color: '#475569', fontStyle: 'italic', margin: 'auto' }}>
-                Log aktivitas akan ditampilkan di sini saat proses dijalankan.
-              </div>
-            )}
-            <div ref={logEndRef} />
-          </div>
+          )}
 
+          {!isInspection && (
+            <>
+              <div className="tm-option-box">
+                <label>
+                  <input type="checkbox" disabled={pipelineState.running} checked={splitMultiAssetRows} onChange={(e) => setSplitMultiAssetRows(e.target.checked)} />
+                  <span><b>Bagi Foto &amp; Jam Sesuai Jumlah Baris Aset</b><small>Durasi dibagi rata ke seluruh aset dan foto diduplikasi per baris.</small></span>
+                </label>
+              </div>
+              <div className="tm-option-box">
+                <label>
+                  <input type="checkbox" disabled={pipelineState.running} checked={includeTime} onChange={(e) => setIncludeTime(e.target.checked)} />
+                  <span><b>Sertakan Jam pada Watermark ({includeTime ? 'ON' : 'OFF'})</b><small>Matikan untuk watermark tanggal saja tanpa jam.</small></span>
+                </label>
+              </div>
+            </>
+          )}
 
+          {isInspection && (
+            <div className="tm-option-box">
+              <small>
+                Mode Pemeriksaan: satu folder sumber, tanggal dari nama PDF, tanpa jam/personil/No. SC/jadwal.
+                Hasil default disimpan di samping sumber dengan akhiran _merged.pdf. Timpa Langsung terpisah, default mati.
+              </small>
+            </div>
+          )}
         </div>
+      </details>
+    </>
+  );
 
+  const pipelineLogFooter = (
+    <details className="fx-log-details" open={pipelineState.running || pipelineState.logs.length > 0}>
+      <summary>
+        Log aktivitas{pipelineState.logs.length > 0 ? ` (${pipelineState.logs.length})` : ''}
+      </summary>
+      <div className="tm-log-toolbar">
+        {pipelineState.logs.length > 0 && (
+          <button type="button" className="small" onClick={handleCopyLogs}>
+            {copiedLog ? '✓ Tersalin!' : 'Salin Log'}
+          </button>
+        )}
       </div>
+      <div className="tm-log">
+        {pipelineState.logs.map((lg, idx) => (
+          <div
+            key={idx}
+            className="tm-log-line"
+            style={{
+              color: lg.type === 'error' ? '#f87171' : lg.type === 'warn' ? '#fbbf24' : lg.type === 'success' ? '#4ade80' : '#e2e8f0',
+            }}
+          >
+            <span style={{ color: '#64748b', marginRight: 6 }}>[{lg.ts}]</span>
+            {lg.msg}
+          </div>
+        ))}
+        {pipelineState.logs.length === 0 && (
+          <div style={{ color: '#64748b', fontStyle: 'italic' }}>Log aktivitas akan ditampilkan di sini saat proses dijalankan.</div>
+        )}
+        <div ref={logEndRef} />
+      </div>
+    </details>
+  );
 
-      {/* SUB-TAB: SCHEDULE SHEET & DAFTAR JADWAL */}
+  const pipelineView = (
+    <div style={{ flex: 1, minHeight: 0, minWidth: 0, width: '100%', display: activeSubTab === 'pipeline' ? 'flex' : 'none', flexDirection: 'column', overflow: 'hidden' }}>
+      <FolderExplorer
+        inline
+        open
+        active={isActive && activeSubTab === 'pipeline'}
+        title="Proses Timemark"
+        mode={explorerMode}
+        dual={explorerDual}
+        onModeChange={handleExplorerMode}
+        onDualChange={handleExplorerDual}
+        roles={explorerRoles}
+        manual={explorerManual}
+        autoPaths={explorerAutoPaths}
+        overwrite={isOverwriteActive}
+        initialPath={explorerRoles.source || explorerRoles.target || explorerRoles.out || ''}
+        initialRole="source"
+        running={pipelineState.running}
+        onAssignRole={handleExplorerAssign}
+        onClearRole={handleExplorerClear}
+        onSetManual={handleExplorerManual}
+        onOverwriteChange={handleExplorerOverwrite}
+        actionBar={pipelineActionBar}
+        explorerFooter={pipelineExplorerFooter}
+        layoutFooter={pipelineLogFooter}
+      />
+    </div>
+  );
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', gap: '1rem', overflow: 'hidden' }}>
+
+      {/* Navigasi sub-tab kini berada di sidebar kiri (14 tujuan Task 9). */}
+      {pipelineView}
+
+      {/* Task 11: lokasi Galeri diubah lewat Explorer internal yang disetujui */}
+      {galleryExplorerOpen && activeSubTab === 'gallery' && (
+        <FolderExplorer
+          open
+          inline={false}
+          active={isActive}
+          onClose={() => setGalleryExplorerOpen(false)}
+          title="Lokasi Foto Galeri"
+          mode={explorerMode}
+          dual={explorerDual}
+          onModeChange={handleExplorerMode}
+          onDualChange={handleExplorerDual}
+          roles={explorerRoles}
+          manual={explorerManual}
+          autoPaths={explorerAutoPaths}
+          overwrite={isOverwriteActive}
+          initialPath={folderFor('gallery', 'export', currentActiveExport) || explorerRoles.source || explorerRoles.photos || ''}
+          initialRole="photos"
+          running={pipelineState.running}
+          onAssignRole={handleExplorerAssign}
+          onClearRole={handleExplorerClear}
+          onSetManual={handleExplorerManual}
+          onOverwriteChange={handleExplorerOverwrite}
+        />
+      )}
+
+      {coreExplorerOpen && activeSubTab === 'correction' && (
+        <FolderExplorer
+          open
+          inline={false}
+          active={isActive}
+          onClose={() => setCoreExplorerOpen(false)}
+          title="Folder PDF Core"
+          mode="maintenance"
+          dual={1}
+          showModeToggle={false}
+          availableRoleKeys={['source']}
+          initialRole="source"
+          initialPath={coreTargetDir || explorerRoles.source || ''}
+          roles={{ source: coreTargetDir }}
+          manual={{}}
+          autoPaths={{}}
+          overwrite={false}
+          showOverwrite={false}
+          showExample={false}
+          onAssignRole={(role, path) => {
+            if (role === 'source') {
+              setCoreFolder(path);
+              return { ok: true };
+            }
+            return { ok: false, error: 'Peran tidak dikenal.' };
+          }}
+          onClearRole={(role) => {
+            if (role === 'source') setCoreFolder('');
+          }}
+        />
+      )}
+
+      <div style={{ display: activeSubTab === 'pipeline' ? 'none' : 'flex', flex: 1, minHeight: 0, gap: '1rem', width: '100%', overflow: 'hidden' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden' }}>
+
+      {/* SUB-TAB: JADWAL PEKERJAAN */}
       <div style={{ display: activeSubTab === 'schedule' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', height: '100%', minHeight: 0, overflow: 'hidden' }}>
         <ScheduleSheetPanel
           isActive={isActive && activeSubTab === 'schedule'}
@@ -967,22 +847,24 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
           onScheduleGenerated={() => setSyncVersion(v => v + 1)}
           onTargetDirChange={(newTarget) => setDir('source', newTarget)}
           onPickFolder={() => handlePickFolder((p) => setDir('source', p), 'single')}
+          onSubTabChange={setActiveSubTab}
         />
       </div>
 
-      {/* SUB-TAB 2: GALERI & EDIT FOTO */}
+      {/* SUB-TAB 2: EDITOR POSISI TANGGAL PER FILE */}
       <div style={{ display: activeSubTab === 'gallery' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         <GalleryPanel
           isActive={isActive && activeSubTab === 'gallery'}
           exportDir={folderFor('gallery', 'export', currentActiveExport)}
+          editedDir={folderFor('gallery', 'edited', editedPath())}
           targetDir={folderFor('gallery', 'target', currentActiveTarget)}
-          onPickFolder={() => handlePickFolder((p) => setDir('foto', p), 'export')}
+          onPickFolder={() => setGalleryExplorerOpen(true)}
           schedulePath={useCustomSchedule ? customSchedulePath : ''}
           syncVersion={syncVersion}
         />
       </div>
 
-      {/* SUB-TAB: GANTI TANGGAL FOTO */}
+      {/* SUB-TAB: EDITOR TANGGAL PER FOTO */}
       <div style={{ display: activeSubTab === 'batch-date' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         <BatchDateEditorPanel
           isActive={isActive && activeSubTab === 'batch-date'}
@@ -991,16 +873,16 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
         />
       </div>
 
-      {/* SUB-TAB 3: PROFIL PEGAWAI */}
+      {/* SUB-TAB 3: DATA PEGAWAI */}
       <div style={{ display: activeSubTab === 'employee' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
-        <EmployeeManagerPanel />
+        <EmployeeManagerPanel onSubTabChange={setActiveSubTab} />
       </div>
 
-      {/* SUB-TAB 4: KOREKSI DOKUMEN */}
+      {/* SUB-TAB 4: EDITOR CORE SERAT OPTIK */}
       <div style={{ display: activeSubTab === 'correction' ? 'flex' : 'none', flexDirection: 'column', flex: 1, width: '100%', minHeight: 0, overflow: 'hidden' }}>
         <CorrectionPanel
-          targetDir={folderFor('correction', 'target', currentActiveTarget)}
-          onPickFolder={() => handlePickFolder((p) => setDir('source', p), 'single')}
+          targetDir={coreTargetDir}
+          onPickFolder={() => setCoreExplorerOpen(true)}
         />
       </div>
 
@@ -1010,11 +892,83 @@ export default function TimemarkModule({ isActive = true, onProgress }) {
           isActive={isActive && activeSubTab === 'export'}
           targetDir={folderFor('export', 'target', currentActiveTarget)}
           exportDir={folderFor('export', 'export', currentActiveExport)}
+          onSubTabChange={setActiveSubTab}
+          onSourceDirChange={(p) => setDir('source', p)}
         />
       </div>
 
         </div>
       </div>
+
+      {pendingIncomingJob && (
+        <div className="t13c-modal-backdrop" role="presentation">
+          <div
+            className="t13c-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="t13c-incoming-title"
+            data-testid="incoming-pdf-review"
+          >
+            <h2 id="t13c-incoming-title">Tinjau hasil PDF sebelum diterapkan</h2>
+            <div className="t13c-field">
+              <label htmlFor="t13c-incoming-folder">Folder hasil</label>
+              <input
+                id="t13c-incoming-folder"
+                type="text"
+                className="t13c-path-input"
+                readOnly
+                value={pendingIncomingJob.folder || '(folder tidak diketahui)'}
+              />
+            </div>
+            <div className="t13c-field">
+              <span>Lokasi saat ini</span>
+              <div className="t13c-hint">{srcPath() || '(belum ada folder sumber)'}</div>
+            </div>
+            <div>
+              <b>Daftar berkas ({pendingIncomingJob.files.length})</b>
+              <div className="t13c-file-list">
+                {pendingIncomingJob.files.length === 0 ? (
+                  <div className="t13c-file-item"><span>Tidak ada rincian berkas dari pekerjaan ini.</span></div>
+                ) : (
+                  pendingIncomingJob.files.map((f, idx) => (
+                    <div className="t13c-file-item" key={`${f.path}-${idx}`}>
+                      <span>{f.name}</span>
+                      <small>{f.path}</small>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+            <div className="t13c-scope-warning">
+              <strong>Perhatian cakupan folder:</strong> Pipeline Timemark memproses seluruh isi folder yang dipilih, bukan hanya berkas yang diunduh atau terdaftar di atas. Subfolder dan PDF lain di folder ini juga akan terbaca. Periksa lokasi sebelum melanjutkan.
+            </div>
+            {pipelineState.running && (
+              <div className="t13c-banner warning" style={{ margin: 0 }} role="alert">
+                Proses Timemark sedang berjalan. Lokasi tidak dapat diganti sampai proses selesai atau dibatalkan. Tidak ada perubahan yang diterapkan.
+              </div>
+            )}
+            <div className="t13c-hint">
+              Tidak ada folder, pilihan, atau proses yang diganti sebelum Anda menekan "Terapkan lokasi". Membatalkan tidak mengubah apa pun dan tidak memulai proses otomatis.
+            </div>
+            <div className="t13c-modal-actions">
+              <button type="button" className="t13c-btn" onClick={handleIncomingCancel}>
+                Batal
+              </button>
+              <span className="t13c-spacer" />
+              <button
+                type="button"
+                className="t13c-btn primary"
+                onClick={handleIncomingConfirm}
+                disabled={pipelineState.running || !pendingIncomingJob.folder}
+              >
+                Terapkan lokasi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
-}
+});
+
+export default TimemarkModule;

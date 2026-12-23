@@ -19,6 +19,7 @@ export default function ManualCropModal({
   asset,
   photo,
   exportDir,
+  editedDir = '',
   activeDetector = 'google_vision',
   onCropApplied
 }) {
@@ -270,6 +271,7 @@ export default function ManualCropModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDir || undefined,
           rel: targetKey,
           cropBox: cropBoxArray,
           applyToFolder,
@@ -303,6 +305,7 @@ export default function ManualCropModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDir || undefined,
           rel: targetKey,
           quadrant: 'ORIGINAL',
           applyToFolder,

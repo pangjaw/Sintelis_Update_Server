@@ -4,6 +4,7 @@ import atexit
 import http.server
 import io
 import json
+import shutil
 import sys
 import tempfile
 import threading
@@ -12,6 +13,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -129,6 +131,115 @@ def check_archive_paths():
                 assert all(not photo["hasOutput"] and photo["outputMeta"]["ocrFailed"] for _, photo in scan(failed_target))
                 source = target.parent
                 assert all(photo["outputMeta"]["baked"] for _, photo in scan(target))
+
+                # Pembatalan aman batch arsip: berhenti di batas foto, hasil selesai bertahan, lock lepas, bisa diulang.
+                ocr.return_value = ((14, 220, 160, 236), "stage_paddle_ocr", None)
+                cancel_root = target / "cancel_fixture"
+                cancel_source = cancel_root / "Foto"
+                cancel_target = cancel_root / "04_edited_photos"
+                cancel_relatives = ("Aset/0.jpg", "Aset/50.jpg", "Aset/100.jpg")
+                for name in cancel_relatives:
+                    file_path = cancel_source / name
+                    file_path.parent.mkdir(parents=True, exist_ok=True)
+                    Image.new("RGB", (300, 300), "white").save(file_path)
+                cancel_original = {name: (cancel_source / name).read_bytes() for name in cancel_relatives}
+                cancel_folders = [{"relDir": "Aset", "photos": ["0.jpg", "50.jpg", "100.jpg"]}]
+                cancel_payload = dict(
+                    sourceDir=str(cancel_source), targetDir=str(cancel_target),
+                    dateText="Kamis, Des 10, 2026", inputDate="2026-12-10", timeMode="fixed",
+                    startTime="06:00", folders=cancel_folders,
+                )
+                cancel_state = {"done": False}
+
+                def lama_cancel_once(image, *args, **kwargs):
+                    if not cancel_state["done"]:
+                        cancel_state["done"] = True
+                        current = request("batch-date-status")
+                        assert current["running"] and current.get("runId"), current
+                        run_id = current["runId"]
+                        # Tanpa ID atau ID usang tidak boleh menghentikan batch aktif.
+                        for bad_payload, expected_code in (({}, 400), ({"runId": None}, 400),
+                                                           ({"runId": ""}, 400), ({"runId": "usang"}, 409)):
+                            try:
+                                request("batch-date-cancel", bad_payload)
+                                raise AssertionError(f"cancel {bad_payload!r} harus ditolak")
+                            except HTTPError as err:
+                                assert err.code == expected_code, (bad_payload, err.code)
+                        cancelled = request("batch-date-cancel", {"runId": run_id})
+                        assert cancelled["ok"] and cancelled["cancelled"], cancelled
+                        assert cancelled["runId"] == run_id, cancelled
+                    return image.copy()
+
+                cancel_run_id = [None]
+                with patch.object(engine, "lama_inpaint", side_effect=lama_cancel_once):
+                    started = request("batch-update-date", cancel_payload)
+                    assert started["started"] and started["total"] == 3 and started.get("runId"), started
+                    # Tunggu sampai permit cancel pertama terkirim dari dalam engine (satu foto selesai).
+                    deadline = time.monotonic() + 10
+                    last_status = None
+                    while time.monotonic() < deadline and not cancel_state["done"]:
+                        last_status = request("batch-date-status")
+                        if not last_status.get("running"):
+                            break
+                        time.sleep(0.02)
+                    assert cancel_state["done"], ("Pembatalan tidak terpicu di tengah batch", last_status)
+                    status = None
+                    while time.monotonic() < deadline:
+                        status = request("batch-date-status")
+                        if not status["running"]:
+                            break
+                        time.sleep(0.01)
+                    assert status and status["phase"] == "cancelled" and status["cancelled"] is True, status
+                    assert status["processedPhotos"] == 1 and status["done"] == 1, status
+                    assert "Dibatalkan aman" in status["message"], status
+                    assert not status["error"], status
+                    assert (cancel_target / "Aset/0.jpg").is_file(), "hasil selesai harus dipertahankan"
+                    assert not (cancel_target / "Aset/50.jpg").exists(), "foto berikutnya tidak boleh diproses"
+                    assert not (cancel_target / "Aset/100.jpg").exists(), "foto berikutnya tidak boleh diproses"
+                    # Endpoint pembatalan tidak mengganggu pekerjaan lain: tanpa batch aktif ditolak.
+                    try:
+                        request("batch-date-cancel", {"runId": started["runId"]})
+                        raise AssertionError("cancel tanpa batch aktif harus ditolak")
+                    except HTTPError as err:
+                        assert err.code == 409, err.code
+                    # Ulangi setelah batal: lock sudah lepas dan seluruh foto selesai.
+                    retried = request("batch-update-date", cancel_payload)
+                    assert retried["started"] and retried["total"] == 3, retried
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        retry_status = request("batch-date-status")
+                        if not retry_status["running"]:
+                            break
+                        time.sleep(0.01)
+                    assert retry_status["phase"] == "done" and retry_status["processedPhotos"] == 3, retry_status
+                    assert all((cancel_target / name).is_file() for name in cancel_relatives)
+                assert cancel_original == {name: (cancel_source / name).read_bytes() for name in cancel_relatives}
+
+                # Cakupan folder Virtual Layer menolak 422 bila hasil edit belum lengkap (tanpa sukses parsial).
+                partial_source = cancel_root / "Partial Source"
+                partial_target = cancel_root / "Partial Target"
+                for name in ("Aset2/0.jpg", "Aset2/50.jpg"):
+                    file_path = partial_source / name
+                    file_path.parent.mkdir(parents=True, exist_ok=True)
+                    Image.new("RGB", (300, 300), "white").save(file_path)
+                partial_output = partial_target / "Aset2/0.jpg"
+                partial_output.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (300, 300), "white").save(partial_output)
+                partial_meta = partial_target / "Aset2/meta.json"
+                try:
+                    request("manual-edit", dict(
+                        archive=True, sourceDir=str(partial_source), targetDir=str(partial_target),
+                        rawRelPath="Aset2/0.jpg", applyToFolder=True, saveOnly=True,
+                        processImmediately=False, bakeStamp=False, eraseBehindBox=False,
+                        xPos=14, yPos=220, dateText="Kamis, Des 10, 2026 06:00",
+                    ))
+                    raise AssertionError("folder saveOnly dengan hasil belum lengkap harus 422")
+                except HTTPError as err:
+                    assert err.code == 422, err.code
+                    payload = json.load(err)
+                    assert "Hasil edit belum tersedia" in payload["error"], payload
+                assert not partial_meta.exists(), "tidak boleh menulis metadata parsial"
+                shutil.rmtree(cancel_root, ignore_errors=True)
             finally:
                 server.shutdown()
 

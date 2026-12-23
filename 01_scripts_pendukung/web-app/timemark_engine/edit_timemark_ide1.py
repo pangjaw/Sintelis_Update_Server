@@ -2180,7 +2180,7 @@ def process_image(image_path: Path, output_path: Path, timemark_text: str, y_ove
             img_clean = Image.fromarray(arr_clean)
             img_clean.save(clean_path, quality=95, subsampling=0)
 
-            # Virtual Layer: jangan membakar teks ke output kecuali bake_stamp=True (Ganti Tanggal Foto).
+            # Virtual Layer: jangan membakar teks ke output kecuali bake_stamp=True (Editor Tanggal Per Foto).
             output_path.parent.mkdir(parents=True, exist_ok=True)
             if bake_stamp and timemark_text:
                 img_baked = draw_textbox(img_clean, (ex1, ey1, ex2, ey2), timemark_text, no_bg=True)
@@ -2703,9 +2703,10 @@ def main(override_args=None):
         parser.add_argument("--exclude-file", type=Path, default=None, help="photo_selection.json: aset yang dikecualikan")
         parser.add_argument("--erase-behind-box", action="store_true", help="Hapus objek pas di belakang kotak posisi tanggal baru via LaMa AI")
         parser.add_argument("--skip-edited", action="store_true", help="Lewati foto yang sudah diedit Step 4 dan masih valid (tidak reset/OCR ulang)")
-        parser.add_argument("--bake-stamp", action="store_true", help="Bakar langsung teks tanggal baru ke output JPG (mode Ganti Tanggal Foto)")
+        parser.add_argument("--bake-stamp", action="store_true", help="Bakar langsung teks tanggal baru ke output JPG (mode Editor Tanggal Per Foto)")
         parser.add_argument("--only-scheduled", action="store_true", help="Hanya proses & reset aset yang terdaftar pada --schedule")
-        parser.add_argument("--archive-manifest", type=Path, help="Daftar file relatif dan tanggal Ganti Tanggal Foto")
+        parser.add_argument("--archive-manifest", type=Path, help="Daftar file relatif dan tanggal Editor Tanggal Per Foto")
+        parser.add_argument("--cancel-file", type=Path, default=None, help="Batalkan aman di batas foto bila berkas ini muncul")
         parser.add_argument("--archive", action="store_true", help="Baca foto langsung tanpa mengubah label sumber")
         args = parser.parse_args()
 
@@ -2740,6 +2741,13 @@ def main(override_args=None):
     manifest_path = getattr(args, "archive_manifest", None)
     archive = bool(manifest_path or getattr(args, "archive", False))
     archive_dates = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path else None
+    cancel_file = getattr(args, "cancel_file", None)
+
+    def _cancel_requested() -> bool:
+        try:
+            return bool(cancel_file and Path(cancel_file).exists())
+        except Exception:
+            return False
 
     if not archive and args.clear_output and output_dir.exists():
         shutil.rmtree(output_dir, ignore_errors=True)
@@ -3025,7 +3033,7 @@ def main(override_args=None):
         _groups = {}
         for job in pending_jobs:
             _groups.setdefault(str(job["dst"].parent), []).append(job)
-        label = "Ganti Tanggal Foto" if archive else "Step 4"
+        label = "Editor Tanggal Per Foto" if archive else "Step 4"
         print(f"[{label}] Memproses {_total_pending} foto dalam {len(_groups)} folder ({skipped_edited} dilewati)...", flush=True)
 
         # ══ FASE 1: seluruh OCR GPU diselesaikan lebih dulu ══
@@ -3069,6 +3077,9 @@ def main(override_args=None):
 
             def _phase1_group(group):
                 for job in group:
+                    if _cancel_requested():
+                        print(json.dumps({"type": "cancel_ack", "boundary": "ocr"}), flush=True)
+                        break
                     _ok = _phase1(job)
                     with _print_lock:
                         _ocr_done[0] += 1
@@ -3164,6 +3175,9 @@ def main(override_args=None):
         group_results = []
         first = group[0]
         for job in group:
+            if _cancel_requested():
+                print(json.dumps({"type": "cancel_ack", "boundary": "photo"}), flush=True)
+                break
             st_res, exc_res = _run_job(job)
             group_results.append((job, st_res, exc_res))
             with _print_lock:

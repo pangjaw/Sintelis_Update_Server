@@ -6,8 +6,15 @@ import React, { useState, useMemo } from 'react';
 import { performAssetAudit, exportAuditToExcel } from '../utils/masterAssets.js';
 import { pickDirectory, listPdfsInFolder, saveFileWithDialog, triggerDownload } from '../utils/fsHandler.js';
 import * as XLSX from 'xlsx';
+import './Task13aPanels.css';
 
-export default function AssetAuditPanel({ results = [], onLog, onMessage }) {
+const EMPTY_AUDIT = {
+  assetDetails: [],
+  categorySummary: [],
+  summary: { totalFound: 0, totalTarget: 0, percentComplete: 0, totalMissing: 0, totalFilesProcessed: 0 },
+};
+
+export default function AssetAuditPanel({ results = [], onLog, onMessage, active = true, onReviewMissing }) {
   // Source: 'current' (hasil rename saat ini) atau 'folder' (folder arsip lokal)
   const [sourceMode, setSourceMode] = useState('current');
   const [folderData, setFolderData] = useState({ name: '', path: '', files: [] });
@@ -19,6 +26,7 @@ export default function AssetAuditPanel({ results = [], onLog, onMessage }) {
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'MISSING' | 'COMPLETE'
   const [searchQuery, setSearchQuery] = useState('');
+  const [auditNonce, setAuditNonce] = useState(0);
 
   // Tentukan file sumber yang diaudit
   const filesToAudit = useMemo(() => {
@@ -28,10 +36,17 @@ export default function AssetAuditPanel({ results = [], onLog, onMessage }) {
     return folderData.files;
   }, [sourceMode, results, folderData.files]);
 
-  // Jalankan kalkulasi audit
+  // Jalankan kalkulasi audit hanya saat panel aktif/terlihat; filter tiap panel tetap independen.
   const audit = useMemo(() => {
+    if (!active) return EMPTY_AUDIT;
     return performAssetAudit(filesToAudit, periodFilter);
-  }, [filesToAudit, periodFilter]);
+  }, [active, filesToAudit, periodFilter, auditNonce]);
+
+  const handleRunAudit = () => {
+    setAuditNonce(n => n + 1);
+    if (onLog) onLog('info', `Pemeriksaan kelengkapan dijalankan untuk periode ${periodFilter}.`);
+    if (onMessage) onMessage({ type: 'info', text: `Kelengkapan aset diperiksa kembali (${periodFilter}).` });
+  };
 
   // Handler Pilih Folder Komputer
   const handlePickFolder = async () => {
@@ -115,401 +130,314 @@ export default function AssetAuditPanel({ results = [], onLog, onMessage }) {
   const { summary } = audit;
   const isAllDone = summary.totalMissing === 0 && summary.totalTarget > 0;
 
+  if (!active) return null;
+
+  const periodLabelMap = {
+    BULANAN: 'Bulanan',
+    '3_BULANAN': '3 Bulanan',
+    '6_BULANAN': '6 Bulanan',
+    '1_TAHUNAN': '1 Tahunan',
+    ALL: 'Semua Periode',
+  };
+  const periodLabel = periodLabelMap[periodFilter] || periodFilter;
+  const completeCount = summary.totalTarget - summary.totalMissing;
+
   return (
-    <div className="asset-audit-panel" style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-      {/* 1. Header & Sumber File */}
-      <div className="audit-source-card" style={{
-        background: 'var(--bg-secondary)',
-        border: '1px solid var(--border-color)',
-        borderRadius: '8px',
-        padding: '0.75rem',
-        display: 'flex',
-        flexWrap: 'wrap',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        gap: '0.6rem'
-      }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Sumber Audit:</span>
-          <div style={{ display: 'inline-flex', background: 'var(--bg-primary)', borderRadius: '6px', padding: '2px', border: '1px solid var(--border-color)' }}>
-            <button
-              className={`btn btn-secondary ${sourceMode === 'current' ? 'active' : ''}`}
-              style={{
-                fontSize: '0.75rem',
-                padding: '0.25rem 0.6rem',
-                border: 'none',
-                background: sourceMode === 'current' ? 'var(--accent)' : 'transparent',
-                color: sourceMode === 'current' ? '#000' : 'var(--text-primary)',
-                fontWeight: sourceMode === 'current' ? 600 : 400
-              }}
-              onClick={() => setSourceMode('current')}
-            >
-              Hasil Rename ({results.length})
-            </button>
-            <button
-              className={`btn btn-secondary ${sourceMode === 'folder' ? 'active' : ''}`}
-              style={{
-                fontSize: '0.75rem',
-                padding: '0.25rem 0.6rem',
-                border: 'none',
-                background: sourceMode === 'folder' ? 'var(--accent)' : 'transparent',
-                color: sourceMode === 'folder' ? '#000' : 'var(--text-primary)',
-                fontWeight: sourceMode === 'folder' ? 600 : 400
-              }}
-              onClick={() => {
-                setSourceMode('folder');
-                if (folderData.files.length === 0) handlePickFolder();
-              }}
-            >
-              📁 Folder Komputer {folderData.files.length > 0 ? `(${folderData.files.length})` : ''}
-            </button>
-          </div>
-
-          {sourceMode === 'folder' && (
-            <button
-              className="btn btn-secondary"
-              style={{ padding: '0.25rem 0.6rem', fontSize: '0.75rem' }}
-              onClick={handlePickFolder}
-              disabled={folderLoading}
-            >
-              {folderLoading ? 'Memuat...' : 'Ganti Folder...'}
-            </button>
-          )}
-
-          {sourceMode === 'folder' && folderData.name && (
-            <span style={{ fontSize: '0.72rem', color: 'var(--accent)', maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={folderData.path}>
-              📂 {folderData.name}
-            </span>
-          )}
-        </div>
-
-        {/* Periode Selector */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-secondary)' }}>Periode:</span>
-          <select
-            value={periodFilter}
-            onChange={e => setPeriodFilter(e.target.value)}
-            style={{
-              padding: '0.25rem 0.5rem',
-              fontSize: '0.75rem',
-              borderRadius: '6px',
-              border: '1px solid var(--border-color)',
-              background: 'var(--bg-primary)',
-              color: 'var(--text-primary)'
+    <div className="t13a-page t13a-check asset-audit-panel" data-panel="check">
+      <div className="t13a-toolbar">
+        <div className="t13a-group" role="tablist" aria-label="Sumber audit kelengkapan">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sourceMode === 'current'}
+            aria-pressed={sourceMode === 'current'}
+            className={sourceMode === 'current' ? 'active' : ''}
+            onClick={() => setSourceMode('current')}
+          >
+            Hasil Rename ({results.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sourceMode === 'folder'}
+            aria-pressed={sourceMode === 'folder'}
+            className={sourceMode === 'folder' ? 'active' : ''}
+            onClick={() => {
+              setSourceMode('folder');
+              if (folderData.files.length === 0) handlePickFolder();
             }}
           >
-            <option value="BULANAN">🟢 Rutin Bulanan (Target: 398 File)</option>
-            <option value="3_BULANAN">🟡 3 Bulanan — Radio Waystation (9 File)</option>
-            <option value="6_BULANAN">🟠 6 Bulanan — Radio Basestation (5 File)</option>
-            <option value="1_TAHUNAN">🔵 1 Tahunan — Sistem Waystation (1 File)</option>
-            <option value="ALL">🌐 Semua Periode</option>
-          </select>
+            Folder arsip {folderData.files.length > 0 ? `(${folderData.files.length})` : ''}
+          </button>
         </div>
+        <div className="t13a-spacer" />
+        <input
+          type="search"
+          className="t13a-search"
+          placeholder="Cari ID aset / stasiun…"
+          aria-label="Cari ID aset / stasiun"
+          value={searchQuery}
+          onChange={e => setSearchQuery(e.target.value)}
+        />
       </div>
 
-      {/* 2. KPI Summary Banner */}
-      <div style={{
-        background: 'var(--bg-secondary)',
-        border: '1px solid var(--border-color)',
-        borderRadius: '8px',
-        padding: '0.75rem'
-      }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
-          <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>📊 Kelengkapan Target Pemeliharaan</span>
-          <span style={{ fontSize: '0.85rem', fontWeight: 700, color: isAllDone ? 'var(--accent)' : 'var(--warning)' }}>
-            {summary.totalFound} / {summary.totalTarget} File ({summary.percentComplete}%)
-          </span>
-        </div>
+      <div className="t13a-split">
+        <div className="t13a-center">
+          {sourceMode === 'folder' ? (
+            <div className="t13a-folder">
+              <svg className="t13a-ico folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h8l2 3h10v12H2zM2 10h20" /></svg>
+              <div className="t13a-grow">
+                <b>Arsip checklist</b>
+                <div className="t13a-path-text">{folderData.path || 'Pilih folder arsip untuk diaudit'}</div>
+                {folderData.name && <small className="t13a-note">{folderData.name} · {folderData.files.length} file PDF</small>}
+              </div>
+              <button
+                type="button"
+                className="t13a-btn"
+                onClick={handlePickFolder}
+                disabled={folderLoading}
+              >
+                {folderLoading ? 'Memuat...' : 'Ganti Folder...'}
+              </button>
+            </div>
+          ) : (
+            <div className="t13a-hint">
+              Hasil Rename PDF · {results.length > 0 ? `${results.length} nama berkas dari antrean Rename` : 'belum ada hasil rename'}
+            </div>
+          )}
 
-        {/* Progress Bar */}
-        <div className="progress-bar-wrapper" style={{ height: '8px', marginBottom: '0.6rem' }}>
-          <div
-            className="progress-bar-fill"
-            style={{
-              width: `${summary.percentComplete}%`,
-              background: isAllDone ? 'var(--accent)' : 'linear-gradient(90deg, #f59e0b, #10b981)'
-            }}
-          />
-        </div>
+          <div className="t13a-row spread">
+            <h2 className="t13a-title">Kelengkapan {periodLabel}</h2>
+            <small className="t13a-note">
+              {summary.totalFound} lengkap · {summary.totalMissing} kurang
+            </small>
+          </div>
 
-        {/* 4 Kartu Metrik Ringkas */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '0.5rem', textAlign: 'center' }}>
-          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.4rem', borderRadius: '6px' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>Target Total</div>
-            <div style={{ fontSize: '0.95rem', fontWeight: 700 }}>{summary.totalTarget}</div>
-          </div>
-          <div style={{ background: 'rgba(16,185,129,0.1)', padding: '0.4rem', borderRadius: '6px' }}>
-            <div style={{ fontSize: '0.7rem', color: '#10b981' }}>Realisasi (Ada)</div>
-            <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#10b981' }}>{summary.totalFound}</div>
-          </div>
-          <div style={{ background: summary.totalMissing > 0 ? 'rgba(239,68,68,0.1)' : 'rgba(255,255,255,0.03)', padding: '0.4rem', borderRadius: '6px' }}>
-            <div style={{ fontSize: '0.7rem', color: summary.totalMissing > 0 ? '#ef4444' : 'var(--text-secondary)' }}>Kekurangan</div>
-            <div style={{ fontSize: '0.95rem', fontWeight: 700, color: summary.totalMissing > 0 ? '#ef4444' : 'inherit' }}>
-              {summary.totalMissing}
+          <div className="t13a-summary-card">
+            <div className="t13a-row spread">
+              <span className="t13a-note">Kelengkapan Target Pemeliharaan</span>
+              <strong>{summary.totalFound} / {summary.totalTarget} File ({summary.percentComplete}%)</strong>
+            </div>
+            <div className="t13a-progress-track" style={{ marginTop: '0.4rem' }}>
+              <div
+                className={isAllDone ? 'ok' : 'warn'}
+                style={{ width: `${Math.min(100, summary.percentComplete)}%` }}
+              />
+            </div>
+            <div className="t13a-kpi-grid">
+              <div>
+                <small>Target Total</small>
+                <b>{summary.totalTarget}</b>
+              </div>
+              <div>
+                <small>Realisasi (Ada)</small>
+                <b className="ok">{summary.totalFound}</b>
+              </div>
+              <div>
+                <small>Kekurangan</small>
+                <b className={summary.totalMissing > 0 ? 'bad' : ''}>{summary.totalMissing}</b>
+              </div>
+              <div>
+                <small>File Terproses</small>
+                <b>{summary.totalFilesProcessed}</b>
+              </div>
             </div>
           </div>
-          <div style={{ background: 'rgba(255,255,255,0.03)', padding: '0.4rem', borderRadius: '6px' }}>
-            <div style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>File Terproses</div>
-            <div style={{ fontSize: '0.95rem', fontWeight: 700 }}>{summary.totalFilesProcessed}</div>
+
+          <div className="t13a-table-wrap">
+            {viewMode === 'category' ? (
+              <table className="t13a-table">
+                <thead>
+                  <tr>
+                    <th>Kategori Aset</th>
+                    <th>Periode</th>
+                    <th style={{ textAlign: 'center' }}>Target</th>
+                    <th style={{ textAlign: 'center' }}>Ada</th>
+                    <th style={{ textAlign: 'center' }}>Selisih</th>
+                    <th style={{ textAlign: 'center' }}>Progress</th>
+                    <th style={{ textAlign: 'center' }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {audit.categorySummary
+                    .filter(c => selectedCategory === 'ALL' || c.category === selectedCategory)
+                    .map(item => (
+                      <tr
+                        key={item.category}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => {
+                          setSelectedCategory(item.category);
+                          setViewMode('detail');
+                        }}
+                        title="Klik untuk melihat detail aset kategori ini"
+                      >
+                        <td>{item.categoryDisplay}</td>
+                        <td className="t13a-muted">{item.period}</td>
+                        <td style={{ textAlign: 'center' }}>{item.target}</td>
+                        <td style={{ textAlign: 'center', fontWeight: 700 }}>{item.found}</td>
+                        <td style={{ textAlign: 'center', color: item.missing > 0 ? '#ffa29a' : 'var(--text-secondary)' }}>
+                          {item.missing > 0 ? `-${item.missing}` : '0'}
+                        </td>
+                        <td style={{ textAlign: 'center' }}>{item.percent}%</td>
+                        <td style={{ textAlign: 'center' }}>
+                          {item.isComplete ? (
+                            <span className="t13a-status ok">Lengkap</span>
+                          ) : (
+                            <span className="t13a-status bad">Kurang {item.missing}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            ) : (
+              <table className="t13a-table">
+                <thead>
+                  <tr>
+                    <th>Aset</th>
+                    <th>Kategori</th>
+                    <th>Checklist</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredAssets.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="t13a-empty">
+                        Tidak ada aset yang cocok dengan filter.
+                      </td>
+                    </tr>
+                  ) : filteredAssets.map(a => (
+                    <tr key={a.key} title={`${a.category} ${a.id} ${a.loc} · ${a.found}/${a.target} file`}>
+                      <td>
+                        <strong>{a.id}</strong>{' '}
+                        <span className="t13a-loc">{a.loc}</span>
+                      </td>
+                      <td className="t13a-muted">{a.category}</td>
+                      <td className="t13a-muted" title={a.matchedFiles.join('\n')}>
+                        {a.matchedFiles.length > 0
+                          ? `${a.matchedFiles[0]}${a.matchedFiles.length > 1 ? ` (+${a.matchedFiles.length - 1} file)` : ''}`
+                          : '—'}
+                      </td>
+                      <td>
+                        {a.isComplete ? (
+                          <span className="t13a-status ok">Lengkap</span>
+                        ) : (
+                          <span className="t13a-status warn">Kurang {a.missing}</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
-      </div>
 
-      {/* 3. Toolbar Kontrol & Filter */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center' }}>
-          {/* Toggle View Mode */}
-          <div style={{ display: 'inline-flex', background: 'var(--bg-secondary)', borderRadius: '6px', padding: '2px', border: '1px solid var(--border-color)' }}>
-            <button
-              className={`btn btn-secondary ${viewMode === 'detail' ? 'active' : ''}`}
-              style={{
-                fontSize: '0.72rem',
-                padding: '0.2rem 0.5rem',
-                border: 'none',
-                background: viewMode === 'detail' ? 'var(--accent)' : 'transparent',
-                color: viewMode === 'detail' ? '#000' : 'var(--text-primary)',
-                fontWeight: viewMode === 'detail' ? 600 : 400
-              }}
-              onClick={() => setViewMode('detail')}
-            >
-              🔍 Detail Per Aset
-            </button>
-            <button
-              className={`btn btn-secondary ${viewMode === 'category' ? 'active' : ''}`}
-              style={{
-                fontSize: '0.72rem',
-                padding: '0.2rem 0.5rem',
-                border: 'none',
-                background: viewMode === 'category' ? 'var(--accent)' : 'transparent',
-                color: viewMode === 'category' ? '#000' : 'var(--text-primary)',
-                fontWeight: viewMode === 'category' ? 600 : 400
-              }}
-              onClick={() => setViewMode('category')}
-            >
-              📋 Ringkasan Kategori
-            </button>
-          </div>
+        <aside className="t13a-side" aria-label="Filter kelengkapan">
+          <h3>Filter</h3>
 
-          {/* Filter Status (Hanya di Detail Mode) */}
-          {viewMode === 'detail' && (
-            <div style={{ display: 'inline-flex', background: 'var(--bg-secondary)', borderRadius: '6px', padding: '2px', border: '1px solid var(--border-color)' }}>
+          <label className="t13a-field">
+            <span>Periode</span>
+            <select value={periodFilter} onChange={e => setPeriodFilter(e.target.value)}>
+              <option value="BULANAN">Rutin Bulanan (398 File)</option>
+              <option value="3_BULANAN">3 Bulanan — Radio Waystation (9 File)</option>
+              <option value="6_BULANAN">6 Bulanan — Radio Basestation (5 File)</option>
+              <option value="1_TAHUNAN">1 Tahunan — Sistem Waystation (1 File)</option>
+              <option value="ALL">Semua Periode</option>
+            </select>
+          </label>
+
+          <label className="t13a-field">
+            <span>Kategori</span>
+            <select value={selectedCategory} onChange={e => setSelectedCategory(e.target.value)}>
+              <option value="ALL">Semua kategori ({categoryOptions.length})</option>
+              {categoryOptions.map(cat => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
+          </label>
+
+          <label className="t13a-check">
+            <input
+              type="checkbox"
+              checked={statusFilter === 'MISSING'}
+              onChange={e => setStatusFilter(e.target.checked ? 'MISSING' : 'ALL')}
+            />
+            <span>Hanya yang kurang</span>
+          </label>
+
+          <div className="t13a-field">
+            <span>Status</span>
+            <div className="t13a-group" role="group" aria-label="Filter status kelengkapan">
               <button
-                className={`btn btn-secondary ${statusFilter === 'ALL' ? 'active' : ''}`}
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.5rem',
-                  border: 'none',
-                  background: statusFilter === 'ALL' ? 'rgba(255,255,255,0.1)' : 'transparent',
-                  fontWeight: statusFilter === 'ALL' ? 600 : 400
-                }}
+                type="button"
+                aria-pressed={statusFilter === 'ALL'}
+                className={statusFilter === 'ALL' ? 'active' : ''}
                 onClick={() => setStatusFilter('ALL')}
               >
                 Semua ({audit.assetDetails.length})
               </button>
               <button
-                className={`btn btn-secondary ${statusFilter === 'MISSING' ? 'active' : ''}`}
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.5rem',
-                  border: 'none',
-                  background: statusFilter === 'MISSING' ? 'rgba(239,68,68,0.2)' : 'transparent',
-                  color: statusFilter === 'MISSING' ? '#ef4444' : 'inherit',
-                  fontWeight: statusFilter === 'MISSING' ? 600 : 400
-                }}
+                type="button"
+                aria-pressed={statusFilter === 'MISSING'}
+                className={statusFilter === 'MISSING' ? 'active' : ''}
                 onClick={() => setStatusFilter('MISSING')}
               >
-                ❌ Kurang Saja ({audit.assetDetails.filter(a => !a.isComplete).length})
+                Kurang ({audit.assetDetails.filter(a => !a.isComplete).length})
               </button>
               <button
-                className={`btn btn-secondary ${statusFilter === 'COMPLETE' ? 'active' : ''}`}
-                style={{
-                  fontSize: '0.72rem',
-                  padding: '0.2rem 0.5rem',
-                  border: 'none',
-                  background: statusFilter === 'COMPLETE' ? 'rgba(16,185,129,0.2)' : 'transparent',
-                  color: statusFilter === 'COMPLETE' ? '#10b981' : 'inherit',
-                  fontWeight: statusFilter === 'COMPLETE' ? 600 : 400
-                }}
+                type="button"
+                aria-pressed={statusFilter === 'COMPLETE'}
+                className={statusFilter === 'COMPLETE' ? 'active' : ''}
                 onClick={() => setStatusFilter('COMPLETE')}
               >
-                ✅ Lengkap ({audit.assetDetails.filter(a => a.isComplete).length})
+                Lengkap ({audit.assetDetails.filter(a => a.isComplete).length})
               </button>
             </div>
-          )}
+          </div>
 
-          {/* Filter Kategori Dropdown */}
-          <select
-            value={selectedCategory}
-            onChange={e => setSelectedCategory(e.target.value)}
-            style={{
-              padding: '0.2rem 0.4rem',
-              fontSize: '0.72rem',
-              borderRadius: '6px',
-              border: '1px solid var(--border-color)',
-              background: 'var(--bg-secondary)',
-              color: 'var(--text-primary)'
-            }}
-          >
-            <option value="ALL">Semua Kategori ({categoryOptions.length})</option>
-            {categoryOptions.map(cat => (
-              <option key={cat} value={cat}>{cat}</option>
-            ))}
-          </select>
-        </div>
+          <div className="t13a-field">
+            <span>Tampilan</span>
+            <div className="t13a-group" role="group" aria-label="Tampilan hasil kelengkapan">
+              <button
+                type="button"
+                aria-pressed={viewMode === 'detail'}
+                className={viewMode === 'detail' ? 'active' : ''}
+                onClick={() => setViewMode('detail')}
+              >
+                Detail Per Aset
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === 'category'}
+                className={viewMode === 'category' ? 'active' : ''}
+                onClick={() => setViewMode('category')}
+              >
+                Ringkasan Kategori
+              </button>
+            </div>
+          </div>
 
-        <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-          {/* Search Box */}
-          {viewMode === 'detail' && (
-            <input
-              type="text"
-              placeholder="Cari ID aset / stasiun..."
-              value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
-              style={{
-                padding: '0.25rem 0.5rem',
-                fontSize: '0.72rem',
-                borderRadius: '6px',
-                border: '1px solid var(--border-color)',
-                background: 'var(--bg-secondary)',
-                color: 'var(--text-primary)',
-                width: '140px'
-              }}
-            />
-          )}
-
-          {/* Tombol Ekspor Excel */}
           <button
-            className="btn btn-secondary"
-            style={{ padding: '0.25rem 0.6rem', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '0.3rem' }}
-            onClick={handleExportExcel}
-            title="Ekspor laporan audit ke Excel (.xlsx)"
+            type="button"
+            className="t13a-btn primary full"
+            onClick={handleRunAudit}
           >
-            📊 Ekspor Excel
+            Periksa kelengkapan
           </button>
-        </div>
+        </aside>
       </div>
 
-      {/* 4. TAMPILAN TABEL */}
-      <div style={{
-        background: 'var(--bg-primary)',
-        border: '1px solid var(--border-color)',
-        borderRadius: '8px',
-        overflow: 'hidden',
-        maxHeight: '480px',
-        overflowY: 'auto'
-      }}>
-        {/* A. Mode Ringkasan Kategori */}
-        {viewMode === 'category' && (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
-            <thead>
-              <tr style={{ background: 'var(--bg-secondary)', borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)', position: 'sticky', top: 0, zIndex: 1 }}>
-                <th style={{ padding: '0.5rem' }}>Kategori Aset</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Periode</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Target</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Ada</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Selisih</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Progress</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {audit.categorySummary
-                .filter(c => selectedCategory === 'ALL' || c.category === selectedCategory)
-                .map(item => (
-                  <tr
-                    key={item.category}
-                    style={{ borderBottom: '1px solid rgba(255,255,255,0.05)', cursor: 'pointer' }}
-                    onClick={() => {
-                      setSelectedCategory(item.category);
-                      setViewMode('detail');
-                    }}
-                    title="Klik untuk melihat detail aset kategori ini"
-                  >
-                    <td style={{ padding: '0.45rem 0.5rem', fontWeight: 600 }}>{item.categoryDisplay}</td>
-                    <td style={{ padding: '0.45rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.7rem' }}>{item.period}</td>
-                    <td style={{ padding: '0.45rem', textAlign: 'center', color: 'var(--text-secondary)' }}>{item.target}</td>
-                    <td style={{ padding: '0.45rem', textAlign: 'center', fontWeight: 700 }}>{item.found}</td>
-                    <td style={{ padding: '0.45rem', textAlign: 'center', color: item.missing > 0 ? '#ef4444' : 'var(--text-secondary)' }}>
-                      {item.missing > 0 ? `-${item.missing}` : '0'}
-                    </td>
-                    <td style={{ padding: '0.45rem', textAlign: 'center' }}>{item.percent}%</td>
-                    <td style={{ padding: '0.45rem', textAlign: 'center' }}>
-                      {item.isComplete ? (
-                        <span style={{ color: 'var(--accent)', background: 'var(--accent-dim)', padding: '0.15rem 0.4rem', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 600 }}>
-                          ✅ LENGKAP
-                        </span>
-                      ) : (
-                        <span style={{ color: '#ef4444', background: 'rgba(239,68,68,0.15)', padding: '0.15rem 0.4rem', borderRadius: '4px', fontSize: '0.68rem', fontWeight: 600 }}>
-                          ⚠️ KURANG {item.missing}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        )}
-
-        {/* B. Mode Detail Per Aset */}
-        {viewMode === 'detail' && (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.75rem' }}>
-            <thead>
-              <tr style={{ background: 'var(--bg-secondary)', borderBottom: '1px solid var(--border-color)', textAlign: 'left', color: 'var(--text-secondary)', position: 'sticky', top: 0, zIndex: 1 }}>
-                <th style={{ padding: '0.5rem', width: '35px', textAlign: 'center' }}>No</th>
-                <th style={{ padding: '0.5rem' }}>Kategori</th>
-                <th style={{ padding: '0.5rem' }}>ID Aset</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Lokasi</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Target</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Ada</th>
-                <th style={{ padding: '0.5rem', textAlign: 'center' }}>Status</th>
-                <th style={{ padding: '0.5rem' }}>File yang Ditemukan</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredAssets.length === 0 ? (
-                <tr>
-                  <td colSpan={8} style={{ padding: '1.5rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                    Tidak ada aset yang cocok dengan filter.
-                  </td>
-                </tr>
-              ) : (
-                filteredAssets.map((a, idx) => (
-                  <tr key={a.key} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)', background: !a.isComplete ? 'rgba(239,68,68,0.02)' : 'transparent' }}>
-                    <td style={{ padding: '0.4rem', textAlign: 'center', color: 'var(--text-secondary)', fontSize: '0.7rem' }}>{idx + 1}</td>
-                    <td style={{ padding: '0.4rem', color: 'var(--text-secondary)', fontSize: '0.7rem' }}>{a.category}</td>
-                    <td style={{ padding: '0.4rem', fontWeight: 600, color: a.isComplete ? 'var(--text-primary)' : '#f87171' }}>{a.id}</td>
-                    <td style={{ padding: '0.4rem', textAlign: 'center' }}>
-                      <span style={{ background: 'rgba(255,255,255,0.06)', padding: '0.1rem 0.35rem', borderRadius: '3px', fontSize: '0.68rem' }}>
-                        {a.loc}
-                      </span>
-                    </td>
-                    <td style={{ padding: '0.4rem', textAlign: 'center', color: 'var(--text-secondary)' }}>{a.target}</td>
-                    <td style={{ padding: '0.4rem', textAlign: 'center', fontWeight: 700, color: a.isComplete ? '#10b981' : '#ef4444' }}>{a.found}</td>
-                    <td style={{ padding: '0.4rem', textAlign: 'center' }}>
-                      {a.isComplete ? (
-                        <span style={{ color: 'var(--accent)', background: 'var(--accent-dim)', padding: '0.12rem 0.35rem', borderRadius: '4px', fontSize: '0.66rem', fontWeight: 600 }}>
-                          ✅ Lengkap
-                        </span>
-                      ) : (
-                        <span style={{ color: '#ef4444', background: 'rgba(239,68,68,0.15)', padding: '0.12rem 0.35rem', borderRadius: '4px', fontSize: '0.66rem', fontWeight: 600 }}>
-                          Kurang {a.missing}
-                        </span>
-                      )}
-                    </td>
-                    <td style={{ padding: '0.4rem', fontSize: '0.7rem', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={a.matchedFiles.join('\n')}>
-                      {a.matchedFiles.length > 0 ? (
-                        <span style={{ color: 'var(--text-secondary)' }}>
-                          {a.matchedFiles[0]} {a.matchedFiles.length > 1 ? `(+${a.matchedFiles.length - 1} file)` : ''}
-                        </span>
-                      ) : (
-                        <span style={{ color: '#ef4444', fontStyle: 'italic', fontSize: '0.68rem' }}>(Belum ada file)</span>
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+      <div className="t13a-foot">
+        <button type="button" className="t13a-btn" onClick={handleExportExcel} title="Ekspor daftar audit ke Excel (.xlsx)">
+          Ekspor daftar
+        </button>
+        <div className="t13a-spacer" />
+        {typeof onReviewMissing === 'function' && (
+          <button type="button" className="t13a-btn" onClick={onReviewMissing}>
+            Tinjau unduhan yang kurang
+          </button>
         )}
       </div>
     </div>

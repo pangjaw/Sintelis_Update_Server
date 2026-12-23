@@ -1,0 +1,249 @@
+/* =============================================================================
+   Task 13b — Editor Dokumen & Editor Core Serat Optik
+   Gaya lokal berawalan .doc- / .core- yang melengkapi kelas .t13a-*.
+   ============================================================================= */
+
+.doc-panel,
+.core-panel {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Editor Dokumen ---------- */
+.doc-date-slot,
+.doc-personnel-slot {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+}
+.doc-personnel-slot > * { min-height: 0; min-width: 0; width: 100%; }
+.doc-panel .doc-split { min-height: 0; }
+.doc-panel .doc-center {
+  min-width: 0;
+  overflow: auto;
+}
+.doc-source { align-items: flex-start; }
+.doc-source .t13a-grow { display: flex; flex-direction: column; gap: 0.35rem; }
+.doc-source-actions { gap: 0.35rem; }
+.doc-path-input {
+  flex: 1 1 170px;
+  min-width: 120px;
+  min-height: 29px;
+  padding: 0.22rem 0.48rem;
+  border: 1px solid #454951;
+  border-radius: 5px;
+  background: #191b1e;
+  color: #c2c8d1;
+  font-size: 0.75rem;
+  font-family: monospace;
+}
+.doc-source-actions .t13a-btn { flex: none; }
+.doc-source small { line-height: 1.45; }
+
+.doc-batch {
+  min-height: 0;
+  border-radius: 6px;
+  border: 1px solid #36393f;
+  background: #1f2226;
+  padding: 0.4rem 0.55rem;
+  flex: none;
+  gap: 0.5rem;
+}
+.doc-master-date { gap: 0.45rem; }
+.doc-batch .doc-date-input {
+  width: 138px;
+  min-height: 29px;
+  padding: 0.2rem 0.45rem;
+  border: 1px solid #454951;
+  border-radius: 5px;
+  background: #191b1e;
+  color: var(--text-primary);
+  font-size: 0.76rem;
+}
+.doc-table .doc-date-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 27px;
+  padding: 0.16rem 0.35rem;
+  border: 1px solid #454951;
+  border-radius: 4px;
+  background: #191b1e;
+  color: var(--text-primary);
+  font-size: 0.73rem;
+}
+.doc-table td { vertical-align: middle; }
+.doc-table tbody tr.doc-row-unselected { opacity: 0.62; }
+.doc-preview-name { color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-preview-name.modified { color: #ffb27a; font-weight: 600; }
+.doc-status-btn {
+  border-radius: 4px;
+  padding: 0.16rem 0.4rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.doc-status-btn.conflict {
+  background: rgba(234, 179, 8, 0.15);
+  color: #eab308;
+  border: 1px solid rgba(234, 179, 8, 0.5);
+}
+.doc-status-text { font-size: 0.7rem; font-weight: 600; white-space: nowrap; }
+.doc-status-text.ok { color: #81cda5; }
+.doc-status-text.warn { color: #ebbe78; }
+.doc-status-text.bad { color: #ffa29a; }
+.doc-empty { padding: 1rem; }
+.doc-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.55rem 0.65rem;
+  border: 1px solid #36393f;
+  border-radius: 6px;
+  background: #1f2226;
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+.doc-summary > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.doc-summary > div > span { color: var(--text-secondary); font-size: 0.68rem; }
+.doc-summary > div > b { color: var(--text-primary); font-weight: 600; }
+.doc-side { gap: 0.6rem; }
+.doc-master-display { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+.doc-log { max-height: 220px; padding: 0 0.75rem; }
+.doc-log-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.42rem 0;
+  border: 0;
+  background: transparent;
+  color: #c7ced8;
+  cursor: pointer;
+  text-align: left;
+  font-size: 0.74rem;
+}
+.doc-log-caret { color: #ff9a54; }
+.doc-log-conflict-count { color: #ebbe78; font-size: 0.72rem; font-weight: 600; }
+.doc-log-body { display: flex; flex-direction: column; gap: 0.35rem; padding-bottom: 0.5rem; }
+.doc-log-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem; }
+.doc-log-filter {
+  padding: 0.25rem 0.55rem;
+  border-radius: 5px;
+  border: 1px solid #454951;
+  background: #25282d;
+  color: #c2c8d1;
+  cursor: pointer;
+  font-size: 0.73rem;
+}
+.doc-log-filter.active {
+  background: rgba(234, 179, 8, 0.15);
+  color: #eab308;
+  border-color: rgba(234, 179, 8, 0.45);
+  font-weight: 600;
+}
+.doc-log-copy { margin-left: auto; }
+.doc-log-list { max-height: 140px; overflow: auto; }
+.doc-log-empty { padding: 0.35rem 0; }
+.doc-log-entry {
+  border-left: 3px solid transparent;
+  padding: 0.38rem 0 0.38rem 0.6rem;
+  margin: 0.35rem 0;
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+.doc-log-entry.focused { background: rgba(234, 179, 8, 0.12); }
+.doc-log-entry time {
+  color: #7f8794;
+  font-family: monospace;
+  font-size: 0.68rem;
+  margin-right: 0.45rem;
+}
+.doc-log-source { color: var(--text-primary); }
+.doc-foot { gap: 0.5rem; }
+.doc-backup-badge { color: #ebbe78; }
+
+/* ---------- Editor Core Serat Optik ---------- */
+.core-panel .core-center { min-width: 0; }
+.core-folder { align-items: flex-start; }
+.core-folder .t13a-grow { display: flex; flex-direction: column; gap: 0.25rem; }
+.core-folder .t13a-note { line-height: 1.45; }
+.core-folder > .t13a-btn { flex: none; }
+.core-empty { color: var(--text-secondary); font-size: 0.8rem; line-height: 1.5; }
+.core-table td { vertical-align: middle; }
+.core-table tbody tr.core-row-selected { background: #2b2620; }
+.core-table tbody tr.core-row-selected:hover { background: #322b23; }
+.core-file-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.core-file-btn:hover { color: #ffb27a; text-decoration: underline; }
+
+.core-side { gap: 0.6rem; }
+.core-detail-file {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.core-detail-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+.core-detail-hint > small {
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.core-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  color: #c2c8d1;
+}
+.core-detail-row strong { font-variant-numeric: tabular-nums; }
+.core-detail-meta { font-size: 0.72rem; color: var(--text-secondary); }
+.core-detail-note { line-height: 1.5; margin: 0; }
+.core-detail-status { line-height: 1.45; }
+
+.core-foot { gap: 0.5rem; }
+.core-log { max-height: 220px; }
+.core-log > summary {
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.core-log > summary small {
+  padding: 0.08rem 0.35rem;
+  border-radius: 4px;
+  background: #2b2e34;
+  color: #9aa1ad;
+  font-size: 0.68rem;
+}
+.core-log > summary .t13a-btn { flex: none; }
+.core-log-terminal { max-height: 142px; }
+
+@media (max-width: 860px) {
+  .doc-batch { flex-wrap: wrap; }
+}

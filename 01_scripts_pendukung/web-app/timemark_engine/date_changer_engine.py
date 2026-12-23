@@ -11,8 +11,11 @@ Mendukung:
 import os
 import re
 import sys
+import hashlib
 import shutil
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 import warnings
@@ -37,6 +40,13 @@ MONTH_MAP_ID = {
 }
 
 ENGINE_DIR = Path(__file__).resolve().parent
+for _p in (ENGINE_DIR.parent, ENGINE_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+try:
+    from timemark_engine import file_guard
+except ImportError:  # CLI langsung tanpa paket timemark_engine
+    import file_guard
 
 
 def _get_date_font():
@@ -157,10 +167,8 @@ def get_new_filename(orig_filename: str, new_date: datetime) -> str:
 
 
 def _path_key(path: str) -> str:
-    """Kunci identitas path Windows (huruf besar/kecil dan slash disamakan)."""
-    if not path:
-        return ""
-    return os.path.normcase(os.path.normpath(str(path)))
+    """Kunci identitas path (realpath mengurai alias 8.3, lalu normpath/normcase)."""
+    return file_guard.path_key(path)
 
 
 def preflight_date_changes(items: list) -> list:
@@ -220,8 +228,6 @@ def preflight_date_changes(items: list) -> list:
 
     def mark_conflict(idx, reason, action, suggestion, with_idxs=()):
         entry = entries[idx]
-        if not entry["ok"]:
-            return
         entry["ok"] = False
         entry["reason"] = reason
         entry["action"] = action
@@ -233,70 +239,121 @@ def preflight_date_changes(items: list) -> list:
                 others.append(name)
         entry["conflicts_with"] = others
 
-    source_keys = {}
-    for idx, entry in enumerate(entries):
-        if entry["path"]:
-            source_keys.setdefault(_path_key(entry["path"]), []).append(idx)
+    # Evaluasi SEMUA hubungan lebih dulu (tanpa menyaring entri yang sudah
+    # ditandai konflik): rantai A->B, B->C, C->D harus menggerakkan konflik
+    # secara transitif, bukan berhenti di mata rantai pertama.
+    # Sumber yang ada tetap dikelompokkan walau tanggalnya tidak valid agar
+    # sumber ganda tidak lolos; tujuan hanya dikelompokkan bila target_path ada
+    # (jangan satukan semua tujuan kosong).
+    grouped = [i for i, e in enumerate(entries) if e["path"] and os.path.isfile(e["path"])]
+    with_target = [i for i in grouped if entries[i]["target_path"]]
+    parent = {i: i for i in grouped}
 
-    # 1. Sumber ganda dalam satu pilihan: cegah pemrosesan berkas yang sama dua kali.
-    for idxs in source_keys.values():
-        if len(idxs) > 1:
-            for i in idxs:
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i, j):
+        a, b = find(i), find(j)
+        if a != b:
+            parent[b] = a
+
+    source_keys = {}
+    target_groups = {}
+    for idx in grouped:
+        source_keys.setdefault(_path_key(entries[idx]["path"]), []).append(idx)
+        if entries[idx]["target_path"]:
+            target_groups.setdefault(_path_key(entries[idx]["target_path"]), []).append(idx)
+
+    for idxs in (*source_keys.values(), *target_groups.values()):
+        for a in idxs:
+            for b in idxs:
+                if a != b:
+                    union(a, b)
+    for idx in grouped:
+        target_path = entries[idx]["target_path"]
+        if not target_path:
+            continue
+        for other in source_keys.get(_path_key(target_path), []):
+            if other != idx:
+                union(idx, other)
+
+    components = {}
+    for idx in grouped:
+        components.setdefault(find(idx), []).append(idx)
+
+    # 1–3. Sumber ganda, tujuan ganda, dan tujuan=sumber lain (termasuk rantai).
+    for comp in components.values():
+        if len(comp) < 2:
+            continue
+        for idx in comp:
+            if not entries[idx]["target_path"]:
+                # Pertahankan alasan tanggal tidak valid; catat keterkaitan saja.
+                related_names = []
+                for j in comp:
+                    name = entries[j]["source_name"]
+                    if j != idx and name and name != entries[idx]["source_name"] and name not in related_names:
+                        related_names.append(name)
+                if related_names:
+                    entries[idx]["conflicts_with"] = related_names
+                continue
+            src_key = _path_key(entries[idx]["path"])
+            tgt_key = _path_key(entries[idx]["target_path"])
+            dup_source = [j for j in source_keys[src_key] if j != idx]
+            dup_target = [j for j in target_groups[tgt_key] if j != idx]
+            target_is_source = [j for j in source_keys.get(tgt_key, []) if j != idx]
+            source_is_target = [
+                j for j in comp if j != idx and entries[j]["target_path"]
+                and _path_key(entries[j]["target_path"]) == src_key
+            ]
+            related = [j for j in comp if j != idx]
+            if dup_source:
                 mark_conflict(
-                    i,
+                    idx,
                     "Berkas sumber yang sama muncul lebih dari sekali dalam pilihan.",
                     "Semua entri berkas ini dilewati — berkas tetap utuh.",
                     "Batalkan duplikasi pilihan, lalu periksa ulang.",
-                    [j for j in idxs if j != i],
+                    dup_source,
                 )
-
-    # 2. Dua input menuju satu nama tujuan yang sama -> lewati keduanya.
-    target_groups = {}
-    for idx, entry in enumerate(entries):
-        if entry["ok"] and entry["target_path"]:
-            target_groups.setdefault(_path_key(entry["target_path"]), []).append(idx)
-
-    for idxs in target_groups.values():
-        if len(idxs) < 2:
-            continue
-        for i in idxs:
-            mark_conflict(
-                i,
-                "Dua berkas akan memiliki nama yang sama.",
-                "Keduanya dilewati — berkas tetap utuh.",
-                "Ubah tanggal salah satu berkas atau batalkan pilihannya, lalu periksa ulang.",
-                [j for j in idxs if j != i],
-            )
-
-    # 3. Tujuan adalah sumber lain dalam batch (A->B dan B->C, termasuk benturan
-    #    berantai): lindungi KEDUA sumber agar pesan "kedua berkas tetap utuh" benar.
-    for idx, entry in enumerate(entries):
-        if not entry["ok"] or not entry["target_path"]:
-            continue
-        target_key = _path_key(entry["target_path"])
-        other_source_idxs = [i for i in source_keys.get(target_key, []) if i != idx]
-        if other_source_idxs:
-            involved = [idx] + other_source_idxs
-            others = [i for i in involved if i != idx]
-            mark_conflict(
-                idx,
-                "Nama tujuan dipakai berkas lain dalam daftar ini.",
-                "Keduanya dilewati — kedua berkas tetap utuh.",
-                "Pilih tanggal lain atau batalkan salah satu berkas, lalu periksa ulang.",
-                others,
-            )
-            for other_idx in other_source_idxs:
+            elif dup_target:
                 mark_conflict(
-                    other_idx,
+                    idx,
+                    "Dua berkas akan memiliki nama yang sama.",
+                    "Keduanya dilewati — berkas tetap utuh.",
+                    "Ubah tanggal salah satu berkas atau batalkan pilihannya, lalu periksa ulang.",
+                    dup_target,
+                )
+            elif target_is_source and source_is_target:
+                mark_conflict(
+                    idx,
+                    "Berkas ini terlibat benturan berantai dalam daftar ini.",
+                    "Semua berkas dalam rantai ini dilewati — berkas tetap utuh.",
+                    "Pilih tanggal lain atau batalkan salah satu berkas, lalu periksa ulang.",
+                    related,
+                )
+            elif target_is_source:
+                mark_conflict(
+                    idx,
+                    "Nama tujuan dipakai berkas lain dalam daftar ini.",
+                    "Keduanya dilewati — kedua berkas tetap utuh.",
+                    "Pilih tanggal lain atau batalkan salah satu berkas, lalu periksa ulang.",
+                    target_is_source,
+                )
+            else:
+                mark_conflict(
+                    idx,
                     "Berkas ini adalah tujuan dari berkas lain dalam daftar ini.",
                     "Keduanya dilewati — kedua berkas tetap utuh.",
                     "Pilih tanggal lain atau batalkan salah satu berkas, lalu periksa ulang.",
-                    [idx],
+                    source_is_target or related,
                 )
 
-    # 4. Tujuan sudah ada di disk (bukan sumber itu sendiri).
-    for idx, entry in enumerate(entries):
-        if not entry["ok"] or not entry["target_path"]:
+    # 4. Tujuan sudah ada di disk (bukan sumber itu sendiri), untuk semua sisa entri.
+    for idx in with_target:
+        entry = entries[idx]
+        if not entry["ok"]:
             continue
         if _path_key(entry["target_path"]) != _path_key(entry["path"]) and os.path.exists(entry["target_path"]):
             mark_conflict(
@@ -307,6 +364,77 @@ def preflight_date_changes(items: list) -> list:
             )
 
     return entries
+
+
+_OCR_CACHE = OrderedDict()
+_OCR_CACHE_MAX = 32
+_OCR_CACHE_LOCK = threading.Lock()
+
+
+def _ocr_file_version(pdf_path: str):
+    """Identitas isi berkas untuk cache OCR: path kanonik + SHA-256 isi.
+
+    Hash dihitung streaming sekali per dokumen per tahap, sehingga perubahan
+    isi pada ukuran/mtime/inode yang sama tetap membatalkan reuse. Jika berkas
+    berubah saat dibaca atau tidak dapat dibaca, identitas dianggap tidak pasti
+    (None) dan cache tidak dipakai.
+    """
+    try:
+        before = os.stat(pdf_path)
+        digest = hashlib.sha256()
+        with open(pdf_path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+        after = os.stat(pdf_path)
+        if (before.st_mtime_ns, before.st_size, before.st_ino) != (
+            after.st_mtime_ns, after.st_size, after.st_ino
+        ):
+            return None
+        return (_path_key(pdf_path), digest.hexdigest())
+    except OSError:
+        return None
+
+
+def _ocr_page_data(pytess, page, pno: int, clip_rect, version, dpi: int = 150) -> dict:
+    """OCR satu area halaman, pakai ulang hasil untuk versi/halaman/resolusi/area sama.
+
+    Hanya data teks hasil OCR yang disimpan (bukan citra halaman). Operasi
+    gabungan LRU dilindungi lock singkat; lock tidak ditahan selama OCR.
+    Hasil kosong atau gagal tidak di-cache agar percobaan berikutnya menjalankan
+    OCR lagi.
+    """
+    key = None
+    if version is not None:
+        key = (
+            version, int(pno), int(dpi),
+            round(float(clip_rect.x0), 3), round(float(clip_rect.y0), 3),
+            round(float(clip_rect.x1), 3), round(float(clip_rect.y1), 3),
+        )
+        with _OCR_CACHE_LOCK:
+            cached = _OCR_CACHE.get(key)
+            if cached is not None:
+                _OCR_CACHE.move_to_end(key)
+        if cached is not None:
+            return cached
+    from PIL import Image
+    pix = page.get_pixmap(dpi=dpi, clip=clip_rect)
+    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+    try:
+        data = pytess.image_to_data(img, output_type=pytess.Output.DICT)
+    finally:
+        try:
+            img.close()
+        except Exception:
+            pass
+        del pix
+    if key is not None and data and any(str(t).strip() for t in data.get("text", [])):
+        snapshot = {k: (list(v) if isinstance(v, list) else v) for k, v in data.items()}
+        with _OCR_CACHE_LOCK:
+            _OCR_CACHE[key] = snapshot
+            _OCR_CACHE.move_to_end(key)
+            while len(_OCR_CACHE) > _OCR_CACHE_MAX:
+                _OCR_CACHE.popitem(last=False)
+    return data
 
 
 def scan_pdf_date(pdf_path: str) -> dict:
@@ -333,6 +461,7 @@ def scan_pdf_date(pdf_path: str) -> dict:
         info["error"] = "Berkas tidak ditemukan"
         return info
 
+    ocr_version = _ocr_file_version(pdf_path)
     try:
         # Coba deteksi dari nama berkas terlebih dahulu
         fn_date = parse_date_flexible(info["filename"])
@@ -365,12 +494,9 @@ def scan_pdf_date(pdf_path: str) -> dict:
             pytess = _init_pytesseract()
             if pytess:
                 try:
-                    from PIL import Image
                     p1 = doc[0]
                     clip_rect = fitz.Rect(0, 100, p1.rect.width, min(350, p1.rect.height))
-                    pix = p1.get_pixmap(dpi=150, clip=clip_rect)
-                    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                    data = pytess.image_to_data(img, output_type=pytess.Output.DICT)
+                    data = _ocr_page_data(pytess, p1, 0, clip_rect, ocr_version)
                     for i in range(len(data["text"])):
                         w = data["text"][i].strip()
                         if re.fullmatch(r"\d{4}[-/.]\d{2}[-/.]\d{2}", w) or re.fullmatch(r"\d{2}[-/.]\d{2}[-/.]\d{4}", w):
@@ -412,13 +538,10 @@ def scan_pdf_date(pdf_path: str) -> dict:
             pytess = _init_pytesseract()
             if pytess:
                 try:
-                    from PIL import Image
                     for p_idx in range(1, len(doc)):
                         page = doc[p_idx]
                         clip_rect = fitz.Rect(0, 0, page.rect.width, min(250, page.rect.height))
-                        pix = page.get_pixmap(dpi=150, clip=clip_rect)
-                        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                        data = pytess.image_to_data(img, output_type=pytess.Output.DICT)
+                        data = _ocr_page_data(pytess, page, p_idx, clip_rect, ocr_version)
                         full_txt = " ".join(data["text"]).upper()
                         if "FOTO" in full_txt and "DOKUMENTASI" in full_txt:
                             for i in range(len(data["text"])):
@@ -597,6 +720,7 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
 
     iso_date = new_date.strftime("%Y-%m-%d")
     indo_date = f"{new_date.day:02d} {INDONESIAN_MONTHS[new_date.month]} {new_date.year}"
+    ocr_version = _ocr_file_version(pdf_path)
     target_filename = get_new_filename(res["old_name"], new_date)
     parent_dir = os.path.dirname(pdf_path)
     final_pdf_path = os.path.join(parent_dir, target_filename)
@@ -632,6 +756,7 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
         f"_temp_dt_{os.getpid()}_{uuid.uuid4().hex}_{os.path.basename(pdf_path)}"
     )
 
+    doc = None
     try:
         doc = fitz.open(pdf_path)
 
@@ -698,12 +823,9 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
                 pytess = _init_pytesseract()
                 if pytess:
                     try:
-                        from PIL import Image
                         scale = 72.0 / 150.0
                         clip_rect = fitz.Rect(0, 100, p1.rect.width, min(350, p1.rect.height))
-                        pix = p1.get_pixmap(dpi=150, clip=clip_rect)
-                        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                        data = pytess.image_to_data(img, output_type=pytess.Output.DICT)
+                        data = _ocr_page_data(pytess, p1, 0, clip_rect, ocr_version)
 
                         ocr_date_box = None
                         for i in range(len(data["text"])):
@@ -816,13 +938,10 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
                 pytess = _init_pytesseract()
                 if pytess:
                     try:
-                        from PIL import Image
                         page_w = page.rect.width
                         scale = 72.0 / 150.0
                         clip_rect = fitz.Rect(0, 0, page_w, min(250, page.rect.height))
-                        pix = page.get_pixmap(dpi=150, clip=clip_rect)
-                        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                        data = pytess.image_to_data(img, output_type=pytess.Output.DICT)
+                        data = _ocr_page_data(pytess, page, p_idx, clip_rect, ocr_version)
                         full_txt = " ".join(data["text"]).upper()
                         if "FOTO" in full_txt and "DOKUMENTASI" in full_txt:
                             month_idx = None
@@ -889,6 +1008,12 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
         doc.save(temp_out_path, deflate=True)
         doc.close()
 
+        if not os.path.isfile(temp_out_path):
+            res["error"] = "Berkas sementara tidak terbentuk; tidak ada perubahan yang diterapkan."
+            res["reason"] = res["error"]
+            res["action"] = "Dilewati — berkas sumber tidak diubah."
+            return res
+
         # Publikasi atomik tanpa penggantian bila nama berubah. Pemeriksaan
         # ``exists`` saja tidak cukup: tujuan bisa muncul tepat sebelum operasi
         # final, jadi mengandalkan primitif no-clobber (os.rename di Windows,
@@ -901,7 +1026,9 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
             else:
                 try:
                     _publish_no_clobber(temp_out_path, final_pdf_path)
-                except (OSError, FileExistsError):
+                except FileExistsError:
+                    # Hanya bentrok nama yang menjadi konflik; PermissionError
+                    # dan kegagalan tulis lain jatuh ke handler error di bawah.
                     try:
                         os.remove(temp_out_path)
                     except OSError:
@@ -923,10 +1050,19 @@ def apply_date_change(pdf_path: str, new_date_str: str, create_backup: bool = Fa
         res["new_path"] = os.path.normpath(final_pdf_path)
         res["ok"] = True
     except Exception as e:
+        # Kegagalan izin/tulis bukan bentrok nama: laporkan sebagai error tersendiri.
         res["error"] = str(e)
+        res["reason"] = f"Gagal menulis atau mengubah berkas: {e}"
+        res["action"] = "Dilewati — berkas sumber dan tujuan tetap utuh."
         if os.path.exists(temp_out_path):
             try:
                 os.remove(temp_out_path)
+            except Exception:
+                pass
+    finally:
+        if doc is not None:
+            try:
+                doc.close()
             except Exception:
                 pass
 

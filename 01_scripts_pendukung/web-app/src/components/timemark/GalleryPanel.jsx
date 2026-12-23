@@ -1,6 +1,99 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { MASTER_CATEGORIES, CATEGORY_LABEL_MAP, normalizeCategory } from '../../utils/masterAssets';
 import ManualCropModal from './ManualCropModal';
+import './GalleryPanel.css';
+
+// =============================================================================
+// Helper Tanggal Pekerjaan (format Indonesia, multi-tanggal, tanpa jam)
+// =============================================================================
+const MISSING_FILTER_VALUE = '__missing__';
+const ID_MONTHS = [
+  'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
+  'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
+];
+const MONTH_ALIASES = {
+  jan: 0, januari: 0, january: 0,
+  feb: 1, februari: 1, february: 1, peb: 1,
+  mar: 2, maret: 2, march: 2,
+  apr: 3, april: 3,
+  mei: 4, may: 4,
+  jun: 5, juni: 5, june: 5,
+  jul: 6, juli: 6, july: 6,
+  agu: 7, agt: 7, ags: 7, agustus: 7, aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  okt: 9, oktober: 9, oct: 9, october: 9,
+  nov: 10, nop: 10, november: 10,
+  des: 11, desember: 11, dec: 11, december: 11
+};
+
+function makeIsoDate(year, monthIndex, day) {
+  const y = Number(year);
+  const m = Number(monthIndex);
+  const d = Number(day);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return '';
+  if (y < 1900 || y > 2200 || m < 0 || m > 11 || d < 1 || d > 31) return '';
+  const dt = new Date(Date.UTC(y, m, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m || dt.getUTCDate() !== d) return '';
+  return `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
+function monthIndexFromName(token) {
+  const key = String(token || '').toLowerCase().replace(/\./g, '').trim();
+  return Object.prototype.hasOwnProperty.call(MONTH_ALIASES, key) ? MONTH_ALIASES[key] : -1;
+}
+
+function parseDateStrings(text) {
+  const out = [];
+  const push = (iso) => { if (iso && !out.includes(iso)) out.push(iso); };
+  const src = String(text || '');
+  if (!src.trim()) return out;
+
+  let m;
+  const isoRe = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g;
+  while ((m = isoRe.exec(src))) push(makeIsoDate(m[1], Number(m[2]) - 1, m[3]));
+
+  const dmyRe = /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g;
+  while ((m = dmyRe.exec(src))) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    // Data Indonesia hari-bulan; fallback bulan-hari hanya bila jelas valid.
+    let iso = makeIsoDate(m[3], b - 1, a);
+    if (!iso && b <= 12) iso = makeIsoDate(m[3], a - 1, b);
+    push(iso);
+  }
+
+  const dMonYRe = /\b(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\.?\s+(\d{4})\b/g;
+  while ((m = dMonYRe.exec(src))) {
+    const mi = monthIndexFromName(m[2]);
+    if (mi >= 0) push(makeIsoDate(m[3], mi, m[1]));
+  }
+
+  const monDYRe = /\b([A-Za-zÀ-ÿ]+)\.?\s+(\d{1,2}),?\s+(\d{4})\b/g;
+  while ((m = monDYRe.exec(src))) {
+    const mi = monthIndexFromName(m[1]);
+    if (mi >= 0) push(makeIsoDate(m[3], mi, m[2]));
+  }
+
+  return out;
+}
+
+function formatDateId(iso) {
+  const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return '';
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return '';
+  return `${Number(m[3])} ${ID_MONTHS[monthIdx]} ${m[1]}`;
+}
+
+function getPhotoDateText(asset, photo, photoName) {
+  const direct = photo?.meta?.dateText;
+  if (direct && String(direct).trim()) return String(direct).trim();
+  const base = String(asset?.dateText || '').trim();
+  if (!base) return '';
+  if (photoName === '50.jpg') return helperCalculateDate(base, '50');
+  if (photoName === '100.jpg') return helperCalculateDate(base, '100');
+  return base;
+}
 
 // =============================================================================
 // Helper Kalkulasi Tanggal Otomatis (0%, 50%, 100%)
@@ -79,6 +172,78 @@ const getDetectorInfo = (det) => {
 };
 
 // =============================================================================
+// PhotoStage — bidang foto utuh aktual (rasio asli) di dalam kotak .photo.
+// Overlay, stempel 300x300, dan drag memakai .photoField ini, bukan kotak luar.
+// =============================================================================
+function PhotoStage({ src, alt, containerProps = {}, imgProps = {}, children }) {
+  const boxRef = useRef(null);
+  const naturalRef = useRef({ w: 0, h: 0 });
+  const fitRef = useRef({ w: 0, h: 0 });
+  const [fit, setFit] = useState(null);
+
+  const applyFit = (nw, nh) => {
+    const box = boxRef.current;
+    if (!box || !(nw > 0) || !(nh > 0)) return;
+    const bw = box.clientWidth;
+    const bh = box.clientHeight;
+    if (bw <= 0 || bh <= 0) return;
+    const scale = Math.min(bw / nw, bh / nh);
+    const w = Math.max(1, Math.min(bw, nw * scale));
+    const h = Math.max(1, Math.min(bh, nh * scale));
+    const prev = fitRef.current;
+    if (Math.abs(prev.w - w) < 0.05 && Math.abs(prev.h - h) < 0.05) return;
+    fitRef.current = { w, h };
+    setFit({ w, h });
+  };
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return undefined;
+    const onResize = () => applyFit(naturalRef.current.w, naturalRef.current.h);
+    let ro = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(onResize);
+      ro.observe(box);
+    }
+    window.addEventListener('resize', onResize);
+    return () => {
+      if (ro) ro.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
+  }, [src]);
+
+  const handleLoad = (e) => {
+    const img = e.currentTarget;
+    naturalRef.current = { w: img.naturalWidth, h: img.naturalHeight };
+    fitRef.current = { w: 0, h: 0 };
+    applyFit(img.naturalWidth, img.naturalHeight);
+  };
+
+  return (
+    <div className="photo" ref={boxRef} {...containerProps}>
+      {src ? (
+        <div
+          className="photoField"
+          style={fit ? { width: `${fit.w}px`, height: `${fit.h}px` } : { width: '100%', height: '100%' }}
+        >
+          <img
+            src={src}
+            alt={alt}
+            loading="lazy"
+            decoding="async"
+            onLoad={handleLoad}
+            {...imgProps}
+          />
+          {children}
+        </div>
+      ) : (
+        <span className="posThumbEmpty">Foto belum tersedia</span>
+      )}
+    </div>
+  );
+}
+
+// =============================================================================
 // Komponen Kotak Timemark Interaktif yang Dapat Digeser (Inline Draggable Box)
 // =============================================================================
 function InlineTimemarkBox({
@@ -88,14 +253,19 @@ function InlineTimemarkBox({
   targetKey,
   localCoord,
   exportDir,
+  editedDir = '',
   activeDetector = 'paddle_ocr',
   cardHeight = 220, // Bagian N3: tinggi kartu tampil, dipakai untuk EM 4% proporsional
   lastTimemarkPos,
   onPosChange,
   onSaved,
-  onOpenModal
+  onOpenModal,
+  stampId = '',
+  variant = 'card'
 }) {
   const boxRef = useRef(null);
+  const editedDirRef = useRef(editedDir);
+  editedDirRef.current = editedDir;
   const isValidCoord = (n) => typeof n === 'number' && !isNaN(n) && n >= 0 && n <= 295;
   const validMetaX = (photo?.meta?.xPos !== undefined && photo?.meta?.xPos !== null) ? Number(photo.meta.xPos) : null;
   const validMetaY = (photo?.meta?.yPos !== undefined && photo?.meta?.yPos !== null) ? Number(photo.meta.yPos) : null;
@@ -211,14 +381,14 @@ function InlineTimemarkBox({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             baseExportDir: exportDir,
+            editedDir: editedDirRef.current || undefined,
             rawRelPath,
             dateText,
             yPos: lastNormY,
             xPos: lastNormX,
             applyToFolder: false, // HANYA FOTO INI
-            saveOnly: true,       // tetap tandai manual-edit (meta.json)
-            processImmediately: true, // Bagian L: JPG ikut di-cap ulang, bukan hanya koordinat
-            bake: true,           // fast-path _stamp_clean_photo_direct, tanpa subprocess AI
+            saveOnly: true,       // Virtual Layer: simpan koordinat ke meta.json
+            processImmediately: false,
             detector: activeDetector
           })
         });
@@ -240,20 +410,38 @@ function InlineTimemarkBox({
     window.addEventListener('pointercancel', onPointerUp);
   };
 
-  if (photo?.meta?.baked) {
-    return null;
-  }
-
   const displayText = photo?.meta?.dateText || (
     photoName === '50.jpg' ? helperCalculateDate(asset.dateText, '50') :
     photoName === '100.jpg' ? helperCalculateDate(asset.dateText, '100') :
     asset.dateText || ''
   );
 
+  if (photo?.meta?.baked) {
+    if (!stampId) return null;
+    return (
+      <span
+        id={stampId}
+        className="posStamp"
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          top: `${(pos.y / 300) * 100}%`,
+          left: `${(pos.x / 300) * 100}%`,
+          visibility: 'hidden',
+          pointerEvents: 'none'
+        }}
+      >
+        {displayText || 'Timemark'}
+      </span>
+    );
+  }
+
+  const isPosVariant = variant === 'pos';
   return (
     <div
       ref={boxRef}
-      className="inline-timemark-box"
+      id={stampId || undefined}
+      className={isPosVariant ? 'inline-timemark-box posStamp' : 'inline-timemark-box'}
       draggable={false}
       onDragStart={(e) => { e.preventDefault(); e.stopPropagation(); }}
       onPointerDown={handlePointerDown}
@@ -261,13 +449,17 @@ function InlineTimemarkBox({
         position: 'absolute',
         top: `${(pos.y / 300) * 100}%`,
         left: `${(pos.x / 300) * 100}%`,
-        minWidth: '32%',
+        minWidth: isPosVariant ? '0' : '32%',
         width: 'fit-content',
         maxWidth: '92%',
         height: 'auto',
-        minHeight: '14px',
-        border: dragging ? '1.5px solid #38bdf8' : savedFlash ? '1.5px solid #22c55e' : '1px dashed rgba(56, 189, 248, 0.4)',
-        background: dragging ? 'rgba(15, 23, 42, 0.78)' : savedFlash ? 'rgba(34, 197, 94, 0.25)' : 'transparent',
+        minHeight: isPosVariant ? '0' : '14px',
+        border: isPosVariant
+          ? (dragging ? '1px solid #38bdf8' : savedFlash ? '1px solid #22c55e' : '1px dashed transparent')
+          : (dragging ? '1.5px solid #38bdf8' : savedFlash ? '1.5px solid #22c55e' : '1px dashed rgba(56, 189, 248, 0.4)'),
+        background: isPosVariant
+          ? (dragging ? 'rgba(15, 23, 42, 0.55)' : 'transparent')
+          : (dragging ? 'rgba(15, 23, 42, 0.78)' : savedFlash ? 'rgba(34, 197, 94, 0.25)' : 'transparent'),
         boxShadow: dragging ? '0 0 10px rgba(56, 189, 248, 0.75)' : savedFlash ? '0 0 8px rgba(34, 197, 94, 0.75)' : 'none',
         borderRadius: '3px',
         cursor: dragging ? 'grabbing' : 'grab',
@@ -275,7 +467,7 @@ function InlineTimemarkBox({
         display: 'flex',
         alignItems: 'center',
         gap: '3px',
-        padding: '1px 4px',
+        padding: isPosVariant ? '3px 4px' : '1px 4px',
         userSelect: 'none',
         touchAction: 'none',
         boxSizing: 'border-box',
@@ -286,7 +478,7 @@ function InlineTimemarkBox({
       <span
         style={{
           fontFamily: '"Roboto", "Segoe UI", sans-serif',
-          fontSize: 'clamp(9px, calc(7px + 0.2vw), 12px)', // Acuan E:\ — tidak ikut tinggi kartu
+          fontSize: isPosVariant ? 'clamp(10px, 1.2vw, 20px)' : 'clamp(9px, calc(7px + 0.2vw), 12px)',
           fontWeight: 700,
           color: dragging ? '#38bdf8' : '#f8f8f8',
           textShadow: '0 1px 2px rgba(0,0,0,0.95), 0 0 1.5px #000',
@@ -298,7 +490,7 @@ function InlineTimemarkBox({
           letterSpacing: '0.1px'
         }}
       >
-        {displayText || 'Timemark'}
+        {displayText || 'Tanggal kosong'}
       </span>
       {savedFlash && (
         <span style={{ fontSize: '7px', background: '#22c55e', color: '#fff', padding: '0 3px', borderRadius: '2px', fontWeight: 800 }}>
@@ -312,7 +504,7 @@ function InlineTimemarkBox({
 // =============================================================================
 // Komponen Modal Edit Tanggal Baris Aset (Langsung 3 Foto: 0%, 50%, 100%)
 // =============================================================================
-function RowDateEditorModal({ isOpen, onClose, asset, exportDir, onSaved }) {
+function RowDateEditorModal({ isOpen, onClose, asset, exportDir, editedDir = '', onSaved }) {
   if (!isOpen || !asset) return null;
 
   const [baseDate, setBaseDate] = useState(asset.dateText || '');
@@ -368,6 +560,7 @@ function RowDateEditorModal({ isOpen, onClose, asset, exportDir, onSaved }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDir || undefined,
           rawRelPath: asset.relDir,
           dateText: baseDate.trim(),
           datesPerPhoto: datesPayload,
@@ -604,6 +797,7 @@ function TimemarkEditorModal({
   asset,
   photo,
   exportDir,
+  editedDir = '',
   targetDir = '',
   schedulePath = '',
   defaultDetector = 'paddle_ocr',
@@ -733,6 +927,7 @@ function TimemarkEditorModal({
       const payload = useManual
         ? {
             baseExportDir: exportDir,
+            editedDir: editedDir || undefined,
             rawRelPath,
             dateText: dateText.trim(),
             xPos: Number(xPos),
@@ -744,6 +939,7 @@ function TimemarkEditorModal({
           }
         : {
             baseExportDir: exportDir,
+            editedDir: editedDir || undefined,
             rawRelPath,
             photoName: photo.name,
             detector,
@@ -814,6 +1010,7 @@ function TimemarkEditorModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDir || undefined,
           targetDir: targetDir || undefined,
           schedulePath: schedulePath || undefined,
           rawRelPath,
@@ -853,6 +1050,7 @@ function TimemarkEditorModal({
           body: JSON.stringify({
             rawRelPath,
             baseExportDir: exportDir,
+            editedDir: editedDir || undefined,
             targetDir: targetDir || undefined,
             schedulePath: schedulePath || undefined,
             pdfName: targetPdfs[0] || undefined,
@@ -964,6 +1162,8 @@ function TimemarkEditorModal({
                 <img
                   src={photo.rawUrl}
                   alt="Foto Asli"
+                  loading="lazy"
+                  decoding="async"
                   style={{ maxWidth: '100%', maxHeight: '300px', width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }}
                 />
               </div>
@@ -990,6 +1190,8 @@ function TimemarkEditorModal({
                     <img
                       src={previewUrl || ((photo.hasClean && photo.cleanUrl) ? photo.cleanUrl : photo.rawUrl)}
                       alt="Foto Preview Timemark"
+                      loading="lazy"
+                      decoding="async"
                       draggable={false}
                       onError={(ev) => {
                         // B5: jangan jatuh kembali ke cleanUrl lama; pakai foto asli.
@@ -1402,7 +1604,9 @@ function TimemarkEditorModal({
 // =============================================================================
 // Komponen Utama GalleryPanel
 // =============================================================================
-export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, schedulePath = '', onPickSchedule, onScheduleChange, syncVersion = 0, isActive = true }) {
+export default function GalleryPanel({ exportDir, editedDir = '', targetDir = '', onPickFolder, schedulePath = '', onPickSchedule, onScheduleChange, syncVersion = 0, isActive = true }) {
+  const editedDirRef = useRef(editedDir);
+  editedDirRef.current = editedDir;
   const scanSeqRef = useRef(0);
   const selectionSeqRef = useRef(0);
   const needsScanRef = useRef(true);
@@ -1482,8 +1686,22 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   const [selectedFile, setSelectedFile] = useState('');
   const [selectedStation, setSelectedStation] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState(''); // '' | 'complete' | 'incomplete'
+  const [selectedStatus, setSelectedStatus] = useState(''); // '' | 'complete' | 'incomplete' | 'ocrfailed'
+  const [selectedTeam, setSelectedTeam] = useState('');
+  const [selectedDate, setSelectedDate] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
+
+  // Tampilan Editor Posisi Tanggal per File (posView)
+  const [viewTab, setViewTab] = useState('editor'); // 'editor' | 'gallery'
+  const [compareMode, setCompareMode] = useState(1); // 0 Asli | 1 Edit | 2 Bandingkan
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [activePhotoKey, setActivePhotoKey] = useState('');
+  const gridScrollRef = useRef(0);
+  const editorScrollRef = useRef(0);
+  const stripScrollRef = useRef(0);
+  const centerRef = useRef(null);
+  const stripRef = useRef(null);
+  const allVisibleRef = useRef(null);
 
   // Status ciutkan/tampilkan bar filter pencarian (Default: tersembunyi agar galeri luas maksimal)
   const [showFilters, setShowFilters] = useState(() => {
@@ -1509,10 +1727,12 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
       Boolean(selectedStation),
       Boolean(selectedCategory),
       Boolean(selectedStatus),
-      Boolean(searchQuery),
+      Boolean(selectedTeam),
+      Boolean(selectedDate),
+      Boolean(searchQuery.trim()),
       sourceTypeFilter !== 'all'
     ].filter(Boolean).length;
-  }, [selectedFile, selectedStation, selectedCategory, selectedStatus, searchQuery, sourceTypeFilter]);
+  }, [selectedFile, selectedStation, selectedCategory, selectedStatus, selectedTeam, selectedDate, searchQuery, sourceTypeFilter]);
 
   // Drag & Drop State
   const [dragOverRel, setDragOverRel] = useState(null);
@@ -1595,6 +1815,9 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   // Persistent Last Timemark Box Position (X, Y)
   const [lastTimemarkPos, setLastTimemarkPos] = useState(() => {
     try {
+      if (localStorage.getItem('sintelis_keep_timemark_pos') === '0') {
+        return { x: 14, y: 220 };
+      }
       const raw = localStorage.getItem('sintelis_last_timemark_pos');
       if (raw) {
         const parsed = JSON.parse(raw);
@@ -1612,7 +1835,8 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     if (!newPos || typeof newPos.x !== 'number' || typeof newPos.y !== 'number') return;
     setLastTimemarkPos(newPos);
     try {
-      if (newPos.x >= 0 && newPos.x <= 295 && newPos.y >= 0 && newPos.y <= 295) {
+      if (newPos.x >= 0 && newPos.x <= 295 && newPos.y >= 0 && newPos.y <= 295
+          && localStorage.getItem('sintelis_keep_timemark_pos') !== '0') {
         localStorage.setItem('sintelis_last_timemark_pos', JSON.stringify(newPos));
       }
     } catch (_) {}
@@ -1702,6 +1926,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
           rawRelPath: asset.relDir
         })
       });
@@ -1753,9 +1978,10 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
       // tidak boleh menghilangkan jadwal induk (?? sebelumnya melakukan itu).
       const curSched = String(scheduleOverride || manualSchedulePath || schedulePath || '').trim();
       const targetQuery = targetDir ? `&targetDir=${encodeURIComponent(targetDir)}` : '';
+      const editedQuery = editedDir ? `&editedDir=${encodeURIComponent(editedDir)}` : '';
       const schedQuery = curSched ? `&schedule=${encodeURIComponent(curSched)}` : '';
       const refreshQuery = isManualRefresh ? '&refresh=1' : '';
-      const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(exportDir)}${targetQuery}${schedQuery}${refreshQuery}`);
+      const res = await fetch(`/api/timemark/photos?folder=${encodeURIComponent(exportDir)}${editedQuery}${targetQuery}${schedQuery}${refreshQuery}`);
       if (seq !== scanSeqRef.current) return; // abaikan respons lama
       if (res.ok) {
         const data = await res.json();
@@ -1801,6 +2027,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           folder: exportDir,
+          editedDir: editedDirRef.current || undefined,
           schedulePath: activeSched,
           includeTime: true,
           force: true,
@@ -1838,7 +2065,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   };
 
   useEffect(() => {
-    const base = `${exportDir}|${targetDir}|${syncVersion}`;
+    const base = `${exportDir}|${editedDir}|${targetDir}|${syncVersion}`;
     const baseChanged = lastBaseKeyRef.current !== base;
     lastBaseKeyRef.current = base;
     const manualReset = baseChanged ? '' : null;
@@ -1856,7 +2083,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     lastAutoScanKeyRef.current = key;
     fetchPhotos(syncVersion > 0, manualReset);
     loadSelection();
-  }, [isActive, exportDir, targetDir, manualSchedulePath, schedulePath, syncVersion]);
+  }, [isActive, exportDir, editedDir, targetDir, manualSchedulePath, schedulePath, syncVersion]);
 
   // Counts
   const editedCount = useMemo(() => assets.filter(a => a.hasEdited).length, [assets]);
@@ -1865,10 +2092,9 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
   // Unique lists for dropdowns
   const uniqueStations = useMemo(() => {
     const set = new Set();
-    assets.forEach(a => { if (a.station) set.add(a.station); });
-    targetFiles.forEach(t => { if (t.btp) set.add(t.btp); });
-    return Array.from(set).sort();
-  }, [assets, targetFiles]);
+    assets.forEach(a => { if (String(a.station || '').trim()) set.add(String(a.station).trim()); });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [assets]);
 
   const uniqueCategories = useMemo(() => {
     const canonMap = new Map();
@@ -1920,7 +2146,9 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
       }
     });
 
-    return Array.from(canonMap.values()).sort((a, b) => a.label.localeCompare(b.label));
+    return Array.from(canonMap.values())
+      .filter(c => c.count > 0 || assets.length === 0 && MASTER_CATEGORIES.length === 0)
+      .sort((a, b) => a.label.localeCompare(b.label));
   }, [assets, targetFiles]);
 
   // Combined File List
@@ -1945,7 +2173,54 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     return options.sort((a, b) => a.value.localeCompare(b.value));
   }, [targetFiles, sourceFiles]);
 
-  // Filtered Assets
+  // Tanggal jadwal dari daftar target PDF (iso_date) sebagai pelengkap dateText.
+  const targetFileDates = useMemo(() => {
+    const map = new Map();
+    targetFiles.forEach(t => {
+      if (!t || !t.file) return;
+      const vals = parseDateStrings(t.date || '');
+      if (vals.length) map.set(t.file, vals);
+    });
+    return map;
+  }, [targetFiles]);
+
+  const getAssetDates = (a) => {
+    const set = new Set();
+    const addText = (txt) => parseDateStrings(txt).forEach(iso => set.add(iso));
+    addText(a?.dateText || '');
+    (a?.photos || []).forEach(p => addText(p?.meta?.dateText || ''));
+    (a?.targetFiles || []).forEach(fn => {
+      const vals = targetFileDates.get(fn);
+      if (vals) vals.forEach(iso => set.add(iso));
+    });
+    return Array.from(set).sort();
+  };
+
+  const teamOptions = useMemo(() => {
+    const set = new Set();
+    let anyEmpty = false;
+    assets.forEach(a => {
+      const t = String(a.tim || '').trim();
+      if (t) set.add(t); else anyEmpty = true;
+    });
+    const list = Array.from(set).sort((a, b) => a.localeCompare(b));
+    if (anyEmpty && list.length > 0) list.push(MISSING_FILTER_VALUE);
+    return list;
+  }, [assets]);
+
+  const dateOptions = useMemo(() => {
+    const set = new Set();
+    let anyEmpty = false;
+    assets.forEach(a => {
+      const dates = getAssetDates(a);
+      if (dates.length) dates.forEach(iso => set.add(iso)); else anyEmpty = true;
+    });
+    const list = Array.from(set).sort().reverse();
+    if (anyEmpty && list.length > 0) list.push(MISSING_FILTER_VALUE);
+    return list;
+  }, [assets, targetFileDates]);
+
+  // Filtered Assets (lokal, tanpa scan ulang)
   const filteredAssets = useMemo(() => {
     return assets.filter(a => {
       // 0. Filter Tipe Sumber Foto (Hasil Timemark vs Ekspor Asli vs Kolase)
@@ -1953,7 +2228,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
       if (sourceTypeFilter === 'export' && !a.hasRaw) return false;
       if (sourceTypeFilter === 'collage' && !a.isCollage) return false;
 
-      // 1. Filter File (Target PDF atau Source PDF)
+      // 1. Filter File (Target PDF atau Source PDF termasuk multi-file)
       if (selectedFile) {
         const inTargets = (a.targetFiles || []).includes(selectedFile);
         const isSource = a.sourceFile === selectedFile
@@ -1962,7 +2237,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
       }
 
       // 2. Filter Stasiun / BTP
-      if (selectedStation && a.station !== selectedStation) {
+      if (selectedStation && String(a.station || '').trim() !== selectedStation) {
         return false;
       }
 
@@ -1976,30 +2251,57 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         }
       }
 
-      // 4. Filter Status Kelengkapan Foto
+      // 4. Filter Status Kelengkapan Foto & Gagal OCR
       const photoCount = (a.photos || []).length;
       if (selectedStatus === 'complete' && photoCount < 3) return false;
       if (selectedStatus === 'incomplete' && photoCount >= 3) return false;
-      // 5. Filter Gagal Ocr
       if (selectedStatus === 'ocrfailed' && !(a.photos || []).some(p => p?.meta?.ocrFailed)) return false;
 
-      // 5. Search Query
+      // 5. Filter Tim
+      if (selectedTeam) {
+        const team = String(a.tim || '').trim();
+        if (selectedTeam === MISSING_FILTER_VALUE) {
+          if (team) return false;
+        } else if (team !== selectedTeam) {
+          return false;
+        }
+      }
+
+      // 6. Filter Tanggal Pekerjaan (bagian tanggal valid, multi-tanggal, tanpa jam)
+      if (selectedDate) {
+        const dates = getAssetDates(a);
+        if (selectedDate === MISSING_FILTER_VALUE) {
+          if (dates.length > 0) return false;
+        } else if (!dates.includes(selectedDate)) {
+          return false;
+        }
+      }
+
+      // 7. Search Query (aset, detail, kategori, stasiun, nama PDF)
       if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim().toLowerCase();
         const normCat = normalizeCategory(cat).toLowerCase();
-        const labelCat = (CATEGORY_LABEL_MAP[normalizeCategory(cat)] || '').toLowerCase();
-        const matchStation = a.station && a.station.toLowerCase().includes(q);
+        const labelCat = (CATEGORY_LABEL_MAP[normalizeCategory(cat)] || CATEGORY_LABEL_MAP[cat] || '').toLowerCase();
+        const matchStation = (a.station || '').toLowerCase().includes(q);
         const matchCat = (cat && cat.toLowerCase().includes(q)) || normCat.includes(q) || labelCat.includes(q);
-        const matchDetail = a.detail && a.detail.toLowerCase().includes(q);
-        if (!matchStation && !matchCat && !matchDetail) return false;
+        const matchDetail = (a.detail || '').toLowerCase().includes(q);
+        const pdfNames = [
+          ...(a.targetFiles || []),
+          a.sourceFile || '',
+          ...(a.sourceFiles || [])
+        ].filter(Boolean);
+        const matchPdf = pdfNames.some(fn => String(fn).toLowerCase().includes(q));
+        if (!matchStation && !matchCat && !matchDetail && !matchPdf) return false;
       }
 
       return true;
     });
-  }, [assets, sourceTypeFilter, selectedFile, selectedStation, selectedCategory, selectedStatus, searchQuery]);
+  }, [assets, sourceTypeFilter, selectedFile, selectedStation, selectedCategory, selectedStatus,
+      selectedTeam, selectedDate, searchQuery, targetFileDates, allFileOptions]);
 
   const isFilterActive = Boolean(
-    selectedFile || selectedStation || selectedCategory || selectedStatus || searchQuery ||
+    selectedFile || selectedStation || selectedCategory || selectedStatus ||
+    selectedTeam || selectedDate || searchQuery.trim() ||
     sourceTypeFilter !== 'all'
   );
 
@@ -2008,8 +2310,21 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     setSelectedStation('');
     setSelectedCategory('');
     setSelectedStatus('');
+    setSelectedTeam('');
+    setSelectedDate('');
     setSearchQuery('');
     setSourceTypeFilter('all');
+  };
+
+  const clearFilter = (key) => {
+    if (key === 'q' || key === 'search') setSearchQuery('');
+    else if (key === 'source') setSourceTypeFilter('all');
+    else if (key === 'pdf' || key === 'file') setSelectedFile('');
+    else if (key === 'station') setSelectedStation('');
+    else if (key === 'category') setSelectedCategory('');
+    else if (key === 'status') setSelectedStatus('');
+    else if (key === 'team') setSelectedTeam('');
+    else if (key === 'date') setSelectedDate('');
   };
 
   // Direct Drag & Drop Handler
@@ -2030,6 +2345,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             baseExportDir: exportDir,
+            editedDir: editedDirRef.current || undefined,
             assetRelPath: assetRel,
             photoName,
             imageBase64: base64Data,
@@ -2064,6 +2380,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
           assetRelPath: assetRel,
           photoName
         })
@@ -2092,6 +2409,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
           sourceRel,
           targetRel,
           detector: activeDetector
@@ -2124,6 +2442,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
           rel: targetKey,
           quadrant: quadrant || undefined,
           detector: activeDetector
@@ -2156,6 +2475,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
           targetDir: targetDir || undefined,
           schedulePath: (manualSchedulePath || schedulePath || loadedScheduleInfo || '').trim() || undefined,
           assetRelPath: asset.relDir,
@@ -2235,6 +2555,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
           rawRelPath: targetKey,
           dateText: dateText.trim(),
           xPos,
@@ -2288,6 +2609,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
         body: JSON.stringify({
           rawRelPath: firstPhotoRel,
           baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
           targetDir: targetDir || undefined,
           pdfName: targetPdfs[0] || undefined,
           pdfNames: targetPdfs
@@ -2312,1619 +2634,982 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
     }
   };
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: '100%', width: '100%', overflowY: 'auto', paddingRight: '0.5rem' }}>
-      
-      {/* 🌟 ULTRA-COMPACT STICKY CONTROL BAR 🌟 */}
-      <div
-        style={{
-          position: 'sticky',
-          top: 0,
-          zIndex: 35,
-          background: 'rgba(9, 13, 22, 0.96)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.45rem',
-          padding: '0.5rem 0.75rem',
-          borderRadius: '10px',
-          border: '1px solid rgba(255, 255, 255, 0.1)',
-          boxShadow: '0 8px 24px rgba(0, 0, 0, 0.65)'
-        }}
+  const normKey = (k) => String(k || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const frameKeyOf = (a, photoName) => `${normKey(a?.relDir || a?.relPath || '')}/${photoName}`;
+
+  const orderedPhotoNames = (a) => {
+    const photos = Array.isArray(a?.photos) ? a.photos : [];
+    const present = new Set(photos.map(p => p.name));
+    const ordered = ['0.jpg', '50.jpg', '100.jpg'].filter(n => present.has(n));
+    photos.forEach(p => { if (p?.name && !ordered.includes(p.name)) ordered.push(p.name); });
+    return ordered;
+  };
+
+  const frames = useMemo(() => {
+    const out = [];
+    filteredAssets.forEach(a => {
+      const photos = Array.isArray(a.photos) ? a.photos : [];
+      const byName = new Map(photos.map(p => [p.name, p]));
+      const present = new Set(photos.map(p => p.name));
+      const ordered = ['0.jpg', '50.jpg', '100.jpg'].filter(n => present.has(n));
+      photos.forEach(p => { if (p?.name && !ordered.includes(p.name)) ordered.push(p.name); });
+      ordered.forEach(name => {
+        const photo = byName.get(name);
+        if (!photo) return;
+        out.push({
+          key: `${normKey(a.relDir || a.relPath || '')}/${name}`,
+          asset: a,
+          photo,
+          photoName: name,
+          label: `${a.detail} ${a.station} · ${name}`
+        });
+      });
+    });
+    return out;
+  }, [filteredAssets]);
+
+  const totalPhotos = useMemo(() => assets.reduce((n, a) => n + (Array.isArray(a.photos) ? a.photos.length : 0), 0), [assets]);
+
+  const activeFrame = frames.find(f => f.key === activePhotoKey) || frames[0] || null;
+  const activeIndex = activeFrame ? frames.findIndex(f => f.key === activeFrame.key) : -1;
+  const activeAsset = activeFrame?.asset || null;
+  const activePhoto = activeFrame?.photo || null;
+  const activePhotoName = activeFrame?.photoName || '';
+  const activeTargetKey = activeFrame?.key || '';
+  const activeLocalCoord = activeTargetKey
+    ? (photoCoordsMap[activeTargetKey] || photoCoordsMap[normKey(activeTargetKey)])
+    : null;
+
+  const coordOf = (key, photo) => {
+    const local = photoCoordsMap[key] || photoCoordsMap[normKey(key)] || {};
+    const parse = (v, fallback) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.max(0, Math.min(295, Math.round(n)));
+    };
+    return {
+      x: parse(local.x ?? photo?.meta?.xPos, parse(lastTimemarkPos?.x, 14)),
+      y: parse(local.y ?? photo?.meta?.yPos, parse(lastTimemarkPos?.y, 220))
+    };
+  };
+  const activeCoord = activeFrame ? coordOf(activeTargetKey, activePhoto) : { x: 14, y: 220 };
+  const activeDateText = activeFrame ? (getPhotoDateText(activeAsset, activePhoto, activePhotoName) || '') : '';
+  const activeAssetDates = activeAsset ? getAssetDates(activeAsset).map(formatDateId).filter(Boolean) : [];
+  const activeAssetDateLabel = activeAssetDates.length ? activeAssetDates.join(' · ') : 'Tanggal kosong';
+  const activeAssetTeam = String(activeAsset?.tim || '').trim();
+
+  const visibleSelected = filteredAssets.filter(a => !excludedAssets.has(selKey(a))).length;
+  const totalSelected = assets.filter(a => !excludedAssets.has(selKey(a))).length;
+  const allFilteredSelected = filteredAssets.length > 0 && visibleSelected === filteredAssets.length;
+  const hasNoResults = !loading && frames.length === 0;
+
+  const pickedDateLabel = (val) => (val === MISSING_FILTER_VALUE ? 'Belum tersedia' : formatDateId(val));
+
+  const appliedTags = [];
+  if (searchQuery.trim()) appliedTags.push({ key: 'q', label: `Cari: ${searchQuery.trim()}` });
+  if (sourceTypeFilter !== 'all') {
+    const srcLabel = sourceTypeFilter === 'timemark' ? 'Hasil Timemark'
+      : sourceTypeFilter === 'collage' ? 'Kolase' : 'Ekspor Asli';
+    appliedTags.push({ key: 'source', label: `Sumber foto: ${srcLabel}` });
+  }
+  if (selectedFile) appliedTags.push({ key: 'pdf', label: `File PDF: ${selectedFile}` });
+  if (selectedStation) appliedTags.push({ key: 'station', label: `Stasiun / BTP: ${selectedStation}` });
+  if (selectedCategory) appliedTags.push({ key: 'category', label: `Kategori aset: ${CATEGORY_LABEL_MAP[selectedCategory] || selectedCategory}` });
+  if (selectedStatus) {
+    const statusLabel = selectedStatus === 'complete' ? 'Lengkap (≥3 foto)'
+      : selectedStatus === 'incomplete' ? 'Belum lengkap (<3 foto)' : 'Gagal OCR';
+    appliedTags.push({ key: 'status', label: `Status foto: ${statusLabel}` });
+  }
+  if (selectedTeam) appliedTags.push({ key: 'team', label: `Tim: ${selectedTeam === MISSING_FILTER_VALUE ? 'Belum tersedia' : selectedTeam}` });
+  if (selectedDate) appliedTags.push({ key: 'date', label: `Tanggal pekerjaan: ${pickedDateLabel(selectedDate)}` });
+
+  useEffect(() => {
+    if (allVisibleRef.current) {
+      allVisibleRef.current.indeterminate = visibleSelected > 0 && visibleSelected < filteredAssets.length;
+    }
+  }, [visibleSelected, filteredAssets.length]);
+
+  useEffect(() => {
+    if (viewTab === 'gallery' && centerRef.current) {
+      centerRef.current.scrollTop = gridScrollRef.current;
+    }
+    if (viewTab === 'editor' && centerRef.current) {
+      centerRef.current.scrollTop = editorScrollRef.current;
+    }
+  }, [viewTab, filteredAssets.length]);
+
+  useEffect(() => {
+    if (viewTab === 'editor' && stripRef.current) {
+      const strip = stripRef.current;
+      strip.scrollLeft = stripScrollRef.current;
+      const activeEl = strip.querySelector('.thumb.active');
+      if (activeEl) {
+        const left = activeEl.offsetLeft - strip.offsetLeft;
+        const right = left + activeEl.offsetWidth;
+        if (left < strip.scrollLeft || right > strip.scrollLeft + strip.clientWidth) {
+          strip.scrollLeft = left - (strip.clientWidth / 2) + (activeEl.offsetWidth / 2);
+        }
+      }
+    }
+  }, [viewTab, activeFrame?.key, frames.length]);
+
+  const pickFrame = (f) => {
+    if (!f) return;
+    setActivePhotoKey(f.key);
+    setViewTab('editor');
+  };
+
+  const stepFrame = (delta) => {
+    if (!activeFrame) return;
+    const next = frames[activeIndex + delta];
+    if (next) setActivePhotoKey(next.key);
+  };
+
+  const setActiveAxis = (axis, percentValue) => {
+    if (!activeFrame || compareMode === 0) return;
+    const coord = Math.max(0, Math.min(295, Math.round(Number(percentValue) * 3)));
+    updatePhotoLocalPos(activeTargetKey, {
+      x: axis === 'x' ? coord : activeCoord.x,
+      y: axis === 'y' ? coord : activeCoord.y
+    });
+  };
+
+  const resetActivePosition = () => {
+    if (!activeFrame) return;
+    updatePhotoLocalPos(activeTargetKey, { x: 14, y: 220 });
+  };
+
+  const handleSavePosition = async () => {
+    if (!activeFrame || !activeAsset) return false;
+    const targetKey = activeTargetKey;
+    const targetKeyForApi = `${String(activeAsset.relDir || activeAsset.relPath || '').replace(/\\/g, '/').replace(/\/+$/g, '')}/${activePhotoName}`;
+    const xPos = activeCoord.x;
+    const yPos = activeCoord.y;
+    const dateText = activeDateText;
+    setActionLoadingKeys(prev => ({ ...prev, [targetKey]: true }));
+    try {
+      const res = await fetch('/api/timemark/manual-edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseExportDir: exportDir,
+          editedDir: editedDirRef.current || undefined,
+          rawRelPath: targetKeyForApi,
+          dateText,
+          xPos,
+          yPos,
+          applyToFolder: false,
+          saveOnly: true,
+          processImmediately: false,
+          detector: activeDetector
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const metaPhoto = data.meta?.[activePhotoName];
+        const wasBaked = metaPhoto ? Boolean(metaPhoto.baked) : Boolean(activePhoto?.meta?.baked);
+        updatePhotoLocalPos(targetKey, { x: xPos, y: yPos });
+        updateLastTimemarkPos({ x: xPos, y: yPos });
+        refreshSinglePhotoCard(targetKey, {
+          targetKey,
+          xPos,
+          yPos,
+          dateText,
+          manualEdit: true,
+          baked: wasBaked,
+          outputUrl: data.outputUrl,
+          cleanUrl: data.cleanUrl,
+          ocrFailed: false,
+          needCorrection: false
+        });
+        setFeedback({ type: 'success', text: '✓ Posisi tanggal disimpan sebagai Virtual Layer. Foto asli tetap utuh.' });
+        return true;
+      }
+      alert('Gagal menyimpan posisi tanggal: ' + (data.error || 'Terjadi kesalahan'));
+      return false;
+    } catch (err) {
+      alert('Gagal menghubungi server: ' + err.message);
+      return false;
+    } finally {
+      setActionLoadingKeys(prev => { const next = { ...prev }; delete next[targetKey]; return next; });
+    }
+  };
+
+  const handleZoomActive = (rawView = false) => {
+    if (!activeFrame || !activeAsset || !activePhoto) return;
+    const targetZoom = rawView
+      ? ((activePhoto.hasTemp && activePhoto.tempUrl) || activePhoto.rawUrl || activePhoto.editedUrl || activePhoto.url)
+      : ((activePhoto.hasClean && activePhoto.cleanUrl) || activePhoto.editedUrl || activePhoto.rawUrl || activePhoto.tempUrl || activePhoto.url);
+    if (!targetZoom) return;
+    const pct = activePhotoName.replace('.jpg', '');
+    setZoomPhoto({
+      url: targetZoom,
+      title: `${activeAsset.detail} - Foto ${pct}% (${rawView ? (activePhoto.hasTemp ? 'Mentah Terpotong' : 'Mentah 03') : 'Editan 04'})`,
+      dateText: rawView ? null : activeDateText,
+      xPos: activeCoord.x,
+      yPos: activeCoord.y
+    });
+  };
+
+  const photoDragProps = (asset, photoName, targetKey) => ({
+    onDragOver: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (dragOverRel !== targetKey) setDragOverRel(targetKey);
+    },
+    onDragLeave: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.currentTarget.contains(e.relatedTarget)) return;
+      setDragOverRel(null);
+    },
+    onDrop: (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setDragOverRel(null);
+      const swapData = e.dataTransfer.getData('application/x-sintelis-photo');
+      if (swapData) {
+        try {
+          const parsed = JSON.parse(swapData);
+          if (parsed.rel && parsed.rel !== targetKey) {
+            handleSwapPhotos(parsed.rel, targetKey);
+            return;
+          }
+        } catch (_) {}
+      }
+      const f = e.dataTransfer.files?.[0];
+      if (f) handleDirectDrop(asset.relDir, photoName, f);
+    }
+  });
+
+  const photoDragStart = (e, f) => {
+    if (!f) return;
+    e.stopPropagation();
+    try {
+      e.dataTransfer.setData('application/x-sintelis-photo', JSON.stringify({
+        rel: f.key,
+        assetRel: f.asset.relDir,
+        photoName: f.photoName
+      }));
+      e.dataTransfer.effectAllowed = 'move';
+    } catch (_) {}
+    setDraggedPhotoInfo({ rel: f.key, assetRel: f.asset.relDir, photoName: f.photoName });
+  };
+
+  const thumbSrcOf = (f) => {
+    const p = f.photo;
+    if (!p) return '';
+    const override = photoViewOverrides[f.key];
+    const pref = override || (viewMode === 'raw' ? 'raw' : 'edited');
+    if (pref === 'raw') return (p.hasTemp && p.tempUrl) || p.rawUrl || p.editedUrl || p.cleanUrl || p.url || '';
+    return (p.hasClean && p.cleanUrl) || p.editedUrl || p.rawUrl || p.tempUrl || p.url || '';
+  };
+
+  const renderThumb = (f, isGrid) => {
+    const isActive = Boolean(activeFrame && f.key === activeFrame.key);
+    const label = isGrid ? f.photoName : f.label;
+    const frameTitle = `${f.asset.detail} ${f.asset.station} · ${f.photoName}`;
+    return (
+      <button
+        key={`thumb-${f.key}`}
+        type="button"
+        className={`thumb ${isActive ? 'active' : ''}`}
+        title={frameTitle}
+        aria-label={frameTitle}
+        draggable
+        onDragStart={(e) => photoDragStart(e, f)}
+        onDragEnd={() => setDraggedPhotoInfo(null)}
+        onClick={() => pickFrame(f)}
+        {...photoDragProps(f.asset, f.photoName, f.key)}
       >
-        {/* Baris 1: Kontrol Utama (Folder + Switchers + Filter Toggle) */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', flexWrap: 'wrap' }}>
-          
-          {/* Kiri: Folder + Ganti + Refresh + Counter */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                background: 'var(--bg-secondary)',
-                padding: '0.25rem 0.6rem',
-                borderRadius: '6px',
-                border: '1px solid var(--border-color)',
-                maxWidth: '300px'
+        <span className="posThumbImg">
+          {thumbSrcOf(f) ? (
+            <img src={thumbSrcOf(f)} alt={frameTitle} loading="lazy" decoding="async" />
+          ) : (
+            <span className="posThumbEmpty">Tidak ada foto</span>
+          )}
+        </span>
+        <span className="posThumbCaption">{label}</span>
+      </button>
+    );
+  };
+
+  const renderPhotoPanel = (kind) => {
+    if (!activeFrame || !activeAsset || !activePhoto) return null;
+    const isRaw = kind === 'raw';
+    const src = isRaw
+      ? ((activePhoto.hasTemp && activePhoto.tempUrl) || activePhoto.rawUrl || activePhoto.editedUrl || activePhoto.url || '')
+      : ((activePhoto.hasClean && activePhoto.cleanUrl) || activePhoto.editedUrl || activePhoto.rawUrl || activePhoto.tempUrl || activePhoto.url || '');
+    const isDragOver = dragOverRel === activeTargetKey;
+    const isActionLoading = Boolean(actionLoadingKeys[activeTargetKey]);
+    const frameTitle = `${activeAsset.detail} ${activeAsset.station} · ${activePhotoName}`;
+    return (
+      <div className="stack grow posPhotoCol" key={`panel-${kind}`}>
+        <small>{isRaw ? 'Asli' : (activeAsset.hasEdited ? 'Hasil edit' : 'Pratinjau posisi')}</small>
+        <PhotoStage
+          src={src}
+          alt={frameTitle}
+          containerProps={photoDragProps(activeAsset, activePhotoName, activeTargetKey)}
+          imgProps={{
+            draggable: true,
+            onDragStart: (e) => photoDragStart(e, activeFrame),
+            onDragEnd: () => setDraggedPhotoInfo(null),
+            onDoubleClick: () => handleZoomActive(isRaw)
+          }}
+        >
+          {!isRaw && (
+            <InlineTimemarkBox
+              asset={activeAsset}
+              photo={activePhoto}
+              photoName={activePhotoName}
+              targetKey={activeTargetKey}
+              localCoord={activeLocalCoord}
+              exportDir={exportDir}
+              editedDir={editedDir}
+              activeDetector={activeDetector}
+              lastTimemarkPos={lastTimemarkPos}
+              onPosChange={(tKey, coords) => {
+                updatePhotoLocalPos(tKey, coords);
+                updateLastTimemarkPos(coords);
               }}
-              title={`Folder Foto: ${exportDir || 'Belum dipilih'}`}
-            >
-              <span style={{ fontSize: '0.8rem' }}>📁</span>
-              <span style={{ fontSize: '0.74rem', color: 'var(--text-primary)', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {exportDir ? exportDir.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : 'Belum dipilih'}
-              </span>
-            </div>
-
-            {onPickFolder && (
-              <button
-                onClick={onPickFolder}
-                style={{ padding: '0.28rem 0.65rem', background: 'var(--accent)', color: '#ffffff', border: 'none', borderRadius: '5px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '0.25rem' }}
-                title="Ganti folder foto"
-              >
-                📂 Ganti
-              </button>
-            )}
-
-            <button
-              onClick={() => fetchPhotos(true)}
-              disabled={loading}
-              style={{ padding: '0.28rem 0.6rem', background: 'var(--bg-secondary)', color: 'var(--text-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.25rem' }}
-              title="Refresh daftar foto"
-            >
-              🔄 Refresh
-            </button>
-
-            {/* Indikator & Selector Jadwal (schedule.json dari DIR PDF Target) */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.3rem' }}>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.3rem',
-                  background: (loadedScheduleInfo || manualSchedulePath || schedulePath) ? 'rgba(99, 102, 241, 0.12)' : 'rgba(245, 158, 11, 0.1)',
-                  border: (loadedScheduleInfo || manualSchedulePath || schedulePath) ? '1px solid #6366f1' : '1px solid rgba(245, 158, 11, 0.35)',
-                  borderRadius: '5px',
-                  padding: '0.22rem 0.5rem',
-                  maxWidth: '240px'
-                }}
-                title={
-                  (loadedScheduleInfo || manualSchedulePath || schedulePath)
-                    ? `Jadwal aktif: ${loadedScheduleInfo || manualSchedulePath || schedulePath}`
-                    : `Menunggu Step 2 & 3 — belum ada schedule.json di DIR PDF Target${targetDir ? ` (${targetDir})` : ''}`
-                }
-              >
-                <span style={{ fontSize: '0.8rem' }}>{(loadedScheduleInfo || manualSchedulePath || schedulePath) ? '📅' : '⏳'}</span>
-                <span style={{
-                  fontSize: '0.72rem',
-                  color: (loadedScheduleInfo || manualSchedulePath || schedulePath) ? '#a5b4fc' : '#fbbf24',
-                  fontWeight: 600,
-                  whiteSpace: 'nowrap',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis'
-                }}>
-                  {(loadedScheduleInfo || manualSchedulePath || schedulePath)
-                    ? (loadedScheduleInfo || manualSchedulePath || schedulePath).split(/[\\/]/).filter(Boolean).slice(-2).join('/')
-                    : 'Menunggu Step 2 & 3'}
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={handlePickScheduleFile}
-                style={{
-                  padding: '0.25rem 0.55rem',
-                  background: 'rgba(99, 102, 241, 0.18)',
-                  color: '#c7d2fe',
-                  border: '1px solid #6366f1',
-                  borderRadius: '5px',
-                  cursor: 'pointer',
-                  fontSize: '0.72rem',
-                  fontWeight: 700,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.25rem'
-                }}
-                title="Pilih berkas schedule.json manual untuk folder ini"
-              >
-                🗓️ {(loadedScheduleInfo || manualSchedulePath || schedulePath) ? 'Ganti Jadwal' : 'Pilih Jadwal'}
-              </button>
-            </div>
-
-            {/* Tombol Fast Update Timemark */}
-            <button
-              type="button"
-              disabled={isFastUpdating || loading}
-              onClick={handleTriggerFastUpdate}
-              style={{
-                padding: '0.25rem 0.65rem',
-                background: isFastUpdating ? '#4b5563' : '#8957e5',
-                color: '#ffffff',
-                border: 'none',
-                borderRadius: '5px',
-                cursor: (isFastUpdating || loading) ? 'not-allowed' : 'pointer',
-                fontSize: '0.72rem',
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.3rem',
-                boxShadow: '0 1px 3px rgba(0,0,0,0.3)',
-                transition: 'all 0.2s',
-                opacity: (isFastUpdating || loading) ? 0.7 : 1
+              onSaved={({ targetKey, xPos, yPos, dateText }) => {
+                updatePhotoLocalPos(targetKey, { x: Number(xPos), y: Number(yPos) });
+                updateLastTimemarkPos({ x: Number(xPos), y: Number(yPos) });
+                refreshSinglePhotoCard(targetKey, {
+                  targetKey,
+                  xPos: Number(xPos),
+                  yPos: Number(yPos),
+                  dateText,
+                  manualEdit: true
+                });
               }}
-              title="Stempel ulang seluruh foto menggunakan koordinat meta.json dan acuan schedule.json (Proses Instan)"
-            >
-              <span>⚡</span> {isFastUpdating ? 'Memproses Fast Update...' : 'Fast Update Timemark'}
-            </button>
-
-            {/* Counter Badge */}
-            <span style={{ fontSize: '0.74rem', color: 'var(--text-secondary)', background: 'rgba(15, 23, 42, 0.8)', padding: '0.28rem 0.6rem', borderRadius: '5px', border: '1px solid var(--border-color)', fontWeight: 600 }}>
-              <strong style={{ color: '#10b981' }}>{filteredAssets.length}</strong> / <strong>{assets.length}</strong> aset ({editedCount} diedit) • <strong style={{ color: '#f59e0b' }}>{assets.filter((a) => !excludedAssets.has(selKey(a))).length}</strong> dipilih
-            </span>
-            <button type="button" onClick={() => setAllVisible(true)} style={{ fontSize: '0.72rem', padding: '0.25rem 0.5rem', borderRadius: '5px', cursor: 'pointer' }}>Pilih semua</button>
-            <button type="button" onClick={() => setAllVisible(false)} style={{ fontSize: '0.72rem', padding: '0.25rem 0.5rem', borderRadius: '5px', cursor: 'pointer' }}>Kosongkan</button>
-          </div>
-
-          {/* Kanan: Switcher Tampilan + Ukuran + Detektor + Toggle Filter */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-            
-            {/* View Mode Switcher */}
-            <div style={{ display: 'flex', alignItems: 'center', background: 'var(--bg-secondary)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-              {[
-                { id: 'edited', label: '✓ Edited (04)' },
-                { id: 'dual', label: '⚡ Dual' },
-                { id: 'raw', label: '📄 Mentah (03)' }
-              ].map(v => (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => setViewMode(v.id)}
-                  style={{
-                    padding: '0.22rem 0.55rem',
-                    borderRadius: '4px',
-                    border: 'none',
-                    background: viewMode === v.id ? 'var(--accent)' : 'transparent',
-                    color: viewMode === v.id ? '#ffffff' : 'var(--text-secondary)',
-                    fontWeight: viewMode === v.id ? 700 : 500,
-                    fontSize: '0.72rem',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s'
-                  }}
-                >
-                  {v.label}
-                </button>
-              ))}
+              onOpenModal={() => setEditingModal({ asset: activeAsset, photo: activePhoto })}
+              stampId="posStamp"
+              variant="pos"
+            />
+          )}
+          {isDragOver && (
+            <div className="posPhotoOverlay">
+              <span>📥</span>
+              <strong>Lepaskan untuk ganti foto</strong>
             </div>
-
-            {/* Card Size Switcher */}
-            <div style={{ display: 'flex', alignItems: 'center', background: 'var(--bg-secondary)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-              {[
-                { id: 'normal', label: 'Standar' },
-                { id: 'large', label: '🔍 Fokus' }
-              ].map(s => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setCardSize(s.id)}
-                  style={{
-                    padding: '0.22rem 0.55rem',
-                    borderRadius: '4px',
-                    border: 'none',
-                    background: cardSize === s.id ? '#6366f1' : 'transparent',
-                    color: cardSize === s.id ? '#ffffff' : 'var(--text-secondary)',
-                    fontWeight: cardSize === s.id ? 700 : 500,
-                    fontSize: '0.72rem',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s'
-                  }}
-                  title={s.id === 'large' ? 'Perbesar tampilan foto agar detail terbaca jelas' : 'Tampilan proporsional'}
-                >
-                  {s.label}
-                </button>
-              ))}
+          )}
+          {isActionLoading && (
+            <div className="posPhotoOverlay">
+              <span>⏳</span>
+              <strong>Memproses foto...</strong>
             </div>
+          )}
+        </PhotoStage>
+      </div>
+    );
+  };
 
-            {/* Detektor Selector */}
-            <div style={{ display: 'flex', alignItems: 'center', background: 'var(--bg-secondary)', padding: '2px', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-              {[
-                { id: 'paddle_ocr', label: 'LaMa AI (Hapus Teks)', color: '#10b981' },
-                { id: 'google_vision', label: '✨ Vision AI', color: '#a855f7' },
-                { id: 'timpa_tanggal', label: '🎯 Timpa Tanggal', color: '#0284c7' }
-              ].map(d => (
-                <button
-                  key={d.id}
-                  type="button"
-                  onClick={() => setActiveDetector(d.id)}
-                  style={{
-                    padding: '0.22rem 0.55rem',
-                    borderRadius: '4px',
-                    border: activeDetector === d.id ? `1px solid ${d.color}` : '1px solid transparent',
-                    background: activeDetector === d.id ? `${d.color}25` : 'transparent',
-                    color: activeDetector === d.id ? d.color : 'var(--text-secondary)',
-                    fontWeight: activeDetector === d.id ? 800 : 500,
-                    fontSize: '0.72rem',
-                    cursor: 'pointer',
-                    transition: 'all 0.15s'
-                  }}
-                  title={d.id === 'google_vision' ? 'Deteksi Google Cloud Vision AI' : d.id === 'timpa_tanggal' ? 'Deteksi tanggal lama via PaddleOCR lalu timpa' : 'Deteksi garis warna HSV'}
-                >
-                  {d.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Toggle Filter Bar Button */}
-            <button
-              type="button"
-              onClick={toggleFilters}
-              style={{
-                padding: '0.28rem 0.7rem',
-                borderRadius: '6px',
-                border: activeFilterCount > 0 ? '1px solid #f59e0b' : '1px solid var(--border-color)',
-                background: showFilters ? 'rgba(245, 158, 11, 0.2)' : (activeFilterCount > 0 ? 'rgba(245, 158, 11, 0.12)' : 'var(--bg-secondary)'),
-                color: activeFilterCount > 0 ? '#fbbf24' : 'var(--text-primary)',
-                fontWeight: 700,
-                fontSize: '0.72rem',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.35rem',
-                transition: 'all 0.2s'
-              }}
-              title={showFilters ? "Ciutkan bar filter untuk meluaskan galeri" : "Buka bar filter pencarian"}
-            >
-              <span>⚡ Filter</span>
-              {activeFilterCount > 0 && (
-                <span style={{ background: '#f59e0b', color: '#000000', fontSize: '0.62rem', padding: '1px 5px', borderRadius: '10px', fontWeight: 800 }}>
-                  {activeFilterCount}
-                </span>
-              )}
-              <span>{showFilters ? '▲' : '▼'}</span>
-            </button>
-
-          </div>
+  return (
+    <div className="posShell">
+      {/* Toolbar utama: Editor/Galeri, lokasi & jadwal, perbandingan */}
+      <div className="posToolbar">
+        <div className="group" role="group" aria-label="Tampilan Editor atau Galeri">
+          <button
+            id="tab-editor"
+            type="button"
+            aria-pressed={viewTab === 'editor'}
+            onClick={() => setViewTab('editor')}
+          >Editor</button>
+          <button
+            id="tab-galeri"
+            type="button"
+            aria-pressed={viewTab === 'gallery'}
+            onClick={() => setViewTab('gallery')}
+          >Galeri</button>
         </div>
 
-        {/* Baris 2: Collapsible Filter Strip (Hanya tampil saat showFilters = true) */}
-        {showFilters && (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-              gap: '0.45rem',
-              width: '100%',
-              alignItems: 'center',
-              paddingTop: '0.45rem',
-              borderTop: '1px solid rgba(255, 255, 255, 0.08)'
-            }}
-          >
-            {/* 1. Berkas Target */}
-            <select
-              value={selectedFile}
-              onChange={e => {
-                const val = e.target.value;
-                setSelectedFile(val);
-                const match = targetFiles.find(t => t.file === val);
-                if (match) {
-                  setSelectedCategory(match.category || '');
-                  setSelectedStation(match.btp || '');
-                } else {
-                  // File bisa berasal dari sourceFiles: jangan kunci filter dengan
-                  // stasion/kategori lama yang tidak relevan dengan berkas ini.
-                  setSelectedStation('');
-                  setSelectedCategory('');
-                }
-              }}
-              style={{ width: '100%', padding: '0.3rem 0.5rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.75rem', outline: 'none' }}
-              title="Filter berkas PDF target"
-            >
-              <option value="">📄 Semua Target PDF</option>
-              {allFileOptions.map((opt, idx) => (
-                <option key={idx} value={opt.value} title={opt.value}>{opt.label}</option>
-              ))}
-            </select>
-
-            {/* 2. Stasiun / Wilayah */}
-            <select
-              value={selectedStation}
-              onChange={e => setSelectedStation(e.target.value)}
-              style={{ width: '100%', padding: '0.3rem 0.5rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.75rem', outline: 'none' }}
-            >
-              <option value="">🏢 Semua Stasiun/Wilayah</option>
-              {uniqueStations.map(stn => {
-                const count = assets.filter(a => a.station === stn).length;
-                return <option key={stn} value={stn}>{stn} ({count})</option>;
-              })}
-            </select>
-
-            {/* 3. Kategori Aset */}
-            <select
-              value={selectedCategory}
-              onChange={e => setSelectedCategory(e.target.value)}
-              style={{ width: '100%', padding: '0.3rem 0.5rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.75rem', outline: 'none' }}
-            >
-              <option value="">🏷️ Semua Kategori ({assets.length})</option>
-              {uniqueCategories.map(cat => (
-                <option key={cat.key} value={cat.key}>{cat.label} ({cat.count})</option>
-              ))}
-            </select>
-
-            {/* 4. Kelengkapan */}
-            <select
-              value={selectedStatus}
-              onChange={e => setSelectedStatus(e.target.value)}
-              style={{ width: '100%', padding: '0.3rem 0.5rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.75rem', outline: 'none' }}
-            >
-              <option value="">📊 Status Kelengkapan</option>
-              <option value="complete">✓ Lengkap (3 Foto)</option>
-              <option value="incomplete">⚠ Belum Lengkap (&lt; 3)</option>
-              <option value="ocrfailed">⚠️ Gagal Ocr</option>
-            </select>
-
-            {/* 5. Sumber */}
-            <select
-              value={sourceTypeFilter}
-              onChange={e => setSourceTypeFilter(e.target.value)}
-              style={{ width: '100%', padding: '0.3rem 0.5rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.75rem', outline: 'none' }}
-            >
-              <option value="all">📂 Semua Sumber</option>
-              <option value="timemark">✓ Sudah Diedit (04)</option>
-              <option value="export">📄 Punya Mentah (03)</option>
-              <option value="collage">📑 Foto Kolase ({assets.filter(a => a.isCollage).length})</option>
-            </select>
-
-            {/* 6. Cari & Reset */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-              <input
-                type="text"
-                placeholder="🔍 Cari nama aset..."
-                value={searchQuery}
-                onChange={e => setSearchQuery(e.target.value)}
-                style={{ flex: 1, minWidth: '100px', padding: '0.3rem 0.5rem', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '5px', color: 'var(--text-primary)', fontSize: '0.75rem', outline: 'none' }}
-              />
-              {isFilterActive && (
-                <button
-                  onClick={resetAllFilters}
-                  style={{ padding: '0.3rem 0.6rem', background: 'rgba(239, 68, 68, 0.15)', color: '#ef4444', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: '5px', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700, whiteSpace: 'nowrap' }}
-                  title="Reset semua filter"
-                >
-                  ✕ Reset
-                </button>
-              )}
-            </div>
+        <div className="row posToolbarGroup">
+          <div className="posFolderChip" title={`Folder Foto: ${exportDir || 'Belum dipilih'}`}>
+            <span>📁</span>
+            <span>{exportDir ? exportDir.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : 'Belum dipilih'}</span>
           </div>
-        )}
+          {onPickFolder && (
+            <button
+              type="button"
+              onClick={onPickFolder}
+              title="Ganti folder foto"
+            >📂 Ganti</button>
+          )}
+          <button
+            type="button"
+            onClick={() => fetchPhotos(true)}
+            disabled={loading}
+            title="Refresh daftar foto"
+          >🔄 Refresh</button>
+          <div
+            className={`posScheduleChip ${(loadedScheduleInfo || manualSchedulePath || schedulePath) ? 'active' : ''}`}
+            title={(loadedScheduleInfo || manualSchedulePath || schedulePath)
+              ? `Jadwal aktif: ${loadedScheduleInfo || manualSchedulePath || schedulePath}`
+              : `Menunggu Step 2 & 3 — belum ada schedule.json di DIR PDF Target${targetDir ? ` (${targetDir})` : ''}`}
+          >
+            <span>{(loadedScheduleInfo || manualSchedulePath || schedulePath) ? '📅' : '⏳'}</span>
+            <span>{(loadedScheduleInfo || manualSchedulePath || schedulePath)
+              ? (loadedScheduleInfo || manualSchedulePath || schedulePath).split(/[\\/]/).filter(Boolean).slice(-2).join('/')
+              : 'Menunggu Step 2 & 3'}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handlePickScheduleFile}
+            title="Pilih berkas schedule.json manual untuk folder ini"
+          >🗓️ {(loadedScheduleInfo || manualSchedulePath || schedulePath) ? 'Ganti Jadwal' : 'Pilih Jadwal'}</button>
+          <button
+            type="button"
+            disabled={isFastUpdating || loading}
+            onClick={handleTriggerFastUpdate}
+            title="Stempel ulang seluruh foto menggunakan koordinat meta.json dan acuan schedule.json (Proses Instan)"
+          >⚡ {isFastUpdating ? 'Memproses Fast Update...' : 'Fast Update Timemark'}</button>
+        </div>
+
+        <span className="spacer" />
+        <small id="selectedTotal" className="posSelectedTotal">
+          {visibleSelected} aset terpilih di hasil ini · {totalSelected} total
+        </small>
+        <div className="group" role="group" aria-label="Perbandingan foto">
+          <button
+            id="cmp-asli"
+            type="button"
+            aria-pressed={compareMode === 0}
+            onClick={() => setCompareMode(0)}
+          >Asli</button>
+          <button
+            id="cmp-edit"
+            type="button"
+            aria-pressed={compareMode === 1}
+            onClick={() => setCompareMode(1)}
+          >Edit</button>
+          <button
+            id="cmp-banding"
+            type="button"
+            aria-pressed={compareMode === 2}
+            onClick={() => setCompareMode(2)}
+          >Bandingkan</button>
+        </div>
+        <button
+          id="toggleAdvanced"
+          type="button"
+          className="posAdvToggle"
+          aria-expanded={showAdvanced}
+          aria-controls="posAdvanced"
+          aria-label="Opsi lanjutan"
+          onClick={() => setShowAdvanced(v => !v)}
+          title="Tampilkan opsi lanjutan: ukuran kartu, detektor, mode watermark, dan seleksi"
+        >⚙ Opsi lanjutan {showAdvanced ? '▴' : '▾'}</button>
       </div>
-{feedback && (
-        <div style={{
-          padding: '0.75rem 1rem',
-          borderRadius: '6px',
-          fontSize: '0.85rem',
-          background: feedback.type === 'success' ? '#14532d' : '#7f1d1d',
-          color: feedback.type === 'success' ? '#86efac' : '#fca5a5',
-          border: `1px solid ${feedback.type === 'success' ? '#22c55e' : '#ef4444'}`
-        }}>
+
+      {/* Opsi lanjutan: sumber/mentah, ukuran, detektor, mode, seleksi */}
+      {showAdvanced && (
+        <div id="posAdvanced" className="posToolbar posToolbarAdvanced" aria-label="Opsi lanjutan">
+          <div className="group" role="group" aria-label="Mode tampilan foto">
+            {[
+              { id: 'edited', label: '✓ Edited (04)' },
+              { id: 'dual', label: '⚡ Dual' },
+              { id: 'raw', label: '📄 Mentah (03)' }
+            ].map(v => (
+              <button key={v.id} type="button" aria-pressed={viewMode === v.id} onClick={() => setViewMode(v.id)}>{v.label}</button>
+            ))}
+          </div>
+          <div className="group" role="group" aria-label="Ukuran kartu">
+            {[
+              { id: 'normal', label: 'Standar' },
+              { id: 'large', label: '🔍 Fokus' }
+            ].map(s => (
+              <button key={s.id} type="button" aria-pressed={cardSize === s.id} onClick={() => setCardSize(s.id)} title={s.id === 'large' ? 'Perbesar tampilan foto agar detail terbaca jelas' : 'Tampilan proporsional'}>{s.label}</button>
+            ))}
+          </div>
+          <div className="group" role="group" aria-label="Detektor timemark">
+            {[
+              { id: 'paddle_ocr', label: 'LaMa AI (Hapus Teks)' },
+              { id: 'google_vision', label: '✨ Vision AI' },
+              { id: 'timpa_tanggal', label: '🎯 Timpa Tanggal' }
+            ].map(d => (
+              <button
+                key={d.id}
+                type="button"
+                aria-pressed={activeDetector === d.id}
+                onClick={() => setActiveDetector(d.id)}
+                title={d.id === 'google_vision' ? 'Deteksi Google Cloud Vision AI' : d.id === 'timpa_tanggal' ? 'Deteksi tanggal lama via PaddleOCR lalu timpa' : 'Deteksi garis warna HSV'}
+              >{d.label}</button>
+            ))}
+          </div>
+          <div className="group" role="group" aria-label="Mode posisi watermark">
+            {[
+              { id: 'standard', label: 'Standar' },
+              { id: 'time', label: 'Jam' },
+              { id: 'coord', label: 'Koordinat' }
+            ].map(m => (
+              <button key={m.id} type="button" aria-pressed={pipelineMode === m.id} onClick={() => setPipelineMode(m.id)}>{m.label}</button>
+            ))}
+          </div>
+          <span className="spacer" />
+          <button type="button" onClick={() => setAllVisible(true)}>Pilih semua</button>
+          <button type="button" onClick={() => setAllVisible(false)}>Kosongkan</button>
+        </div>
+      )}
+
+      {/* Pencarian dan filter lokal (selalu terlihat) */}
+      <section id="filters" className="posFilters" aria-label="Pencarian dan filter">
+        <div className="row">
+          <input
+            id="query"
+            type="search"
+            aria-label="Cari aset, stasiun, atau nama PDF"
+            placeholder="Cari aset, stasiun, atau nama PDF…"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          <button
+            id="expandFilters"
+            type="button"
+            aria-controls="criteria"
+            aria-expanded={showFilters}
+            onClick={toggleFilters}
+          >
+            ⚙ Filter{activeFilterCount ? ` (${activeFilterCount})` : ''} {showFilters ? '▴' : '▾'}
+          </button>
+          <small id="count" aria-live="polite">
+            {filteredAssets.length}/{assets.length} aset · {frames.length}/{totalPhotos} foto
+          </small>
+        </div>
+
+        <div id="criteria" hidden={!showFilters}>
+          <label>
+            Sumber foto
+            <select id="f-source" value={sourceTypeFilter} onChange={(e) => setSourceTypeFilter(e.target.value)}>
+              <option value="all">Semua sumber</option>
+              <option value="export">Ekspor Asli</option>
+              <option value="timemark">Hasil Timemark</option>
+              <option value="collage">Kolase</option>
+            </select>
+          </label>
+
+          {allFileOptions.length > 0 && (
+            <label>
+              File PDF
+              <select id="f-pdf" value={selectedFile} onChange={(e) => setSelectedFile(e.target.value)} title="Filter berkas PDF target/sumber">
+                <option value="">Semua PDF</option>
+                {allFileOptions.map((opt, idx) => (
+                  <option key={idx} value={opt.value} title={opt.value}>{opt.label}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {uniqueStations.length > 0 && (
+            <label>
+              Stasiun / BTP
+              <select id="f-station" value={selectedStation} onChange={(e) => setSelectedStation(e.target.value)}>
+                <option value="">Semua stasiun</option>
+                {uniqueStations.map(stn => {
+                  const count = assets.filter(a => String(a.station || '').trim() === stn).length;
+                  return <option key={stn} value={stn}>{stn} ({count})</option>;
+                })}
+              </select>
+            </label>
+          )}
+
+          {uniqueCategories.length > 0 && (
+            <label>
+              Kategori aset
+              <select id="f-category" value={selectedCategory} onChange={(e) => setSelectedCategory(e.target.value)}>
+                <option value="">Semua kategori</option>
+                {uniqueCategories.map(cat => (
+                  <option key={cat.key} value={cat.key}>{cat.label} ({cat.count})</option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <label>
+            Status foto
+            <select id="f-status" value={selectedStatus} onChange={(e) => setSelectedStatus(e.target.value)}>
+              <option value="">Semua status</option>
+              <option value="complete">Lengkap (≥3 foto)</option>
+              <option value="incomplete">Belum lengkap (&lt; 3 foto)</option>
+              <option value="ocrfailed">Gagal OCR</option>
+            </select>
+          </label>
+
+          {teamOptions.length > 0 && (
+            <label>
+              Tim
+              <select id="f-team" value={selectedTeam} onChange={(e) => setSelectedTeam(e.target.value)}>
+                <option value="">Semua tim</option>
+                {teamOptions.map(t => (
+                  <option key={t} value={t}>{t === MISSING_FILTER_VALUE ? 'Belum tersedia' : t}</option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          {dateOptions.length > 0 && (
+            <label>
+              Tanggal pekerjaan
+              <select id="f-date" value={selectedDate} onChange={(e) => setSelectedDate(e.target.value)}>
+                <option value="">Semua tanggal</option>
+                {dateOptions.map(d => (
+                  <option key={d} value={d}>{pickedDateLabel(d)}</option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+
+        <div className="row" id="tags">
+          {appliedTags.map(t => (
+            <button key={t.key} type="button" onClick={() => clearFilter(t.key)} title={`Hapus filter ${t.label}`}>
+              {t.label} ×
+            </button>
+          ))}
+          {appliedTags.length > 0 && (
+            <button type="button" className="posResetLink" onClick={resetAllFilters}>Reset semua</button>
+          )}
+        </div>
+      </section>
+
+      {feedback && (
+        <div className={`posFeedback ${feedback.type === 'success' ? 'success' : 'error'}`}>
           {feedback.text}
         </div>
       )}
 
       {loading && (
-        <div style={{ textAlign: 'center', padding: '3.5rem', color: 'var(--text-secondary)', fontSize: '0.95rem' }}>
-          ⏳ Memuat daftar foto aset dari disk...
-        </div>
+        <div className="posLoading">⏳ Memuat daftar foto aset dari disk...</div>
       )}
 
-      {!loading && filteredAssets.length === 0 && (
-        <div style={{ textAlign: 'center', padding: '3.5rem', background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '10px', color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
-          {assets.length === 0
-            ? 'Belum ada foto yang diekstraksi di folder ini. Jalankan Step 1 pada Tab Pipeline terlebih dahulu.'
-            : 'Tidak ada aset yang cocok dengan kriteria filter atau pencarian saat ini.'}
-        </div>
-      )}
-
-      {/* ── Asset Card List (1 Baris = 1 Kartu Aset Full-Width, 3 Kolom Foto 0%, 50%, 100%) ── */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', width: '100%' }}>
-        {filteredAssets.map((asset, idx) => {
-          const isComplete = (asset.photos || []).length === 3;
-          const isRowMerging = mergingRel === asset.relDir;
-          const isRowProcessing = Boolean(actionLoadingKeys[asset.relDir]);
-          const isRowBaking = bakingRel === asset.relDir;
-          const isAssetSelected = !excludedAssets.has(selKey(asset));
-
-          return (
-            <div
-              key={asset.relDir || idx}
-              style={{
-                opacity: isAssetSelected ? 1 : 0.45,
-                background: 'var(--bg-card)',
-                border: '1px solid var(--border-color)',
-                borderRadius: '12px',
-                padding: '1.25rem',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '1rem',
-                boxShadow: '0 4px 16px rgba(0,0,0,0.18)',
-                width: '100%'
-              }}
-            >
-              
-              {/* Asset Card Header */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                  <input
-                    type="checkbox"
-                    checked={isAssetSelected}
-                    onChange={() => toggleAsset(asset)}
-                    title="Centang = ikut diproses pipeline (Step 4 & Merge)"
-                    aria-label={`Proses aset ${asset.detail}`}
-                    style={{ width: '18px', height: '18px', cursor: 'pointer' }}
-                  />
-                  <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
-                    {asset.station}
-                  </span>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '0.2rem 0.55rem', borderRadius: '4px', background: 'rgba(52, 211, 153, 0.15)', color: '#34d399', border: '1px solid rgba(52, 211, 153, 0.3)' }}>
-                    {asset.category || asset.asset_type}
-                  </span>
-                  <h4 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
-                    {asset.detail}
-                  </h4>
-
-                  {/* Tombol Proses Timemark Otomatis (3 Foto Sekaligus) */}
+      <div className="posWorkspace">
+        <div
+          ref={centerRef}
+          className={`posView center ${viewTab === 'gallery' ? 'galleryMode' : 'editorMode'}`}
+          onScroll={(e) => {
+            if (viewTab === 'gallery') gridScrollRef.current = e.currentTarget.scrollTop;
+            else editorScrollRef.current = e.currentTarget.scrollTop;
+          }}
+        >
+          {hasNoResults ? (
+            <div className="hint stack">
+              <h2>{assets.length === 0 ? 'Belum ada foto yang diekstraksi' : 'Tidak ada foto yang cocok'}</h2>
+              <p className="note">
+                {assets.length === 0
+                  ? 'Belum ada foto yang diekstraksi di folder ini. Jalankan Step 1 pada Tab Pipeline terlebih dahulu.'
+                  : 'Hapus salah satu filter atau ubah kata pencarian.'}
+              </p>
+              {assets.length > 0 && (
+                <div>
+                  <button type="button" onClick={resetAllFilters}>Reset semua</button>
+                </div>
+              )}
+            </div>
+          ) : viewTab === 'editor' ? (
+            activeFrame ? (
+              <>
+                <div className="row posFrameHeader">
+                  <h2>{activeAsset.detail} {activeAsset.station} · {activePhotoName}</h2>
+                  <small className="spacer">{activeIndex + 1} / {frames.length}</small>
                   <button
-                    onClick={() => handleProcessTimemark(asset)}
-                    disabled={isRowProcessing || isRowMerging || (asset.photos || []).length === 0}
-                    style={{
-                      padding: '0.25rem 0.75rem',
-                      borderRadius: '6px',
-                      background: (asset.photos || []).length === 0
-                        ? 'rgba(100, 116, 139, 0.25)'
-                        : isRowProcessing
-                        ? 'rgba(147, 51, 234, 0.4)'
-                        : getDetectorInfo(activeDetector).gradient,
-                      color: (asset.photos || []).length === 0 ? '#94a3b8' : '#ffffff',
-                      border: 'none',
-                      fontSize: '0.75rem',
-                      fontWeight: 800,
-                      cursor: isRowProcessing || isRowMerging || (asset.photos || []).length === 0 ? 'not-allowed' : 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.35rem',
-                      boxShadow: (asset.photos || []).length === 0 ? 'none' : getDetectorInfo(activeDetector).shadow,
-                      transition: 'all 0.2s'
-                    }}
-                    title={(asset.photos || []).length === 0 ? 'Belum ada foto mentah yang dapat diproses' : `Edit otomatis 3 foto aset ini menggunakan ${getDetectorInfo(activeDetector).label}`}
-                  >
-                    {isRowProcessing ? (
-                      <>
-                        <span style={{ animation: 'spin 1s linear infinite' }}>⏳</span>
-                        <span>Memproses...</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>{getDetectorInfo(activeDetector).icon}</span>
-                        <span>Proses Timemark ({getDetectorInfo(activeDetector).shortLabel})</span>
-                      </>
-                    )}
-                  </button>
-
-                  {/* Tombol Instan ⚡ Merge PDF Per Baris Aset */}
+                    id="prevPhoto"
+                    type="button"
+                    aria-label="Foto sebelumnya"
+                    disabled={activeIndex <= 0}
+                    onClick={() => stepFrame(-1)}
+                  >‹</button>
                   <button
-                    onClick={() => handleMergeRow(asset)}
-                    disabled={isRowMerging || isRowProcessing || (asset.photos || []).length === 0}
-                    style={{
-                      padding: '0.25rem 0.75rem',
-                      borderRadius: '6px',
-                      background: (asset.photos || []).length === 0 ? 'rgba(100, 116, 139, 0.25)' : (isRowMerging ? 'rgba(2, 132, 199, 0.4)' : '#0284c7'),
-                      color: (asset.photos || []).length === 0 ? '#94a3b8' : '#ffffff',
-                      border: 'none',
-                      fontSize: '0.75rem',
-                      fontWeight: 800,
-                      cursor: isRowMerging || isRowProcessing || (asset.photos || []).length === 0 ? 'not-allowed' : 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.35rem',
-                      boxShadow: (asset.photos || []).length === 0 ? 'none' : '0 2px 6px rgba(2, 132, 199, 0.4)',
-                      transition: 'all 0.2s'
-                    }}
-                    title={(asset.photos || []).length === 0 ? 'Foto belum tersedia untuk dimerge' : 'Gabungkan 1 baris aset ini langsung ke file PDF target terkait'}
-                  >
-                    {isRowMerging ? (
-                      <>
-                        <span>⏳</span>
-                        <span>Merging...</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>⚡</span>
-                        <span>Merge PDF</span>
-                      </>
-                    )}
-                  </button>
-
-                  {/* Tombol Tempel Tanggal Fisik (Bake Virtual Overlay to Physical JPG) */}
-                  <button
-                    onClick={() => handleBakeStamp(asset)}
-                    disabled={isRowBaking || isRowMerging || isRowProcessing || (asset.photos || []).length === 0}
-                    style={{
-                      padding: '0.25rem 0.65rem',
-                      borderRadius: '6px',
-                      background: (asset.photos || []).length === 0 ? 'rgba(100, 116, 139, 0.25)' : (isRowBaking ? 'rgba(234, 179, 8, 0.4)' : '#d97706'),
-                      color: (asset.photos || []).length === 0 ? '#94a3b8' : '#ffffff',
-                      border: 'none',
-                      fontSize: '0.75rem',
-                      fontWeight: 800,
-                      cursor: isRowBaking || isRowMerging || isRowProcessing || (asset.photos || []).length === 0 ? 'not-allowed' : 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.35rem',
-                      boxShadow: (asset.photos || []).length === 0 ? 'none' : '0 2px 6px rgba(217, 119, 6, 0.4)',
-                      transition: 'all 0.2s'
-                    }}
-                    title="Tempelkan posisi watermark tanggal sekarang langsung ke file fisik JPG (04_photos_edited)"
-                  >
-                    {isRowBaking ? (
-                      <>
-                        <span className="spinner-border spinner-border-sm" style={{ width: '12px', height: '12px', borderWidth: '2px' }} />
-                        <span>Menempel...</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>💾</span>
-                        <span>Tempel Tanggal</span>
-                      </>
-                    )}
-                  </button>
-
-                  {asset.targetFiles && asset.targetFiles.length > 0 && (
-                    <span
-                      style={{ fontSize: '0.72rem', color: '#93c5fd', background: 'rgba(59, 130, 246, 0.15)', padding: '0.2rem 0.5rem', borderRadius: '4px', border: '1px solid rgba(59, 130, 246, 0.25)', cursor: 'help' }}
-                      title={`Digunakan pada ${asset.targetFiles.length} berkas target:\n${asset.targetFiles.join('\n')}`}
-                    >
-                      📄 {asset.targetFiles.length} Target PDF
-                    </span>
-                  )}
-                  {asset.sourceFile && (
-                    <span
-                      style={{ fontSize: '0.72rem', color: '#cbd5e1', background: 'rgba(100, 116, 139, 0.2)', padding: '0.2rem 0.5rem', borderRadius: '4px', border: '1px solid rgba(100, 116, 139, 0.3)' }}
-                      title={`Sumber: ${asset.sourceFile}`}
-                    >
-                      📥 {asset.sourceFile}
-                    </span>
-                  )}
+                    id="nextPhoto"
+                    type="button"
+                    aria-label="Foto berikutnya"
+                    disabled={activeIndex >= frames.length - 1}
+                    onClick={() => stepFrame(1)}
+                  >›</button>
+                  <button type="button" title="Perbesar Pratinjau Foto" onClick={() => handleZoomActive(false)}>🔍</button>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '0.25rem 0.6rem', borderRadius: '5px', background: isComplete ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)', color: isComplete ? '#4ade80' : '#f87171', border: `1px solid ${isComplete ? 'rgba(34, 197, 94, 0.3)' : 'rgba(239, 68, 68, 0.3)'}` }}>
-                    {isComplete ? '✅ Lengkap (3 Foto)' : `⚠️ ${(asset.photos || []).length}/3 Foto`}
-                  </span>
+                <div className="row posEditorPhotos">
+                  {(compareMode === 0 || compareMode === 2) && renderPhotoPanel('raw')}
+                  {(compareMode === 1 || compareMode === 2) && renderPhotoPanel('edited')}
+                </div>
+
+                <div className="row posEditorActions">
                   <button
                     type="button"
-                    onClick={() => setEditingRowDateAsset(asset)}
-                    style={{
-                      fontSize: '0.8rem',
-                      color: asset.hasEdited ? '#4ade80' : '#38bdf8',
-                      background: asset.hasEdited ? 'rgba(34, 197, 94, 0.12)' : 'rgba(56, 189, 248, 0.12)',
-                      border: asset.hasEdited ? '1px solid rgba(34, 197, 94, 0.35)' : '1px solid rgba(56, 189, 248, 0.35)',
-                      padding: '0.25rem 0.65rem',
-                      borderRadius: '6px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '0.35rem',
-                      transition: 'all 0.18s ease',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
-                    }}
-                    onMouseEnter={e => {
-                      e.currentTarget.style.transform = 'translateY(-1px)';
-                      e.currentTarget.style.borderColor = '#10b981';
-                      e.currentTarget.style.boxShadow = '0 3px 8px rgba(16, 185, 129, 0.35)';
-                    }}
-                    onMouseLeave={e => {
-                      e.currentTarget.style.transform = 'none';
-                      e.currentTarget.style.borderColor = asset.hasEdited ? 'rgba(34, 197, 94, 0.35)' : 'rgba(56, 189, 248, 0.35)';
-                      e.currentTarget.style.boxShadow = '0 1px 3px rgba(0,0,0,0.2)';
-                    }}
-                    title="Klik untuk ubah tanggal & jam dinas langsung untuk 3 foto (0%, 50%, 100%)"
-                  >
-                    <span>📅</span>
-                    <span>{asset.dateText || 'Belum ada tanggal'}</span>
-                    <span style={{ fontSize: '0.75rem', opacity: 0.85 }}>✏️</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* 3 Photos Grid (0% | 50% | 100%) Across 3 Large Columns */}
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: viewMode === 'dual'
-                    ? (cardSize === 'large' ? 'repeat(auto-fit, minmax(420px, 1fr))' : 'repeat(auto-fit, minmax(360px, 1fr))')
-                    : (cardSize === 'large' ? 'repeat(auto-fit, minmax(340px, 1fr))' : 'repeat(auto-fit, minmax(280px, 1fr))'),
-                  gap: '1rem',
-                  width: '100%'
-                }}
-              >
-                {['0.jpg', '50.jpg', '100.jpg'].map((photoName) => {
-                  const targetKey = `${asset.relDir}/${photoName}`;
-                  const photoObj = (asset.photos || []).find(p => p.name === photoName);
-                  const cardVer = photoCardVersions[targetKey];
-                  const editedPhotoUrl = photoObj?.editedUrl ? (cardVer ? `${photoObj.editedUrl}${photoObj.editedUrl.includes('?') ? '&' : '?'}_v=${cardVer}` : photoObj.editedUrl) : null;
-                  const isBaked = Boolean(photoObj?.meta?.baked);
-                  const targetCleanUrl = (!isBaked && photoObj?.hasClean && photoObj?.cleanUrl) ? (cardVer ? `${photoObj.cleanUrl}${photoObj.cleanUrl.includes('?') ? '&' : '?'}_v=${cardVer}` : photoObj.cleanUrl) : null;
-                  const labelPercent = photoName.replace('.jpg', '') + '%';
-                  const isDragOver = dragOverRel === targetKey;
-                  const isActionLoading = Boolean(actionLoadingKeys[targetKey]);
-                  const isManual = photoObj?.meta?.manualEdit;
-                  const dualCardHeight = cardSize === 'large' ? 290 : 220;
-                  const singleCardHeight = cardSize === 'large' ? 380 : 270;
-                  const currentSingleView = photoViewOverrides[targetKey] || (viewMode === 'raw' ? 'raw' : (photoObj?.hasEdited ? 'edited' : 'raw'));
-
-                  return (
-                    <div
-                      key={`${asset.relDir}_${photoName}`}
-                      style={{
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '0.6rem',
-                        background: 'var(--bg-secondary)',
-                        borderRadius: '8px',
-                        padding: '0.75rem',
-                        border: '1px solid var(--border-color)',
-                        boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.1)',
-                        position: 'relative'
+                    onClick={() => setEditingModal({ asset: activeAsset, photo: activePhoto })}
+                  >⚙️ Edit Timemark</button>
+                  <button
+                    type="button"
+                    disabled={Boolean(actionLoadingKeys[activeTargetKey])}
+                    onClick={() => handleProcessTimemark(activeAsset, activePhotoName)}
+                    title={`Proses timemark foto ini sekarang menggunakan ${getDetectorInfo(activeDetector).label}`}
+                  >{getDetectorInfo(activeDetector).icon} {getDetectorInfo(activeDetector).shortLabel}</button>
+                  <label className="posFileBtn" title="Ganti foto mentah dengan file gambar dari komputer">
+                    📤 Ganti Foto
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="posHiddenInput"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) handleDirectDrop(activeAsset.relDir, activePhotoName, f);
                       }}
-                    >
-                      {/* Photo Top Badge */}
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-                        <strong style={{ color: 'var(--text-primary)', fontSize: '0.85rem' }}>Foto {labelPercent}</strong>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                          {photoObj ? (
-                            <>
-                              {photoObj.isCollage && (
-                                <span
-                                  style={{
-                                    fontSize: '0.7rem',
-                                    padding: '1px 6px',
-                                    borderRadius: '4px',
-                                    background: photoObj.needsManualCrop && !photoObj.hasTemp
-                                      ? 'rgba(239, 68, 68, 0.25)'
-                                      : (photoObj.hasTemp ? 'rgba(34, 197, 94, 0.2)' : 'rgba(234, 179, 8, 0.2)'),
-                                    color: photoObj.needsManualCrop && !photoObj.hasTemp
-                                      ? '#fca5a5'
-                                      : (photoObj.hasTemp ? '#4ade80' : '#facc15'),
-                                    border: photoObj.needsManualCrop && !photoObj.hasTemp
-                                      ? '1px solid #ef4444'
-                                      : (photoObj.hasTemp ? '1px solid #22c55e' : '1px solid #eab308'),
-                                    fontWeight: 700
-                                  }}
-                                  title={
-                                    photoObj.needsManualCrop && !photoObj.hasTemp
-                                      ? "Kolase multi-panel (masonry/grid) — deteksi otomatis tidak bisa, silakan potong manual"
-                                      : (photoObj.hasTemp ? "Foto ini adalah kolase dan telah dipotong" : "Foto ini adalah kolase dan belum dipotong")
-                                  }
-                                >
-                                  {photoObj.needsManualCrop && !photoObj.hasTemp
-                                    ? '✋ PERLU CROP'
-                                    : `🗂️ ${photoObj.hasTemp ? 'Kolase Terpotong' : 'Kolase'}`}
-                                </span>
-                              )}
-
-                              {isManual && (
-                                <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(245, 158, 11, 0.2)', color: '#fbbf24', border: '1px solid #f59e0b', fontWeight: 600 }}>
-                                  Manual (Y:{photoObj.meta.yPos})
-                                </span>
-                              )}
-
-                              {photoObj?.meta?.ocrFailed && (
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingModal({ asset, photo: photoObj })}
-                                  style={{
-                                    fontSize: '0.7rem',
-                                    padding: '1px 6px',
-                                    borderRadius: '4px',
-                                    background: 'rgba(248, 113, 113, 0.2)',
-                                    color: '#f87171',
-                                    border: '1px solid #ef4444',
-                                    fontWeight: 700,
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.2rem'
-                                  }}
-                                  title="PaddleOCR tidak menemukan teks timemark. Klik untuk atur posisi tanggal & hapus objek di belakangnya."
-                                >
-                                  ⚠️ Gagal Ocr
-                                </button>
-                              )}
-
-                              {viewMode === 'dual' ? (
-                                photoObj.hasRaw && photoObj.hasEdited ? (
-                                  <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(56, 189, 248, 0.15)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)', fontWeight: 600 }}>
-                                    📷 03 & ✨ 04
-                                  </span>
-                                ) : photoObj.hasEdited ? (
-                                  <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid #22c55e', fontWeight: 600 }}>
-                                    ✨ Editan (04)
-                                  </span>
-                                ) : (
-                                  <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(148, 163, 184, 0.2)', color: '#94a3b8', border: '1px solid rgba(148, 163, 184, 0.4)' }}>
-                                    📷 Mentah (03)
-                                  </span>
-                                )
-                              ) : (
-                                /* Quick Flip Toggle di Single Mode */
-                                photoObj.hasRaw && photoObj.hasEdited ? (
-                                  <div style={{ display: 'flex', alignItems: 'center', background: 'rgba(0,0,0,0.3)', borderRadius: '5px', padding: '1px', border: '1px solid rgba(255,255,255,0.1)' }}>
-                                    <button
-                                      type="button"
-                                      onClick={() => setPhotoViewOverrides(prev => ({ ...prev, [targetKey]: 'edited' }))}
-                                      style={{
-                                        border: 'none',
-                                        padding: '1px 6px',
-                                        borderRadius: '4px',
-                                        fontSize: '0.68rem',
-                                        fontWeight: 700,
-                                        cursor: 'pointer',
-                                        background: currentSingleView === 'edited' ? '#10b981' : 'transparent',
-                                        color: currentSingleView === 'edited' ? '#ffffff' : '#94a3b8'
-                                      }}
-                                      title="Tampilkan Foto Editan Timemark (04)"
-                                    >
-                                      ✨ 04
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setPhotoViewOverrides(prev => ({ ...prev, [targetKey]: 'raw' }))}
-                                      style={{
-                                        border: 'none',
-                                        padding: '1px 6px',
-                                        borderRadius: '4px',
-                                        fontSize: '0.68rem',
-                                        fontWeight: 700,
-                                        cursor: 'pointer',
-                                        background: currentSingleView === 'raw' ? '#38bdf8' : 'transparent',
-                                        color: currentSingleView === 'raw' ? '#ffffff' : '#94a3b8'
-                                      }}
-                                      title="Tampilkan Foto Mentah Ekspor (03)"
-                                    >
-                                      📷 03
-                                    </button>
-                                  </div>
-                                ) : currentSingleView === 'edited' ? (
-                                  <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(34, 197, 94, 0.2)', color: '#4ade80', border: '1px solid #22c55e', fontWeight: 600 }}>
-                                    ✨ Editan (04)
-                                  </span>
-                                ) : (
-                                  <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(148, 163, 184, 0.2)', color: '#94a3b8', border: '1px solid rgba(148, 163, 184, 0.4)', fontWeight: 600 }}>
-                                    📷 Mentah (03)
-                                  </span>
-                                )
-                              )}
-
-                              {photoObj.hasBackup && (
-                                <span style={{ fontSize: '0.7rem', padding: '1px 6px', borderRadius: '4px', background: 'rgba(234, 179, 8, 0.2)', color: '#facc15', border: '1px solid #eab308' }} title="Foto ini pernah diganti dan memiliki salinan asli">
-                                  ↩️ Diganti
-                                </span>
-                              )}
-                            </>
-                          ) : (
-                            <span style={{ fontSize: '0.72rem', color: '#f87171', fontWeight: 600 }}>Kosong</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Photo Image Area: Dual Split vs Single */}
-                      {viewMode === 'dual' ? (
-                        /* Komparasi Berdampingan: Sisi Kiri (Mentah 03) vs Sisi Kanan (Editan 04) */
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem', width: '100%' }}>
-                          
-                          {/* Sisi Kiri: Foto Mentah (03_export_foto) */}
-                          <div
-                            onDragOver={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              if (dragOverRel !== targetKey) {
-                                setDragOverRel(targetKey);
-                              }
-                            }}
-                            onDragLeave={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              if (e.currentTarget.contains(e.relatedTarget)) return;
-                              setDragOverRel(null);
-                            }}
-                            onDrop={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setDragOverRel(null);
-
-                              // 1. Cek swap foto internal
-                              const swapData = e.dataTransfer.getData('application/x-sintelis-photo');
-                              if (swapData) {
-                                try {
-                                  const parsed = JSON.parse(swapData);
-                                  if (parsed.rel && parsed.rel !== targetKey) {
-                                    handleSwapPhotos(parsed.rel, targetKey);
-                                    return;
-                                  }
-                                } catch (_) {}
-                              }
-
-                              // 2. Drop file baru dari komputer
-                              const f = e.dataTransfer.files?.[0];
-                              if (f) handleDirectDrop(asset.relDir, photoName, f);
-                            }}
-                            style={{
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: '0.35rem',
-                              background: '#090d16',
-                              borderRadius: '6px',
-                              padding: '0.45rem',
-                              border: isDragOver ? '2px dashed #f59e0b' : '1px solid rgba(148, 163, 184, 0.25)',
-                              position: 'relative'
-                            }}
-                            title="Tarik & lepaskan file gambar ke sini untuk mengganti foto mentah, atau seret foto ini ke slot lain untuk menukar posisi"
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                                <span style={{ cursor: 'grab' }} title="Seret untuk tukar posisi">✥</span>
-                                📷 {photoObj?.hasTemp ? 'Mentah (Terpotong)' : 'Mentah (03)'}
-                              </span>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                {photoObj?.isCollage && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleCropCollageSingle(targetKey)}
-                                      disabled={isActionLoading}
-                                      style={{
-                                        background: photoObj.hasTemp ? 'rgba(34, 197, 94, 0.2)' : 'rgba(245, 158, 11, 0.2)',
-                                        border: photoObj.hasTemp ? '1px solid #22c55e' : '1px solid #f59e0b',
-                                        color: photoObj.hasTemp ? '#4ade80' : '#fbbf24',
-                                        cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                        padding: '1px 5px',
-                                        borderRadius: '4px',
-                                        fontSize: '0.68rem',
-                                        fontWeight: 600
-                                      }}
-                                      title={photoObj.hasTemp ? "Klik untuk ganti kuadran potong (Kiri-Atas ➔ Kanan-Atas ➔ Kiri-Bawah ➔ Kanan-Bawah ➔ Utuh)" : "Potong otomatis kolase ini (auto-crop 300x300)"}
-                                    >
-                                      ✂️ {isActionLoading ? '...' : (photoObj.hasTemp ? 'Potong Ulang' : 'Potong')}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setCropModalTarget({ asset, photo: photoObj, targetKey })}
-                                      disabled={isActionLoading}
-                                      style={{
-                                        background: photoObj.needsManualCrop && !photoObj.hasTemp
-                                          ? 'rgba(239, 68, 68, 0.22)'
-                                          : 'rgba(56, 189, 248, 0.18)',
-                                        border: photoObj.needsManualCrop && !photoObj.hasTemp
-                                          ? '1px solid #ef4444'
-                                          : '1px solid #38bdf8',
-                                        color: photoObj.needsManualCrop && !photoObj.hasTemp ? '#fca5a5' : '#7dd3fc',
-                                        cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                        padding: '1px 5px',
-                                        borderRadius: '4px',
-                                        fontSize: '0.68rem',
-                                        fontWeight: 600
-                                      }}
-                                      title="Pilih sendiri area potongan (drag & resize) — untuk kolase masonry/grid"
-                                    >
-                                      ✂️ Manual
-                                    </button>
-                                    {photoObj.hasTemp && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleCropCollageSingle(targetKey, 'ORIGINAL')}
-                                        disabled={isActionLoading}
-                                        style={{
-                                          background: 'rgba(239, 68, 68, 0.18)',
-                                          border: '1px solid #ef4444',
-                                          color: '#f87171',
-                                          cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                          padding: '1px 5px',
-                                          borderRadius: '4px',
-                                          fontSize: '0.68rem',
-                                          fontWeight: 600
-                                        }}
-                                        title="Kembalikan ke foto utuh (batal potong kolase) dan perbarui timemark"
-                                      >
-                                        ↩️ Utuh
-                                      </button>
-                                    )}
-                                  </>
-                                )}
-                                {photoObj?.rawUrl && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setZoomPhoto({ url: (photoObj.hasTemp && photoObj.tempUrl) ? photoObj.tempUrl : photoObj.rawUrl, title: `${asset.detail} - ${labelPercent} (${photoObj.hasTemp ? 'Mentah Terpotong' : 'Mentah 03'})` })}
-                                    style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: '0 2px', fontSize: '0.75rem' }}
-                                    title={photoObj.hasTemp ? "Perbesar Foto Mentah Terpotong" : "Perbesar Foto Mentah (03)"}
-                                  >
-                                    🔍
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-
-                            <div style={{ width: '100%', height: `${dualCardHeight}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: '4px', background: '#000000', position: 'relative' }}>
-                              {photoObj?.rawUrl ? (
-                                <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', maxHeight: '100%', lineHeight: 0, textAlign: 'center' }}>
-                                  <img
-                                    src={(photoObj.hasTemp && photoObj.tempUrl) ? photoObj.tempUrl : photoObj.rawUrl}
-                                    alt={`${asset.detail} - ${labelPercent} (${photoObj.hasTemp ? 'Mentah Terpotong' : 'Mentah'})`}
-                                    style={{ maxWidth: '100%', maxHeight: `${dualCardHeight}px`, width: 'auto', height: 'auto', objectFit: 'contain', cursor: 'grab', display: 'block' }}
-                                    loading="lazy"
-                                    draggable={true}
-                                    onDragStart={e => {
-                                      if (e.target.closest('.inline-timemark-box')) {
-                                        e.preventDefault();
-                                        return;
-                                      }
-                                      const payload = JSON.stringify({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                      e.dataTransfer.setData('application/x-sintelis-photo', payload);
-                                      e.dataTransfer.setData('text/plain', targetKey);
-                                      setDraggedPhotoInfo({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                    }}
-                                    onDragEnd={() => setDraggedPhotoInfo(null)}
-                                    title="Klik & tahan (drag) untuk menukar posisi dengan foto lain"
-                                  />
-                                </div>
-                              ) : (
-                                <div style={{ textAlign: 'center', color: '#64748b', fontSize: '0.72rem', padding: '0.5rem' }}>
-                                  <div style={{ fontSize: '1.25rem', marginBottom: '0.2rem' }}>📷</div>
-                                  Foto mentah (03) belum ada
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Drag Over Overlay */}
-                            {isDragOver && (
-                              <div style={{ position: 'absolute', inset: 0, background: 'rgba(245, 158, 11, 0.9)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#ffffff', zIndex: 10, borderRadius: '6px', pointerEvents: 'none' }}>
-                                <span style={{ fontSize: '1.5rem', pointerEvents: 'none' }}>📥</span>
-                                <strong style={{ fontSize: '0.75rem', pointerEvents: 'none' }}>Lepaskan untuk Ganti / Tukar Posisi</strong>
-                              </div>
-                            )}
-
-                            {/* Action Loading Spinner */}
-                            {isActionLoading && (
-                              <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#4ade80', zIndex: 10, borderRadius: '6px' }}>
-                                <span style={{ fontSize: '1.25rem', animation: 'spin 1s linear infinite' }}>⏳</span>
-                                <span style={{ fontSize: '0.7rem', fontWeight: 600 }}>Memproses...</span>
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Sisi Kanan: Foto Editan (04_photos_edited) */}
-                          <div
-                            onDragOver={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              if (dragOverRel !== targetKey) {
-                                setDragOverRel(targetKey);
-                              }
-                            }}
-                            onDragLeave={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              if (e.currentTarget.contains(e.relatedTarget)) return;
-                              setDragOverRel(null);
-                            }}
-                            onDrop={e => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setDragOverRel(null);
-
-                              // Cek swap foto internal
-                              const swapData = e.dataTransfer.getData('application/x-sintelis-photo');
-                              if (swapData) {
-                                try {
-                                  const parsed = JSON.parse(swapData);
-                                  if (parsed.rel && parsed.rel !== targetKey) {
-                                    handleSwapPhotos(parsed.rel, targetKey);
-                                    return;
-                                  }
-                                } catch (_) {}
-                              }
-
-                              const f = e.dataTransfer.files?.[0];
-                              if (f) handleDirectDrop(asset.relDir, photoName, f);
-                            }}
-                            style={{
-                              display: 'flex',
-                              flexDirection: 'column',
-                              gap: '0.35rem',
-                              background: '#090d16',
-                              borderRadius: '6px',
-                              padding: '0.45rem',
-                              border: isDragOver ? '2px dashed #f59e0b' : '1px solid rgba(52, 211, 153, 0.35)',
-                              position: 'relative'
-                            }}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#34d399', display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                                <span style={{ cursor: 'grab' }} title="Seret untuk tukar posisi">✥</span>
-                                ✨ Editan (04)
-                              </span>
-                              {photoObj?.editedUrl && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const coord = photoCoordsMap[targetKey] || photoCoordsMap[targetKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')] || {};
-                                    const x = coord.x ?? photoObj?.meta?.xPos ?? 14;
-                                    const y = coord.y ?? photoObj?.meta?.yPos ?? 220;
-                                    const dt = photoObj?.meta?.dateText || (
-                                      photoName === '50.jpg' ? helperCalculateDate(asset.dateText, '50') :
-                                      photoName === '100.jpg' ? helperCalculateDate(asset.dateText, '100') :
-                                      asset.dateText || ''
-                                    );
-                                    const cleanTarget = (photoObj?.hasClean && photoObj?.cleanUrl) ? photoObj.cleanUrl : null;
-                                    setZoomPhoto({
-                                      url: cleanTarget || editedPhotoUrl || photoObj.editedUrl,
-                                      title: `${asset.detail} - ${labelPercent} (Hasil Timemark 04)`,
-                                      dateText: cleanTarget ? dt : null,
-                                      xPos: x,
-                                      yPos: y
-                                    });
-                                  }}
-                                  style={{ background: 'transparent', border: 'none', color: '#34d399', cursor: 'pointer', padding: '0 2px', fontSize: '0.75rem' }}
-                                  title="Perbesar Foto Editan Timemark (04)"
-                                >
-                                  🔍
-                                </button>
-                              )}
-                            </div>
-
-                            <div style={{ width: '100%', height: `${dualCardHeight}px`, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', borderRadius: '4px', background: '#000000', position: 'relative' }}>
-                              {photoObj?.editedUrl ? (
-                                <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', maxHeight: '100%', lineHeight: 0, textAlign: 'center' }}>
-                                  <img
-                                    src={targetCleanUrl || editedPhotoUrl || photoObj.editedUrl}
-                                    alt={`${asset.detail} - ${labelPercent} (Editan)`}
-                                    style={{ maxWidth: '100%', maxHeight: `${dualCardHeight}px`, width: 'auto', height: 'auto', objectFit: 'contain', cursor: 'grab', display: 'block' }}
-                                    loading="lazy"
-                                    draggable={true}
-                                    onDragStart={e => {
-                                      if (e.target.closest('.inline-timemark-box')) {
-                                        e.preventDefault();
-                                        return;
-                                      }
-                                      const payload = JSON.stringify({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                      e.dataTransfer.setData('application/x-sintelis-photo', payload);
-                                      e.dataTransfer.setData('text/plain', targetKey);
-                                      setDraggedPhotoInfo({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                    }}
-                                    onDragEnd={() => setDraggedPhotoInfo(null)}
-                                    title="Seret foto ini untuk menukar posisi"
-                                  />
-
-                                  {/* Kotak Timemark Interaktif yang Dapat Digeser (Inline Draggable Box) */}
-                                  <InlineTimemarkBox
-                                    key={targetKey}
-                                    asset={asset}
-                                    photo={photoObj}
-                                    photoName={photoName}
-                                    targetKey={targetKey}
-                                    localCoord={photoCoordsMap[targetKey] || photoCoordsMap[targetKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')]}
-                                    exportDir={exportDir}
-                                    activeDetector={activeDetector}
-                                    cardHeight={dualCardHeight}
-                                    lastTimemarkPos={lastTimemarkPos}
-                                    onPosChange={(k, c) => {
-                                      updatePhotoLocalPos(k, c);
-                                      updateLastTimemarkPos(c);
-                                    }}
-                                    onSaved={(info) => info?.targetKey ? refreshSinglePhotoCard(info.targetKey, info) : fetchPhotos()}
-                                    onOpenModal={() => setEditingModal({ asset, photo: photoObj })}
-                                  />
-                                </div>
-                              ) : (
-                                <div style={{ textAlign: 'center', color: '#f59e0b', fontSize: '0.72rem', padding: '0.5rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.35rem' }}>
-                                  <div style={{ fontSize: '1.25rem' }}>⚠️</div>
-                                  <div>Belum diedit (04)</div>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleProcessTimemark(asset, photoName)}
-                                    disabled={isActionLoading}
-                                    style={{
-                                      marginTop: '0.2rem',
-                                      padding: '0.35rem 0.65rem',
-                                      background: getDetectorInfo(activeDetector).gradient,
-                                      color: '#ffffff',
-                                      border: 'none',
-                                      borderRadius: '5px',
-                                      fontSize: '0.7rem',
-                                      fontWeight: 700,
-                                      cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      gap: '0.3rem',
-                                      boxShadow: '0 2px 5px rgba(0,0,0,0.3)'
-                                    }}
-                                    title={`Proses timemark foto ini sekarang menggunakan ${getDetectorInfo(activeDetector).label}`}
-                                  >
-                                    <span>{getDetectorInfo(activeDetector).icon}</span>
-                                    <span>{isActionLoading ? 'Memproses...' : `Proses (${getDetectorInfo(activeDetector).shortLabel})`}</span>
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-
-                            {/* Drag Over Overlay */}
-                            {isDragOver && (
-                              <div style={{ position: 'absolute', inset: 0, background: 'rgba(245, 158, 11, 0.9)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#ffffff', zIndex: 10, borderRadius: '6px', pointerEvents: 'none' }}>
-                                <span style={{ fontSize: '1.5rem', pointerEvents: 'none' }}>📥</span>
-                                <strong style={{ fontSize: '0.75rem', pointerEvents: 'none' }}>Lepaskan untuk Ganti / Tukar Posisi</strong>
-                              </div>
-                            )}
-
-                            {/* Action Loading Spinner */}
-                            {isActionLoading && (
-                              <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#4ade80', zIndex: 10, borderRadius: '6px' }}>
-                                <span style={{ fontSize: '1.25rem', animation: 'spin 1s linear infinite' }}>⏳</span>
-                                <span style={{ fontSize: '0.7rem', fontWeight: 600 }}>Memproses...</span>
-                              </div>
-                            )}
-                          </div>
-
-                        </div>
-                      ) : (
-                        /* Mode Tunggal: 'raw' (Hanya Mentah 03) atau 'edited' (Hanya Editan 04) dengan PiP Preview */
-                        <div
-                          onDragOver={e => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (dragOverRel !== targetKey) {
-                              setDragOverRel(targetKey);
-                            }
-                          }}
-                          onDragLeave={e => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            if (e.currentTarget.contains(e.relatedTarget)) return;
-                            setDragOverRel(null);
-                          }}
-                          onDrop={e => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setDragOverRel(null);
-
-                            // Swap foto internal
-                            const swapData = e.dataTransfer.getData('application/x-sintelis-photo');
-                            if (swapData) {
-                              try {
-                                const parsed = JSON.parse(swapData);
-                                if (parsed.rel && parsed.rel !== targetKey) {
-                                  handleSwapPhotos(parsed.rel, targetKey);
-                                  return;
-                                }
-                              } catch (_) {}
-                            }
-
-                            const f = e.dataTransfer.files?.[0];
-                            if (f) handleDirectDrop(asset.relDir, photoName, f);
-                          }}
-                          style={{
-                            width: '100%',
-                            height: `${singleCardHeight}px`,
-                            background: '#090d16',
-                            borderRadius: '6px',
-                            overflow: 'hidden',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            border: isDragOver ? '3px dashed #f59e0b' : '1px solid rgba(255,255,255,0.06)',
-                            position: 'relative'
-                          }}
-                          title="Tarik & lepaskan file gambar ke sini untuk mengganti foto mentah, atau seret foto ini ke slot lain untuk menukar posisi"
-                        >
-                          {currentSingleView === 'raw' ? (
-                            photoObj?.rawUrl ? (
-                              <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', maxHeight: '100%', lineHeight: 0, textAlign: 'center' }}>
-                                <img
-                                  src={(photoObj.hasTemp && photoObj.tempUrl) ? photoObj.tempUrl : photoObj.rawUrl}
-                                  alt={`${asset.detail} - ${labelPercent} (${photoObj.hasTemp ? 'Mentah Terpotong' : 'Mentah'})`}
-                                  style={{ maxWidth: '100%', maxHeight: `${singleCardHeight}px`, width: 'auto', height: 'auto', objectFit: 'contain', cursor: 'grab', display: 'block' }}
-                                  loading="lazy"
-                                  draggable={true}
-                                  onDragStart={e => {
-                                    const payload = JSON.stringify({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                    e.dataTransfer.setData('application/x-sintelis-photo', payload);
-                                    e.dataTransfer.setData('text/plain', targetKey);
-                                    setDraggedPhotoInfo({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                  }}
-                                  onDragEnd={() => setDraggedPhotoInfo(null)}
-                                />
-                              </div>
-                            ) : (
-                              <div style={{ textAlign: 'center', color: '#64748b', fontSize: '0.8rem', padding: '1rem' }}>
-                                <div style={{ fontSize: '1.5rem', marginBottom: '0.25rem' }}>📷</div>
-                                Foto mentah (03_export_foto) belum diekstrak
-                              </div>
-                            )
-                          ) : (
-                            photoObj?.editedUrl ? (
-                              <div style={{ position: 'relative', display: 'inline-block', maxWidth: '100%', maxHeight: '100%', lineHeight: 0, textAlign: 'center' }}>
-                                <img
-                                  src={targetCleanUrl || editedPhotoUrl || photoObj.editedUrl}
-                                  alt={`${asset.detail} - ${labelPercent} (Editan)`}
-                                  style={{ maxWidth: '100%', maxHeight: `${singleCardHeight}px`, width: 'auto', height: 'auto', objectFit: 'contain', cursor: 'grab', display: 'block' }}
-                                  loading="lazy"
-                                  draggable={true}
-                                  onDragStart={e => {
-                                    if (e.target.closest('.inline-timemark-box')) {
-                                      e.preventDefault();
-                                      return;
-                                    }
-                                    const payload = JSON.stringify({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                    e.dataTransfer.setData('application/x-sintelis-photo', payload);
-                                    e.dataTransfer.setData('text/plain', targetKey);
-                                    setDraggedPhotoInfo({ rel: targetKey, assetRel: asset.relDir, photoName });
-                                  }}
-                                  onDragEnd={() => setDraggedPhotoInfo(null)}
-                                />
-
-                                {/* Kotak Timemark Interaktif yang Terkunci Tepat pada Foto */}
-                                <InlineTimemarkBox
-                                  key={targetKey}
-                                  asset={asset}
-                                  photo={photoObj}
-                                  photoName={photoName}
-                                  targetKey={targetKey}
-                                  localCoord={photoCoordsMap[targetKey] || photoCoordsMap[targetKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')]}
-                                  exportDir={exportDir}
-                                  activeDetector={activeDetector}
-                                  cardHeight={dualCardHeight}
-                                  lastTimemarkPos={lastTimemarkPos}
-                                  onPosChange={(k, c) => {
-                                    updatePhotoLocalPos(k, c);
-                                    updateLastTimemarkPos(c);
-                                  }}
-                                  onSaved={(info) => info?.targetKey ? refreshSinglePhotoCard(info.targetKey, info) : fetchPhotos()}
-                                  onOpenModal={() => setEditingModal({ asset, photo: photoObj })}
-                                />
-                              </div>
-                            ) : (
-                              <div style={{ textAlign: 'center', color: '#f59e0b', fontSize: '0.8rem', padding: '1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.4rem' }}>
-                                <div style={{ fontSize: '1.75rem' }}>⚠️</div>
-                                <div>Foto belum diedit (04_photos_edited)</div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleProcessTimemark(asset, photoName)}
-                                  disabled={isActionLoading}
-                                  style={{
-                                    marginTop: '0.25rem',
-                                    padding: '0.4rem 0.85rem',
-                                    background: getDetectorInfo(activeDetector).gradient,
-                                    color: '#ffffff',
-                                    border: 'none',
-                                    borderRadius: '6px',
-                                    fontSize: '0.75rem',
-                                    fontWeight: 700,
-                                    cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.35rem',
-                                    boxShadow: '0 2px 6px rgba(0,0,0,0.3)'
-                                  }}
-                                  title={`Proses timemark foto ini sekarang menggunakan ${getDetectorInfo(activeDetector).label}`}
-                                >
-                                  <span>{getDetectorInfo(activeDetector).icon}</span>
-                                  <span>{isActionLoading ? 'Memproses...' : `Proses Timemark (${getDetectorInfo(activeDetector).shortLabel})`}</span>
-                                </button>
-                              </div>
-                            )
-                          )}
-
-                          {/* Mini PiP Thumbnail untuk melihat foto pasangannya (03 vs 04) secara instan */}
-                          {photoObj?.hasRaw && photoObj?.hasEdited && (
-                            <div
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setPhotoViewOverrides(prev => ({
-                                  ...prev,
-                                  [targetKey]: currentSingleView === 'edited' ? 'raw' : 'edited'
-                                }));
-                              }}
-                              style={{
-                                position: 'absolute',
-                                bottom: '10px',
-                                right: '10px',
-                                width: '64px',
-                                height: '48px',
-                                borderRadius: '6px',
-                                border: currentSingleView === 'edited' ? '2px solid #38bdf8' : '2px solid #10b981',
-                                background: '#000000',
-                                overflow: 'hidden',
-                                cursor: 'pointer',
-                                boxShadow: '0 4px 12px rgba(0,0,0,0.7)',
-                                zIndex: 20,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                transition: 'transform 0.15s ease'
-                              }}
-                              title={`Klik untuk intip/beralih ke Foto ${currentSingleView === 'edited' ? 'Mentah (03)' : 'Editan Timemark (04)'}`}
-                              onMouseEnter={e => e.currentTarget.style.transform = 'scale(1.1)'}
-                              onMouseLeave={e => e.currentTarget.style.transform = 'scale(1)'}
-                            >
-                              <img
-                                src={currentSingleView === 'edited' ? photoObj.rawUrl : (targetCleanUrl || editedPhotoUrl || photoObj.editedUrl)}
-                                alt="Thumbnail sebaliknya"
-                                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                              />
-                              <span
-                                style={{
-                                  position: 'absolute',
-                                  top: '2px',
-                                  left: '2px',
-                                  fontSize: '0.55rem',
-                                  fontWeight: 800,
-                                  padding: '1px 3px',
-                                  borderRadius: '3px',
-                                  background: currentSingleView === 'edited' ? 'rgba(56, 189, 248, 0.9)' : 'rgba(16, 185, 129, 0.9)',
-                                  color: '#ffffff',
-                                  lineHeight: 1
-                                }}
-                              >
-                                {currentSingleView === 'edited' ? '03' : '04'}
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Drag Over Overlay */}
-                          {isDragOver && (
-                            <div style={{ position: 'absolute', inset: 0, background: 'rgba(245, 158, 11, 0.9)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#ffffff', zIndex: 10, pointerEvents: 'none' }}>
-                              <span style={{ fontSize: '2rem', pointerEvents: 'none' }}>📥</span>
-                              <strong style={{ fontSize: '0.9rem', pointerEvents: 'none' }}>Lepaskan untuk ganti foto</strong>
-                            </div>
-                          )}
-
-                          {/* Action Loading Spinner */}
-                          {isActionLoading && (
-                            <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.7)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', color: '#4ade80', zIndex: 10 }}>
-                              <span style={{ fontSize: '1.5rem', animation: 'spin 1s linear infinite' }}>⏳</span>
-                              <span style={{ fontSize: '0.8rem', fontWeight: 600 }}>Memproses foto...</span>
-                            </div>
-                          )}
-                        </div>
+                    />
+                  </label>
+                  {activePhoto?.hasBackup && (
+                    <button
+                      type="button"
+                      onClick={() => handleRevert(activeAsset.relDir, activePhotoName)}
+                      title="Kembalikan foto ini ke versi sebelum diganti"
+                    >↩️ Pulihkan Asli</button>
+                  )}
+                  {activePhoto?.isCollage && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={Boolean(actionLoadingKeys[activeTargetKey])}
+                        onClick={() => handleCropCollageSingle(activeTargetKey)}
+                        title={activePhoto.hasTemp ? "Klik untuk ganti kuadran potong (Kiri-Atas ➔ Kanan-Atas ➔ Kiri-Bawah ➔ Kanan-Bawah ➔ Utuh)" : "Potong otomatis foto kolase ini (auto-crop 300x300)"}
+                      >✂️ {activePhoto.hasTemp ? 'Potong Ulang' : 'Potong Kolase'}</button>
+                      <button
+                        type="button"
+                        disabled={Boolean(actionLoadingKeys[activeTargetKey])}
+                        onClick={() => setCropModalTarget({ asset: activeAsset, photo: activePhoto, targetKey: activeTargetKey })}
+                        title="Pilih sendiri area potongan (drag & resize) — untuk kolase masonry/grid yang tidak bisa dipotong otomatis"
+                      >✂️ Potong Manual</button>
+                      {activePhoto.hasTemp && (
+                        <button
+                          type="button"
+                          disabled={Boolean(actionLoadingKeys[activeTargetKey])}
+                          onClick={() => handleCropCollageSingle(activeTargetKey, 'ORIGINAL')}
+                          title="Kembalikan ke foto utuh (batal potong kolase) dan perbarui timemark"
+                        >↩️ Utuh</button>
                       )}
+                    </>
+                  )}
+                  {activePhoto?.hasRaw && activePhoto?.hasEdited && (
+                    <button
+                      type="button"
+                      onClick={() => setPhotoViewOverrides(prev => ({
+                        ...prev,
+                        [activeTargetKey]: (prev[activeTargetKey] || 'edited') === 'edited' ? 'raw' : 'edited'
+                      }))}
+                      title="Tampilkan Foto Mentah Ekspor (03) / Editan Timemark (04)"
+                    >04 / 03</button>
+                  )}
+                  {activePhoto?.meta?.ocrFailed && (
+                    <button
+                      type="button"
+                      className="posWarnBtn"
+                      onClick={() => setEditingModal({ asset: activeAsset, photo: activePhoto })}
+                      title="PaddleOCR tidak menemukan teks timemark. Klik untuk atur posisi tanggal & hapus objek di belakangnya."
+                    >⚠️ Gagal Ocr</button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setEditingRowDateAsset(activeAsset)}
+                    title="Klik untuk ubah tanggal & jam dinas langsung untuk 3 foto (0%, 50%, 100%)"
+                  >📅 Edit Tanggal 3 Foto</button>
+                  <button
+                    type="button"
+                    disabled={mergingRel === activeAsset.relDir || Boolean(actionLoadingKeys[activeAsset.relDir]) || !(activeAsset.photos || []).length}
+                    onClick={() => handleMergeRow(activeAsset)}
+                    title="Gabungkan 1 baris aset ini langsung ke file PDF target terkait"
+                  >{mergingRel === activeAsset.relDir ? '⏳ Merging...' : '⚡ Simpan & perbarui PDF'}</button>
+                </div>
 
-                      {/* Photo Bottom Controls */}
-                      {photoObj && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', justifyContent: 'space-between', paddingTop: '0.2rem' }}>
-                          <button
-                            type="button"
-                            onClick={() => handleProcessTimemark(asset, photoName)}
-                            disabled={isActionLoading}
-                            style={{
-                              padding: '0.4rem 0.65rem',
-                              background: getDetectorInfo(activeDetector).btnBg,
-                              color: getDetectorInfo(activeDetector).btnColor,
-                              border: getDetectorInfo(activeDetector).border,
-                              borderRadius: '6px',
-                              cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '0.3rem',
-                              transition: 'all 0.2s'
-                            }}
-                            title={`Proses timemark foto ini sekarang menggunakan ${getDetectorInfo(activeDetector).label}`}
-                          >
-                            <span>{isActionLoading ? '⏳' : getDetectorInfo(activeDetector).icon}</span>
-                            <span>{isActionLoading ? 'Memproses...' : getDetectorInfo(activeDetector).shortLabel}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleEraseBehindCard(asset, photoName, photoObj)}
-                            disabled={isActionLoading}
-                            style={{
-                              padding: '0.4rem 0.55rem',
-                              background: 'rgba(239, 68, 68, 0.16)',
-                              color: '#fca5a5',
-                              border: '1px solid rgba(239, 68, 68, 0.45)',
-                              borderRadius: '6px',
-                              cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '0.25rem',
-                              whiteSpace: 'nowrap',
-                              transition: 'all 0.2s'
-                            }}
-                            title="Hapus tanggal lama/objek tepat di posisi kotak tanggal kartu ini via LaMa AI"
-                          >
-                            <span>🧹</span>
-                            <span>Hapus</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => setEditingModal({ asset, photo: photoObj })}
-                            style={{
-                              flex: 1,
-                              padding: '0.4rem 0.6rem',
-                              background: '#10b981',
-                              color: '#ffffff',
-                              border: 'none',
-                              borderRadius: '6px',
-                              cursor: 'pointer',
-                              fontSize: '0.75rem',
-                              fontWeight: 700,
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '0.35rem',
-                              boxShadow: '0 2px 6px rgba(16, 185, 129, 0.3)'
-                            }}
-                          >
-                            <span>⚙️</span>
-                            <span>Edit Timemark</span>
-                          </button>
-
-                          {photoObj.hasBackup && (
-                            <button
-                              type="button"
-                              onClick={() => handleRevert(asset.relDir, photoName)}
-                              style={{
-                                padding: '0.4rem 0.6rem',
-                                background: 'rgba(234, 179, 8, 0.2)',
-                                color: '#facc15',
-                                border: '1px solid #eab308',
-                                borderRadius: '6px',
-                                cursor: 'pointer',
-                                fontSize: '0.75rem',
-                                fontWeight: 600
-                              }}
-                              title="Kembalikan foto ini ke versi sebelum diganti"
-                            >
-                              ↩️ Asli
-                            </button>
-                          )}
-
-                          {viewMode !== 'dual' && photoObj.isCollage && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={() => handleCropCollageSingle(targetKey)}
-                                disabled={isActionLoading}
-                                style={{
-                                  padding: '0.4rem 0.6rem',
-                                  background: photoObj.hasTemp ? 'rgba(34, 197, 94, 0.2)' : 'rgba(245, 158, 11, 0.2)',
-                                  color: photoObj.hasTemp ? '#4ade80' : '#fbbf24',
-                                  border: photoObj.hasTemp ? '1px solid #22c55e' : '1px solid #f59e0b',
-                                  borderRadius: '6px',
-                                  cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                  fontSize: '0.75rem',
-                                  fontWeight: 600,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '0.25rem'
-                                }}
-                                title={photoObj.hasTemp ? "Klik untuk ganti kuadran potong (Kiri-Atas ➔ Kanan-Atas ➔ Kiri-Bawah ➔ Kanan-Bawah ➔ Utuh)" : "Potong otomatis foto kolase ini (auto-crop 300x300)"}
-                              >
-                                <span>✂️</span>
-                                <span>{isActionLoading ? '...' : (photoObj.hasTemp ? 'Potong Ulang' : 'Potong Kolase')}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setCropModalTarget({ asset, photo: photoObj, targetKey })}
-                                disabled={isActionLoading}
-                                style={{
-                                  padding: '0.4rem 0.6rem',
-                                  background: photoObj.needsManualCrop && !photoObj.hasTemp
-                                    ? 'rgba(239, 68, 68, 0.22)'
-                                    : 'rgba(56, 189, 248, 0.18)',
-                                  color: photoObj.needsManualCrop && !photoObj.hasTemp ? '#fca5a5' : '#7dd3fc',
-                                  border: photoObj.needsManualCrop && !photoObj.hasTemp
-                                    ? '1px solid #ef4444'
-                                    : '1px solid #38bdf8',
-                                  borderRadius: '6px',
-                                  cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                  fontSize: '0.75rem',
-                                  fontWeight: 600,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '0.25rem'
-                                }}
-                                title="Pilih sendiri area potongan (drag & resize) — untuk kolase masonry/grid yang tidak bisa dipotong otomatis"
-                              >
-                                <span>✂️</span>
-                                <span>Potong Manual</span>
-                              </button>
-                              {photoObj.hasTemp && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleCropCollageSingle(targetKey, 'ORIGINAL')}
-                                  disabled={isActionLoading}
-                                  style={{
-                                    padding: '0.4rem 0.6rem',
-                                    background: 'rgba(239, 68, 68, 0.18)',
-                                    color: '#f87171',
-                                    border: '1px solid #ef4444',
-                                    borderRadius: '6px',
-                                    cursor: isActionLoading ? 'not-allowed' : 'pointer',
-                                    fontSize: '0.75rem',
-                                    fontWeight: 600,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    gap: '0.25rem'
-                                  }}
-                                  title="Kembalikan ke foto utuh (batal potong kolase) dan perbarui timemark"
-                                >
-                                  <span>↩️</span>
-                                  <span>Utuh</span>
-                                </button>
-                              )}
-                            </>
-                          )}
-
-                          {viewMode !== 'dual' && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const isRaw = viewMode === 'raw';
-                                const coord = photoCoordsMap[targetKey] || photoCoordsMap[targetKey.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')] || {};
-                                const x = coord.x ?? photoObj?.meta?.xPos ?? 14;
-                                const y = coord.y ?? photoObj?.meta?.yPos ?? 220;
-                                const dt = photoObj?.meta?.dateText || (
-                                  photoName === '50.jpg' ? helperCalculateDate(asset.dateText, '50') :
-                                  photoName === '100.jpg' ? helperCalculateDate(asset.dateText, '100') :
-                                  asset.dateText || ''
-                                );
-                                const cleanTarget = (photoObj?.hasClean && photoObj?.cleanUrl) ? photoObj.cleanUrl : null;
-                                const targetZoom = isRaw
-                                  ? ((photoObj.hasTemp && photoObj.tempUrl) || photoObj.rawUrl)
-                                  : (cleanTarget || editedPhotoUrl || photoObj.editedUrl);
-                                if (targetZoom) {
-                                  setZoomPhoto({
-                                    url: targetZoom,
-                                    title: `${asset.detail} - Foto ${labelPercent} (${isRaw ? (photoObj.hasTemp ? 'Mentah Terpotong' : 'Mentah 03') : 'Editan 04'})`,
-                                    dateText: (!isRaw && cleanTarget) ? dt : null,
-                                    xPos: x,
-                                    yPos: y
-                                  });
-                                }
-                              }}
-                              disabled={!(viewMode === 'raw' ? photoObj.rawUrl : photoObj.editedUrl)}
-                              style={{
-                                padding: '0.4rem 0.6rem',
-                                background: 'var(--bg-card)',
-                                color: 'var(--text-secondary)',
-                                border: '1px solid var(--border-color)',
-                                borderRadius: '6px',
-                                cursor: !(viewMode === 'raw' ? photoObj.rawUrl : photoObj.editedUrl) ? 'not-allowed' : 'pointer',
-                                fontSize: '0.75rem',
-                                fontWeight: 600,
-                                opacity: !(viewMode === 'raw' ? photoObj.rawUrl : photoObj.editedUrl) ? 0.4 : 1
-                              }}
-                              title="Perbesar Pratinjau Foto"
-                            >
-                              🔍
-                            </button>
-                          )}
-                        </div>
+                <div
+                  className="strip"
+                  ref={stripRef}
+                  onScroll={(e) => { stripScrollRef.current = e.currentTarget.scrollLeft; }}
+                >
+                  {frames.map(f => renderThumb(f, false))}
+                </div>
+              </>
+            ) : null
+          ) : (
+            <>
+              <label className="note posSelectAll">
+                <input
+                  type="checkbox"
+                  id="allAssets"
+                  ref={allVisibleRef}
+                  checked={allFilteredSelected}
+                  onChange={(e) => setAllVisible(e.target.checked)}
+                />
+                Pilih semua hasil ({filteredAssets.length} aset)
+              </label>
+              {filteredAssets.map((asset) => {
+                const assetPhotos = Array.isArray(asset.photos) ? asset.photos : [];
+                const isComplete = assetPhotos.length >= 3;
+                const hasOcrFail = assetPhotos.some(p => p?.meta?.ocrFailed);
+                const isAssetSelected = !excludedAssets.has(selKey(asset));
+                const isRowMerging = mergingRel === asset.relDir;
+                const isRowProcessing = Boolean(actionLoadingKeys[asset.relDir]);
+                const isRowBaking = bakingRel === asset.relDir;
+                const teamLabel = String(asset.tim || '').trim() || 'Tim kosong';
+                const datesLabel = getAssetDates(asset).map(formatDateId).filter(Boolean).join(' · ') || 'Tanggal kosong';
+                const statusParts = [isComplete ? 'Lengkap' : 'Belum lengkap'];
+                if (hasOcrFail) statusParts.push('Gagal OCR');
+                if (asset.isCollage) statusParts.push('Kolase');
+                const assetFrames = frames.filter(f => f.asset === asset);
+                return (
+                  <div className="posAssetBlock" key={asset.relDir || asset.detail} data-asset={asset.relDir}>
+                    <label className="entry posAssetEntry">
+                      <input
+                        type="checkbox"
+                        checked={isAssetSelected}
+                        onChange={() => toggleAsset(asset)}
+                        title="Centang = ikut diproses pipeline (Step 4 & Merge)"
+                        aria-label={`Proses aset ${asset.detail}`}
+                      />
+                      <b>{asset.detail} {asset.station}</b>
+                      <small>{teamLabel} · {datesLabel}</small>
+                      <small className={`spacer ${hasOcrFail || !isComplete ? 'warn' : ''}`}>{statusParts.join(' · ')}</small>
+                    </label>
+                    <div className="row posAssetTools">
+                      <button
+                        type="button"
+                        disabled={isRowProcessing || isRowMerging || assetPhotos.length === 0}
+                        onClick={() => handleProcessTimemark(asset)}
+                        title={assetPhotos.length === 0 ? 'Belum ada foto mentah yang dapat diproses' : `Edit otomatis 3 foto aset ini menggunakan ${getDetectorInfo(activeDetector).label}`}
+                      >{isRowProcessing ? '⏳ Memproses...' : `${getDetectorInfo(activeDetector).icon} Proses Timemark (${getDetectorInfo(activeDetector).shortLabel})`}</button>
+                      <button
+                        type="button"
+                        disabled={isRowMerging || isRowProcessing || assetPhotos.length === 0}
+                        onClick={() => handleMergeRow(asset)}
+                        title="Gabungkan 1 baris aset ini langsung ke file PDF target terkait"
+                      >{isRowMerging ? '⏳ Merging...' : '⚡ Simpan & perbarui PDF'}</button>
+                      <button
+                        type="button"
+                        disabled={isRowBaking || isRowMerging || isRowProcessing || assetPhotos.length === 0}
+                        onClick={() => handleBakeStamp(asset)}
+                        title="Tempelkan posisi watermark tanggal sekarang langsung ke file fisik JPG (04_photos_edited)"
+                      >{isRowBaking ? '⏳ Menempel...' : '💾 Tempel Tanggal ke JPG'}</button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingRowDateAsset(asset)}
+                        title="Klik untuk ubah tanggal & jam dinas langsung untuk 3 foto (0%, 50%, 100%)"
+                      >📅 {asset.dateText || 'Belum ada tanggal'} ✏️</button>
+                      {(asset.targetFiles || []).length > 0 && (
+                        <small className="posPdfBadge" title={`Digunakan pada ${asset.targetFiles.length} berkas target:\n${asset.targetFiles.join('\n')}`}>
+                          📄 {asset.targetFiles.join(', ')}
+                        </small>
                       )}
-
+                      {asset.sourceFile && (
+                        <small className="posSourceBadge" title={`Sumber: ${asset.sourceFile}`}>📥 {asset.sourceFile}</small>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
+                    <div className="photoGrid">
+                      {assetFrames.map(f => renderThumb(f, true))}
+                    </div>
+                  </div>
+                );
+              })}
+            </>
+          )}
+        </div>
 
-            </div>
-          );
-        })}
+        <aside className="side posSide stack">
+          {hasNoResults || !activeFrame ? (
+            <>
+              <h3>Posisi tanggal</h3>
+              <small>Pilih foto untuk mengatur posisinya.</small>
+            </>
+          ) : viewTab === 'gallery' ? (
+            <>
+              <h3>Seleksi aset</h3>
+              <h2>{visibleSelected} dari {filteredAssets.length} dipilih</h2>
+              <p className="note">
+                Pilih semua hanya berlaku pada hasil filter. {Math.max(0, totalSelected - visibleSelected)} aset di luar hasil ini tetap dipilih.
+              </p>
+              <hr />
+              <small>Klik satu foto untuk mengatur posisi tanggal. Kembali ke Galeri untuk melanjutkan seleksi.</small>
+            </>
+          ) : (
+            <>
+              <h3>Posisi tanggal</h3>
+              <div className="stack posSideInfo">
+                <h2>{activeAsset.detail} {activeAsset.station}</h2>
+                <p className="note">{activeAssetTeam || 'Tim kosong'} · {activeAssetDateLabel}</p>
+                <p className="note">
+                  {(activeAsset.targetFiles || []).length > 0
+                    ? activeAsset.targetFiles.map((fn, i) => (
+                      <span key={fn}>{i > 0 && <br />}{fn}</span>
+                    ))
+                    : (activeAsset.sourceFile || 'Belum ada PDF terkait')}
+                </p>
+                {activePhoto?.meta?.ocrFailed && (
+                  <p className="note warn">⚠️ Gagal OCR — atur posisi tanggal atau hapus objek lama.</p>
+                )}
+                {activePhoto?.meta?.manualEdit && (
+                  <p className="note">Manual (Y:{activePhoto.meta.yPos ?? activeCoord.y})</p>
+                )}
+              </div>
+              <hr />
+              <label className="ranges">
+                X
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={Math.round(activeCoord.x / 3)}
+                  disabled={compareMode === 0}
+                  aria-label="Posisi X watermark"
+                  onChange={(e) => setActiveAxis('x', e.target.value)}
+                />
+                <output>{Math.round(activeCoord.x / 3)}%</output>
+              </label>
+              <label className="ranges">
+                Y
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={Math.round(activeCoord.y / 3)}
+                  disabled={compareMode === 0}
+                  aria-label="Posisi Y watermark"
+                  onChange={(e) => setActiveAxis('y', e.target.value)}
+                />
+                <output>{Math.round(activeCoord.y / 3)}%</output>
+              </label>
+              {compareMode === 0 && <small>Buka Edit atau Bandingkan untuk menggeser tanggal.</small>}
+              <button
+                id="resetBox"
+                type="button"
+                onClick={resetActivePosition}
+                title="Kembalikan posisi timemark ke default (X: 14, Y: 220)"
+              >Atur ulang posisi</button>
+              <button
+                type="button"
+                disabled={Boolean(actionLoadingKeys[activeTargetKey])}
+                onClick={() => handleEraseBehindCard(activeAsset, activePhotoName, activePhoto)}
+                title="Hapus tanggal lama/objek tepat di posisi kotak tanggal kartu ini via LaMa AI"
+              >🧹 Hapus watermark</button>
+              <hr />
+              <p className="note">Virtual Layer · Posisi dipakai untuk PDF akhir. Foto asli tetap utuh.</p>
+              <button
+                id="savePos"
+                type="button"
+                className="primary"
+                disabled={Boolean(actionLoadingKeys[activeTargetKey])}
+                onClick={handleSavePosition}
+              >{actionLoadingKeys[activeTargetKey] ? '⏳ Menyimpan...' : 'Simpan posisi'}</button>
+              <button
+                type="button"
+                disabled={mergingRel === activeAsset.relDir || Boolean(actionLoadingKeys[activeAsset.relDir]) || !(activeAsset.photos || []).length}
+                onClick={() => handleMergeRow(activeAsset)}
+              >{mergingRel === activeAsset.relDir ? '⏳ Merging...' : 'Simpan & perbarui PDF'}</button>
+              <button
+                type="button"
+                disabled={bakingRel === activeAsset.relDir || mergingRel === activeAsset.relDir || Boolean(actionLoadingKeys[activeAsset.relDir]) || !(activeAsset.photos || []).length}
+                onClick={() => handleBakeStamp(activeAsset)}
+                title="Tempelkan posisi watermark tanggal ke file fisik JPG (eksplisit)"
+              >{bakingRel === activeAsset.relDir ? '⏳ Menempel...' : '💾 Tempel Tanggal ke JPG'}</button>
+            </>
+          )}
+        </aside>
       </div>
 
       {/* ── Zoom Preview Modal ── */}
@@ -3974,6 +3659,8 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                   ref={zoomImgRef}
                   src={zoomPhoto.url}
                   alt={zoomPhoto.title}
+                  loading="lazy"
+                  decoding="async"
                   onLoad={(e) => setZoomImgH(e.currentTarget.clientHeight)}
                   style={{ maxWidth: '100%', maxHeight: '78vh', objectFit: 'contain', borderRadius: '6px', display: 'block' }}
                 />
@@ -3986,7 +3673,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
                       fontFamily: '"Roboto", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif',
                       fontWeight: 700,
                       color: '#f8f8f8',
-                      fontSize: 'clamp(14px, 1.8vw, 24px)', // Acuan E:\ — tidak ikut tinggi gambar zoom
+                      fontSize: 'clamp(14px, 1.8vw, 24px)',
                       lineHeight: 1.15,
                       textShadow: '0 1px 2px rgba(0, 0, 0, 0.95), 0 0 1.5px #000, 0 0 1px #000',
                       pointerEvents: 'none',
@@ -4011,6 +3698,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
           asset={editingModal.asset}
           photo={editingModal.photo}
           exportDir={exportDir}
+          editedDir={editedDir}
           targetDir={targetDir}
           schedulePath={manualSchedulePath || schedulePath || ''}
           defaultDetector={activeDetector}
@@ -4033,6 +3721,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
           onClose={() => setEditingRowDateAsset(null)}
           asset={editingRowDateAsset}
           exportDir={exportDir}
+          editedDir={editedDir}
           onSaved={handleRowDateSaved}
         />
       )}
@@ -4049,6 +3738,7 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
             rawUrl: cropModalTarget.photo?.rawUrl || cropModalTarget.photo?.url || ''
           }}
           exportDir={exportDir}
+          editedDir={editedDir}
           activeDetector={activeDetector}
           onCropApplied={(msg) => {
             setFeedback({ type: 'success', text: msg || 'Crop manual berhasil disimpan.' });
@@ -4057,7 +3747,6 @@ export default function GalleryPanel({ exportDir, targetDir = '', onPickFolder, 
           }}
         />
       )}
-
     </div>
   );
 }

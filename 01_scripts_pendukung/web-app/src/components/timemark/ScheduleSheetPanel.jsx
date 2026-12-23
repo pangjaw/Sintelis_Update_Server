@@ -1,11 +1,38 @@
 // =============================================================================
-// ScheduleSheetPanel.jsx — Panel Tabel Interaktif Schedule Sheet & Ekspor Excel
+// ScheduleSheetPanel.jsx — Panel Tabel Interaktif Jadwal Pekerjaan & Ekspor Excel
 // Diadopsi dari OCR-FOTO-P3STE untuk Sintelis Utility Desktop App
 // =============================================================================
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { FolderExplorer } from '../ExplorerPanel';
 
-export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder, schedulePath = '', onScheduleChange, onTargetDirChange, syncVersion = 0, onScheduleGenerated, isActive = true }) {
+const rowKey = (r) => `${r.itemIndex}:${r.assetIndex}:${r.no}`;
+
+function toInputDate(raw) {
+  const str = String(raw || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(str)) return str.slice(0, 10);
+  const m = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (m) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`;
+  return '';
+}
+
+function baseName(p) {
+  return String(p || '').split(/[\\/]/).filter(Boolean).pop() || '';
+}
+
+function setPhotoTime(photos, key, date, time) {
+  if (!photos || typeof photos !== 'object') return;
+  const existing = photos[key];
+  if (typeof existing === 'string' && existing) {
+    photos[key] = `${date}T${time}:00`;
+  } else if (existing === undefined) {
+    photos[key] = `${date}T${time}:00`;
+  } else {
+    photos[key] = `${date}T${time}:00`;
+  }
+}
+
+export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder, schedulePath = '', onScheduleChange, onTargetDirChange, onSubTabChange, syncVersion = 0, onScheduleGenerated, isActive = true }) {
   const [loading, setLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -18,14 +45,18 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
 
-  const [compactBanner, setCompactBanner] = useState(false);
-
   // Folder & File Selection State (Default menggunakan folder yang di-set di pipeline)
   const [activeTargetDir, setActiveTargetDir] = useState(targetDir || '');
   const [activeExportDir, setActiveExportDir] = useState(exportDir || '');
   const [activeScheduleFile, setActiveScheduleFile] = useState(schedulePath || '');
   const [isCustomMode, setIsCustomMode] = useState(false);
   const [splitMultiAssetRows, setSplitMultiAssetRows] = useState(true);
+  const [explorerOpen, setExplorerOpen] = useState(false);
+
+  // Edit jadwal terpilih
+  const [selectedKey, setSelectedKey] = useState('');
+  const [editDraft, setEditDraft] = useState({ date: '', tim: 1, start: '', end: '' });
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Sinkronisasi otomatis dari props pipeline jika belum dalam mode kustom, dan reset saat folder target atau pipeline berubah
   useEffect(() => {
@@ -52,6 +83,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
         setIsCustomMode(true);
         if (onTargetDirChange) onTargetDirChange(data.path);
         setFeedback({ type: 'info', text: `📁 Folder target PDF diatur ke: ${data.path}` });
+        fetchScheduleList(data.path, undefined, undefined);
       }
     } catch (err) {
       alert('Gagal memilih folder: ' + err.message);
@@ -68,7 +100,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
         setActiveScheduleFile(filePath);
         setIsCustomMode(true);
         if (onScheduleChange) onScheduleChange(filePath);
-        
+
         // Jika folder target masih kosong, otomatis isi dengan direktori induk file schedule
         let targetCandidate = activeTargetDir;
         if (!targetCandidate) {
@@ -78,7 +110,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
             setActiveTargetDir(parentDir);
           }
         }
-        
+
         setFeedback({ type: 'info', text: `📄 Berkas jadwal dipilih: ${filePath}` });
         // Langsung muat daftar jadwal dengan path yang baru dipilih
         fetchScheduleList(targetCandidate, undefined, filePath);
@@ -122,7 +154,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
         setScheduleData(null);
         setFeedback({
           type: 'info',
-          text: data.error || 'Berkas jadwal (schedule.json) belum ditemukan. Anda dapat membuat jadwal secara otomatis dengan mengklik tombol "⚡ Buat Schedule Otomatis".'
+          text: data.error || 'Berkas jadwal (schedule.json) belum ditemukan. Anda dapat membuat jadwal secara otomatis dengan mengklik tombol "Buat otomatis".'
         });
       }
     } catch (err) {
@@ -182,14 +214,14 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
 
   // 2. Parse rekord jadwal ke daftar baris tabel yang seragam
   const rows = useMemo(() => {
-    if (!scheduleData) return [];
-
     const result = [];
+    if (!scheduleData) return result;
+
     let counter = 1;
 
     // A. Format standar schedule.json (ada array 'schedules')
     if (scheduleData.schedules && Array.isArray(scheduleData.schedules)) {
-      scheduleData.schedules.forEach(item => {
+      scheduleData.schedules.forEach((item, sIdx) => {
         const file = item.file || '';
         const date = item.date || '';
         const tim = item.tim || 1;
@@ -199,7 +231,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
 
         // Cek assets anak atau single item
         if (item.assets && Array.isArray(item.assets) && item.assets.length > 0) {
-          item.assets.forEach(asset => {
+          item.assets.forEach((asset, aIdx) => {
             const photos = asset.photos || {};
             const t0 = photos['0.jpg'] ? photos['0.jpg'].split('T')[1]?.slice(0, 5) : '';
             const t50 = photos['50.jpg'] ? photos['50.jpg'].split('T')[1]?.slice(0, 5) : '';
@@ -209,6 +241,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
               no: counter++,
               file,
               date,
+              dateIso: item.iso_date || toInputDate(date),
               tim,
               btp,
               category: asset.type || category,
@@ -219,7 +252,9 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
               jam50: t50 || '-',
               jam100: t100 || '-',
               rentang: (t0 && t100) ? `${t0} - ${t100}` : '-',
-              personnel: item.personnel || []
+              personnel: item.personnel || [],
+              itemIndex: sIdx,
+              assetIndex: aIdx
             });
           });
         } else {
@@ -233,6 +268,7 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
             no: counter++,
             file,
             date,
+            dateIso: item.iso_date || toInputDate(date),
             tim,
             btp,
             category,
@@ -243,17 +279,20 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
             jam50: t50 || '-',
             jam100: t100 || '-',
             rentang: (t0 && t100) ? `${t0} - ${t100}` : '-',
-            personnel: item.personnel || []
+            personnel: item.personnel || [],
+            itemIndex: sIdx,
+            assetIndex: -1
           });
         }
       });
     } else if (scheduleData.files && Array.isArray(scheduleData.files)) {
       // B. Format fallback dari file_personnel_cache.json
-      scheduleData.files.forEach(item => {
+      scheduleData.files.forEach((item) => {
         result.push({
           no: item.no || counter++,
           file: item.file || '',
           date: item.date || item.iso_date || '-',
+          dateIso: item.iso_date || toInputDate(item.date),
           tim: item.tim || 1,
           btp: item.btp || 'BTP JAK',
           category: item.category || '-',
@@ -264,7 +303,9 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
           jam50: '-',
           jam100: '-',
           rentang: '-',
-          personnel: item.personnel || []
+          personnel: item.personnel || [],
+          itemIndex: -1,
+          assetIndex: -1
         });
       });
     }
@@ -302,6 +343,115 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
       return true;
     });
   }, [rows, timFilter, categoryFilter, searchQuery]);
+
+  const selectedRow = useMemo(
+    () => rows.find((r) => rowKey(r) === selectedKey) || null,
+    [rows, selectedKey]
+  );
+
+  const selectRow = (row) => {
+    if (!row) return;
+    setSelectedKey(rowKey(row));
+    setEditDraft({
+      date: row.dateIso || toInputDate(row.date),
+      tim: Number(row.tim) || 1,
+      start: row.jam0 !== '-' ? row.jam0 : '',
+      end: row.jam100 !== '-' ? row.jam100 : ''
+    });
+  };
+
+  // Pilih baris pertama yang tampil bila belum ada / terfilter keluar.
+  useEffect(() => {
+    if (selectedKey && rows.some((r) => rowKey(r) === selectedKey)) return;
+    if (filteredRows.length > 0) {
+      const first = filteredRows[0];
+      setSelectedKey(rowKey(first));
+      setEditDraft({
+        date: first.dateIso || toInputDate(first.date),
+        tim: Number(first.tim) || 1,
+        start: first.jam0 !== '-' ? first.jam0 : '',
+        end: first.jam100 !== '-' ? first.jam100 : ''
+      });
+    } else {
+      setSelectedKey('');
+    }
+  }, [filteredRows, rows, selectedKey]);
+
+  // Simpan perubahan jadwal terpilih (Tanggal / Tim / Mulai / Selesai)
+  const handleSaveSchedule = async () => {
+    if (!selectedRow || selectedRow.itemIndex < 0) {
+      setFeedback({ type: 'warning', text: 'Jadwal dalam format cadangan ini tidak dapat diedit.' });
+      return;
+    }
+    const { date, tim, start, end } = editDraft;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      setFeedback({ type: 'error', text: 'Tanggal tidak valid. Gunakan format YYYY-MM-DD.' });
+      return;
+    }
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) {
+      setFeedback({ type: 'error', text: 'Jam mulai dan selesai wajib diisi dengan format JJ:MM.' });
+      return;
+    }
+    if (start >= end) {
+      setFeedback({ type: 'error', text: 'Jam selesai harus lebih besar daripada jam mulai.' });
+      return;
+    }
+    if (!scheduleData || !Array.isArray(scheduleData.schedules)) {
+      setFeedback({ type: 'error', text: 'Data schedule.json tidak tersedia untuk disimpan.' });
+      return;
+    }
+
+    const next = JSON.parse(JSON.stringify(scheduleData));
+    const item = next.schedules[selectedRow.itemIndex];
+    if (!item) {
+      setFeedback({ type: 'error', text: 'Baris jadwal sudah tidak tersedia. Muat ulang jadwal.' });
+      return;
+    }
+    const [yyyy, mm, dd] = date.split('-');
+    item.date = `${dd}-${mm}-${yyyy}`;
+    item.iso_date = date;
+    item.tim = Number(tim) || 1;
+    const asset = selectedRow.assetIndex >= 0 && Array.isArray(item.assets)
+      ? item.assets[selectedRow.assetIndex]
+      : null;
+    const photos = asset ? (asset.photos = asset.photos || {}) : (item.photos = item.photos || {});
+    setPhotoTime(photos, '0.jpg', date, start);
+    setPhotoTime(photos, '100.jpg', date, end);
+    const midMatch = typeof photos['50.jpg'] === 'string'
+      ? photos['50.jpg'].match(/T(\d{2}:\d{2})/)
+      : null;
+    if (midMatch) photos['50.jpg'] = `${date}T${midMatch[1]}:00`;
+
+    setSavingEdit(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/timemark/export-schedule-json', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          folder: activeTargetDir,
+          exportDir: activeExportDir,
+          customJson: next
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setScheduleData(next);
+        if (data.path) setSourcePath(data.path);
+        setEditDraft({ date, tim: Number(tim) || 1, start, end });
+        setFeedback({
+          type: 'success',
+          text: `✓ Jadwal berhasil disimpan ke: ${data.path || '(berkas schedule.json)'}`
+        });
+      } else if (!data.cancelled) {
+        setFeedback({ type: 'error', text: data.error || 'Gagal menyimpan jadwal.' });
+      }
+    } catch (err) {
+      setFeedback({ type: 'error', text: 'Galat menyimpan jadwal: ' + err.message });
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   // Ekspor ke format JSON (schedule.json) untuk digunakan kembali di Pipeline atau folder parsial
   const handleExportScheduleJson = async () => {
@@ -359,628 +509,298 @@ export default function ScheduleSheetPanel({ targetDir, exportDir, onPickFolder,
     }
   };
 
+  const scheduleFileLabel = activeScheduleFile || sourcePath
+    ? baseName(activeScheduleFile || sourcePath)
+    : 'schedule.json';
+  const canEditSelected = Boolean(selectedRow && selectedRow.itemIndex >= 0);
+  const exportDisabled = exporting || (!scheduleData && rows.length === 0);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, width: '100%', height: '100%', minHeight: 0, gap: '0.65rem', overflow: 'hidden' }}>
-      
-      {/* ── HEADER BANNER ── */}
-      <div
-        style={{
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-color)',
-          borderRadius: '10px',
-          padding: compactBanner ? '0.6rem 1rem' : '0.85rem 1.25rem',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '0.85rem',
-          transition: 'all 0.2s ease'
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span style={{ fontSize: '1.2rem' }}>📅</span>
-            <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-              Schedule Sheet & Daftar Jadwal Perawatan
-            </h3>
-            {sourcePath && (
-              <span style={{ fontSize: '0.72rem', padding: '0.15rem 0.5rem', borderRadius: '4px', background: 'rgba(34, 197, 94, 0.12)', color: '#22c55e', border: '1px solid rgba(34, 197, 94, 0.25)', fontWeight: 600 }}>
-                {rows.length} Rekord
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => setCompactBanner(!compactBanner)}
-              style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--text-muted)',
-                cursor: 'pointer',
-                fontSize: '0.72rem',
-                textDecoration: 'underline',
-                padding: '0 0.3rem'
-              }}
-              title="Ciutkan / perluas deskripsi banner agar ruang tabel lebih maksimal"
-            >
-              {compactBanner ? '▾ Tampilkan Deskripsi' : '▴ Ciutkan Header'}
-            </button>
-          </div>
-          {!compactBanner && (
-            <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-              Matriks alokasi waktu kerja, pembagian Tim 1/Tim 2/Tim 3, dan rincian stempel foto (0%, 50%, 100%) hasil Step 3 Penjadwalan.
-            </p>
-          )}
-        </div>
-
-        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
-          <button
-            onClick={() => fetchScheduleList()}
-            disabled={loading}
-            style={{
-              padding: '0.45rem 0.8rem',
-              background: 'var(--bg-secondary)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '7px',
-              cursor: loading ? 'not-allowed' : 'pointer',
-              fontSize: '0.8rem',
-              fontWeight: 500,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.35rem'
-            }}
-          >
-            {loading ? 'Memuat...' : '🔄 Segarkan'}
+    <div className="t13c-page" data-panel="calendar">
+      <div className="t13c-toolbar">
+        <button type="button" className="t13c-btn" onClick={() => fetchScheduleList()} disabled={loading}>
+          {loading ? 'Memuat…' : 'Buka jadwal'}
+        </button>
+        <button type="button" className="t13c-btn" onClick={handleGenerateSchedule} disabled={generating}>
+          {generating ? 'Menyusun…' : 'Buat otomatis'}
+        </button>
+        <input
+          type="search"
+          className="t13c-search t13c-grow"
+          aria-label="Cari di tabel jadwal"
+          placeholder="Cari di tabel..."
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+        />
+        <span className={`t13c-status ${isCustomMode ? 'warn' : 'note'}`}>
+          {isCustomMode ? 'Folder kustom' : 'Default pipeline'}
+        </span>
+        {isCustomMode && (
+          <button type="button" className="t13c-btn compact" onClick={handleResetToPipeline}>
+            Reset ke default
           </button>
-
-          <button
-            onClick={handleGenerateSchedule}
-            disabled={generating}
-            style={{
-              padding: '0.45rem 0.85rem',
-              background: generating ? 'var(--bg-secondary)' : 'rgba(59, 130, 246, 0.15)',
-              color: generating ? 'var(--text-muted)' : '#3b82f6',
-              border: '1px solid rgba(59, 130, 246, 0.35)',
-              borderRadius: '7px',
-              cursor: generating ? 'not-allowed' : 'pointer',
-              fontSize: '0.8rem',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.35rem'
-            }}
-            title="Bangun schedule.json secara otomatis dari berkas PDF target tanpa harus mengulang pipeline dari awal"
-          >
-            {generating ? '⏳ Menyusun Jadwal...' : '⚡ Buat Schedule Otomatis'}
-          </button>
-          
-          <button
-            onClick={handleExportScheduleJson}
-            disabled={exporting || (!scheduleData && rows.length === 0)}
-            style={{
-              padding: '0.45rem 0.95rem',
-              background: (exporting || (!scheduleData && rows.length === 0)) ? 'var(--bg-secondary)' : '#6366f1',
-              color: (exporting || (!scheduleData && rows.length === 0)) ? 'var(--text-muted)' : '#ffffff',
-              border: 'none',
-              borderRadius: '7px',
-              cursor: (exporting || (!scheduleData && rows.length === 0)) ? 'not-allowed' : 'pointer',
-              fontSize: '0.825rem',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              boxShadow: (exporting || (!scheduleData && rows.length === 0)) ? 'none' : '0 2px 6px rgba(99, 102, 241, 0.25)'
-            }}
-            title="Ekspor dan simpan struktur jadwal (schedule.json) ke berkas eksternal"
-          >
-            {exporting ? '⏳ Mengekspor...' : '💾 Ekspor schedule.json'}
-          </button>
-
-          <button
-            onClick={handleExportExcel}
-            disabled={exporting || rows.length === 0}
-            style={{
-              padding: '0.45rem 0.95rem',
-              background: (exporting || rows.length === 0) ? 'var(--bg-secondary)' : '#059669',
-              color: (exporting || rows.length === 0) ? 'var(--text-muted)' : '#ffffff',
-              border: 'none',
-              borderRadius: '7px',
-              cursor: (exporting || rows.length === 0) ? 'not-allowed' : 'pointer',
-              fontSize: '0.825rem',
-              fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              boxShadow: (exporting || rows.length === 0) ? 'none' : '0 2px 6px rgba(5, 150, 105, 0.25)'
-            }}
-          >
-            {exporting ? '⏳ Mengekspor...' : '📊 Ekspor Schedule Sheet (.xlsx)'}
-          </button>
-        </div>
+        )}
       </div>
 
-      {/* ── PANEL KONTROL SUMBER FOLDER / FILE JADWAL ── */}
-      <div
-        style={{
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-color)',
-          borderRadius: '10px',
-          padding: '0.85rem 1.15rem',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.65rem',
-          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.05)'
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <span style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-primary)' }}>
-              📂 Lokasi Sumber PDF & Jadwal
-            </span>
-            <span
-              style={{
-                fontSize: '0.7rem',
-                fontWeight: 700,
-                padding: '0.15rem 0.5rem',
-                borderRadius: '4px',
-                background: isCustomMode ? 'rgba(245, 158, 11, 0.15)' : 'rgba(59, 130, 246, 0.15)',
-                color: isCustomMode ? '#f59e0b' : '#3b82f6',
-                border: isCustomMode ? '1px solid rgba(245, 158, 11, 0.3)' : '1px solid rgba(59, 130, 246, 0.3)'
-              }}
-            >
-              {isCustomMode ? '⚙️ Folder Kustom (Luar Pipeline)' : '🔗 Default Pipeline Runner'}
-            </span>
-          </div>
-
-          {isCustomMode && (
-            <button
-              type="button"
-              onClick={handleResetToPipeline}
-              style={{
-                background: 'transparent',
-                border: '1px solid var(--border-color)',
-                borderRadius: '5px',
-                color: 'var(--text-secondary)',
-                fontSize: '0.725rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-                padding: '0.25rem 0.6rem',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.3rem'
-              }}
-              title="Kembalikan lokasi ke folder target yang sedang aktif di Pipeline Runner"
-            >
-              🔄 Reset ke Default Pipeline
-            </button>
-          )}
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '0.75rem' }}>
-          {/* Kolom 1: Folder PDF Target */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-            <label style={{ fontSize: '0.725rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-              Folder PDF Target (Checklist / Folder Lain):
-            </label>
-            <div style={{ display: 'flex', gap: '0.35rem' }}>
-              <input
-                type="text"
-                readOnly
-                value={activeTargetDir || ''}
-                placeholder="Belum ada folder target..."
-                style={{
-                  flex: 1,
-                  padding: '0.35rem 0.6rem',
-                  fontSize: '0.775rem',
-                  borderRadius: '5px',
-                  background: 'var(--bg-secondary)',
-                  border: '1px solid var(--border-color)',
-                  color: activeTargetDir ? 'var(--text-primary)' : 'var(--text-muted)'
-                }}
-              />
-              <button
-                type="button"
-                onClick={handlePickTargetFolder}
-                style={{
-                  padding: '0.35rem 0.65rem',
-                  background: 'var(--accent)',
-                  color: '#ffffff',
-                  border: 'none',
-                  borderRadius: '5px',
-                  fontSize: '0.75rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.25rem'
-                }}
-                title="Pilih folder PDF target checklist (bisa dari folder mana saja di luar pipeline)"
-              >
-                📂 Pilih Folder
-              </button>
-            </div>
-          </div>
-
-          {/* Kolom 2: Berkas Jadwal Spesifik / schedule.json */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-            <label style={{ fontSize: '0.725rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-              Berkas Jadwal (schedule.json) Spesifik:
-            </label>
-            <div style={{ display: 'flex', gap: '0.35rem' }}>
-              <input
-                type="text"
-                readOnly
-                value={activeScheduleFile || (sourcePath ? sourcePath : '')}
-                placeholder="Otomatis dari folder target (atau pilih file json)..."
-                style={{
-                  flex: 1,
-                  padding: '0.35rem 0.6rem',
-                  fontSize: '0.775rem',
-                  borderRadius: '5px',
-                  background: 'var(--bg-secondary)',
-                  border: '1px solid var(--border-color)',
-                  color: (activeScheduleFile || sourcePath) ? 'var(--text-primary)' : 'var(--text-muted)'
-                }}
-              />
-              <button
-                type="button"
-                onClick={handlePickScheduleFile}
-                style={{
-                  padding: '0.35rem 0.65rem',
-                  background: 'rgba(99, 102, 241, 0.2)',
-                  color: '#818cf8',
-                  border: '1px solid rgba(99, 102, 241, 0.4)',
-                  borderRadius: '5px',
-                  fontSize: '0.75rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.25rem'
-                }}
-                title="Pilih berkas schedule.json yang sudah ada dari direktori manapun"
-              >
-                📄 Pilih File .json
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Opsi Alokasi Jam per OTB (Serat Optik) & Multi-Row (PDSE) */}
-        <div
-          style={{
-            marginTop: '0.2rem',
-            padding: '0.45rem 0.75rem',
-            borderRadius: '6px',
-            background: splitMultiAssetRows ? 'rgba(59, 130, 246, 0.1)' : 'var(--bg-secondary)',
-            border: splitMultiAssetRows ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid var(--border-color)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            flexWrap: 'wrap',
-            gap: '0.5rem',
-            transition: 'all 0.15s ease'
-          }}
-        >
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={splitMultiAssetRows}
-              onChange={e => setSplitMultiAssetRows(e.target.checked)}
-              style={{ accentColor: '#3b82f6', cursor: 'pointer', width: '15px', height: '15px' }}
-            />
-            <div>
-              <span style={{ fontSize: '0.785rem', fontWeight: 700, color: splitMultiAssetRows ? '#60a5fa' : 'var(--text-primary)' }}>
-                📑 Bagi Jam per OTB (Serat Optik 6 mnt/core) & Multi-Row (PDSE 420 mnt)
-              </span>
-              <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginLeft: '0.4rem' }}>
-                — Membagi slot waktu mandiri untuk setiap OTB (0%, 50%, 100%) berdasarkan jumlah core, bukan 1 jam flat per PDF.
-              </span>
-            </div>
-          </label>
-        </div>
-      </div>
-
-      {/* ── FEEDBACK ALERT ── */}
       {feedback && (
-        <div
-          style={{
-            padding: '0.75rem 1rem',
-            borderRadius: '8px',
-            fontSize: '0.85rem',
-            fontWeight: 500,
-            background: feedback.type === 'success' ? 'rgba(34, 197, 94, 0.15)' :
-                        feedback.type === 'error' ? 'rgba(239, 68, 68, 0.15)' : 'rgba(59, 130, 246, 0.15)',
-            color: feedback.type === 'success' ? '#22c55e' :
-                   feedback.type === 'error' ? '#ef4444' : '#3b82f6',
-            border: `1px solid ${feedback.type === 'success' ? '#22c55e' : feedback.type === 'error' ? '#ef4444' : '#3b82f6'}`
-          }}
-        >
+        <div className={`t13c-banner ${feedback.type === 'success' ? 'success' : feedback.type === 'error' ? 'error' : feedback.type === 'warning' ? 'warning' : 'info'}`} role="status">
           {feedback.text}
         </div>
       )}
 
-      {/* ── FILTER TOOLBAR ── */}
-      <div
-        style={{
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-color)',
-          borderRadius: '10px',
-          padding: '0.65rem 0.95rem',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '0.75rem',
-          boxShadow: '0 2px 8px rgba(0, 0, 0, 0.08)'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          {/* Filter Tim Pills */}
-          <div style={{ display: 'flex', background: 'var(--bg-secondary)', borderRadius: '6px', padding: '2px', border: '1px solid var(--border-color)' }}>
-            <button
-              type="button"
-              onClick={() => setTimFilter('ALL')}
-              style={{
-                padding: '0.3rem 0.65rem',
-                borderRadius: '5px',
-                border: 'none',
-                background: timFilter === 'ALL' ? 'var(--accent)' : 'transparent',
-                color: timFilter === 'ALL' ? '#ffffff' : 'var(--text-secondary)',
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                cursor: 'pointer'
-              }}
-            >
-              Semua Tim ({rows.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTimFilter('1')}
-              style={{
-                padding: '0.3rem 0.65rem',
-                borderRadius: '5px',
-                border: 'none',
-                background: timFilter === '1' ? '#22c55e' : 'transparent',
-                color: timFilter === '1' ? '#ffffff' : 'var(--text-secondary)',
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                cursor: 'pointer'
-              }}
-            >
-              Tim 1 ({rows.filter(r => r.tim === 1).length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTimFilter('2')}
-              style={{
-                padding: '0.3rem 0.65rem',
-                borderRadius: '5px',
-                border: 'none',
-                background: timFilter === '2' ? '#f59e0b' : 'transparent',
-                color: timFilter === '2' ? '#ffffff' : 'var(--text-secondary)',
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                cursor: 'pointer'
-              }}
-            >
-              Tim 2 ({rows.filter(r => r.tim === 2).length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setTimFilter('3')}
-              style={{
-                padding: '0.3rem 0.65rem',
-                borderRadius: '5px',
-                border: 'none',
-                background: timFilter === '3' ? '#3b82f6' : 'transparent',
-                color: timFilter === '3' ? '#ffffff' : 'var(--text-secondary)',
-                fontSize: '0.75rem',
-                fontWeight: 600,
-                cursor: 'pointer'
-              }}
-            >
-              Tim 3 ({rows.filter(r => r.tim === 3).length})
-            </button>
+      <div className="t13c-split">
+        <section className="t13c-center" aria-label="Daftar jadwal pekerjaan">
+          <div className="t13c-folder">
+            <svg className="t13c-ico folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h8l2 3h10v12H2zM2 10h20" /></svg>
+            <div className="t13c-grow">
+              <b>Lokasi jadwal</b>
+              <input
+                type="text"
+                className="t13c-path-input"
+                readOnly
+                value={activeTargetDir || ''}
+                placeholder="Belum ada folder target..."
+                aria-label="Lokasi jadwal"
+              />
+              <small>Berkas: {scheduleFileLabel}</small>
+              <div className="t13c-folder-actions">
+                <button type="button" className="t13c-btn compact" onClick={() => setExplorerOpen(true)}>
+                  Jelajahi lokasi
+                </button>
+                <button type="button" className="t13c-btn compact" onClick={handlePickTargetFolder}>
+                  Pilih folder…
+                </button>
+                <button type="button" className="t13c-btn compact" onClick={handlePickScheduleFile}>
+                  Pilih berkas .json…
+                </button>
+              </div>
+            </div>
+            <span className="t13c-tag">{rows.length} rekod</span>
           </div>
 
-          {/* Filter Kategori */}
-          {availableCategories.length > 0 && (
-            <select
-              value={categoryFilter}
-              onChange={e => setCategoryFilter(e.target.value)}
-              style={{
-                padding: '0.35rem 0.6rem',
-                fontSize: '0.785rem',
-                borderRadius: '6px',
-                background: 'var(--bg-secondary)',
-                border: '1px solid var(--border-color)',
-                color: 'var(--text-primary)'
-              }}
-            >
-              <option value="ALL">Semua Kategori</option>
-              {availableCategories.map(c => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        {/* Input Pencarian */}
-        <div style={{ flex: '0 0 260px' }}>
-          <input
-            type="text"
-            placeholder="Cari aset, file, tanggal..."
-            value={searchQuery}
-            onChange={e => setSearchQuery(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '0.4rem 0.75rem',
-              fontSize: '0.8rem',
-              borderRadius: '6px',
-              background: 'var(--bg-secondary)',
-              border: '1px solid var(--border-color)',
-              color: 'var(--text-primary)',
-              boxSizing: 'border-box'
-            }}
-          />
-        </div>
-      </div>
-
-      {/* ── TABEL SCHEDULE SPREADSHEET ── */}
-      <div
-        style={{
-          background: 'var(--bg-card)',
-          border: '1px solid var(--border-color)',
-          borderRadius: '10px',
-          display: 'flex',
-          flexDirection: 'column',
-          width: '100%',
-          minHeight: '400px',
-          boxShadow: '0 2px 10px rgba(0, 0, 0, 0.08)'
-        }}
-      >
-        {filteredRows.length === 0 ? (
-          <div
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'center',
-              alignItems: 'center',
-              padding: '3rem 2rem',
-              color: 'var(--text-muted)',
-              fontSize: '0.85rem',
-              textAlign: 'center',
-              gap: '0.75rem'
-            }}
-          >
-            {rows.length === 0 ? (
-              <>
-                <span style={{ fontSize: '2.5rem' }}>📅</span>
-                <span style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-                  Berkas Jadwal (schedule.json) Belum Ditemukan
-                </span>
-                <p style={{ maxWidth: '500px', margin: '0 0 0.5rem 0', color: 'var(--text-secondary)', fontSize: '0.825rem', lineHeight: '1.4' }}>
-                  Jadwal pemeliharaan belum dibuat untuk folder target ini atau pipeline Step 3 belum dijalankan.
-                  Anda dapat membuat berkas <code>schedule.json</code> secara otomatis sekarang tanpa harus mengulang pipeline dari Step 1.
-                </p>
-                <button
-                  type="button"
-                  onClick={handleGenerateSchedule}
-                  disabled={generating}
-                  style={{
-                    padding: '0.6rem 1.25rem',
-                    background: generating ? 'var(--bg-secondary)' : '#3b82f6',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '8px',
-                    cursor: generating ? 'not-allowed' : 'pointer',
-                    fontSize: '0.875rem',
-                    fontWeight: 600,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.5rem',
-                    boxShadow: '0 2px 8px rgba(59, 130, 246, 0.35)'
-                  }}
-                >
-                  {generating ? '⏳ Sedang Menyusun Jadwal...' : '⚡ Buat Schedule Otomatis Sekarang'}
-                </button>
-              </>
-            ) : (
-              <>
-                <span style={{ fontSize: '2rem' }}>🔍</span>
-                <span>Tidak ada data jadwal yang cocok dengan kata kunci atau filter yang dipilih.</span>
-              </>
+          <div className="t13c-filters" role="group" aria-label="Filter jadwal">
+            <div className="t13c-group" role="group" aria-label="Filter tim">
+              <button type="button" aria-pressed={timFilter === 'ALL'} onClick={() => setTimFilter('ALL')}>Semua Tim ({rows.length})</button>
+              <button type="button" aria-pressed={timFilter === '1'} onClick={() => setTimFilter('1')}>Tim 1 ({rows.filter(r => r.tim === 1).length})</button>
+              <button type="button" aria-pressed={timFilter === '2'} onClick={() => setTimFilter('2')}>Tim 2 ({rows.filter(r => r.tim === 2).length})</button>
+              <button type="button" aria-pressed={timFilter === '3'} onClick={() => setTimFilter('3')}>Tim 3 ({rows.filter(r => r.tim === 3).length})</button>
+            </div>
+            {availableCategories.length > 0 && (
+              <select
+                aria-label="Filter kategori"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+              >
+                <option value="ALL">Semua Kategori</option>
+                {availableCategories.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
             )}
           </div>
-        ) : (
-          <div style={{
-            flex: 1,
-            minHeight: 0,
-            overflowY: 'auto',
-            overflowX: 'auto',
-            border: '1px solid var(--border-color)',
-            borderRadius: '8px',
-            background: 'var(--bg-card)',
-            boxShadow: '0 2px 8px rgba(0, 0, 0, 0.08)'
-          }}>
-            <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left', fontSize: '0.785rem' }}>
-              <thead
-                style={{
-                  position: 'sticky',
-                  top: 0,
-                  zIndex: 25,
-                  background: 'var(--bg-secondary)',
-                  boxShadow: '0 2px 6px rgba(0, 0, 0, 0.2)'
-                }}
-              >
-                <tr>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.65rem', width: '45px', textAlign: 'center', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>No</th>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.75rem', width: '130px', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>Tanggal</th>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.65rem', width: '65px', textAlign: 'center', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>Tim</th>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.65rem', width: '130px', textAlign: 'center', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>Jam (0% - 50% - 100%)</th>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.75rem', width: '90px', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>Wilayah</th>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.75rem', width: '110px', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>Kategori</th>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.75rem', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>Detail Aset / Identifier</th>
-                  <th style={{ position: 'sticky', top: 0, background: 'var(--bg-secondary)', zIndex: 26, padding: '0.55rem 0.75rem', borderBottom: '2px solid var(--border-color)', color: 'var(--text-secondary)', fontSize: '0.735rem' }}>Berkas PDF</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRows.map((r, idx) => (
-                  <tr
-                    key={r.no || idx}
-                    style={{
-                      borderBottom: '1px solid var(--border-color)',
-                      background: r.tim === 1 ? 'rgba(34, 197, 94, 0.02)' : (r.tim === 2 ? 'rgba(245, 158, 11, 0.02)' : 'rgba(59, 130, 246, 0.03)'),
-                      transition: 'background 0.15s'
-                    }}
-                  >
-                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      {r.no}
-                    </td>
-                    <td style={{ padding: '0.5rem 0.75rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-                      {r.date}
-                    </td>
-                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'center' }}>
-                      <span
-                        style={{
-                          padding: '0.15rem 0.45rem',
-                          borderRadius: '4px',
-                          fontSize: '0.7rem',
-                          fontWeight: 700,
-                          background: r.tim === 1 ? 'rgba(34, 197, 94, 0.15)' : (r.tim === 2 ? 'rgba(245, 158, 11, 0.15)' : 'rgba(59, 130, 246, 0.15)'),
-                          color: r.tim === 1 ? '#22c55e' : (r.tim === 2 ? '#f59e0b' : '#60a5fa')
-                        }}
-                      >
-                        Tim {r.tim}
-                      </span>
-                    </td>
-                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'center', fontFamily: 'monospace', color: 'var(--text-secondary)' }}>
-                      {r.jam0 !== '-' ? (
-                        <span>
-                          <strong style={{ color: 'var(--text-primary)' }}>{r.jam0}</strong> &rarr; {r.jam50} &rarr; <strong style={{ color: 'var(--text-primary)' }}>{r.jam100}</strong>
-                        </span>
-                      ) : '-'}
-                    </td>
-                    <td style={{ padding: '0.5rem 0.75rem', color: 'var(--text-secondary)' }}>
-                      {r.btp}
-                    </td>
-                    <td style={{ padding: '0.5rem 0.75rem', fontWeight: 600, color: 'var(--accent)' }}>
-                      {r.category}
-                    </td>
-                    <td style={{ padding: '0.5rem 0.75rem', color: 'var(--text-primary)' }}>
-                      {r.detail_aset}
-                    </td>
-                    <td style={{ padding: '0.5rem 0.75rem', color: 'var(--text-muted)', fontSize: '0.75rem' }}>
-                      {r.file}
-                    </td>
+
+          <div className="t13c-table-wrap">
+            {filteredRows.length === 0 ? (
+              <div className="t13c-hint">
+                {rows.length === 0 ? (
+                  <>
+                    <b>Berkas jadwal (schedule.json) belum ditemukan.</b>
+                    <div className="t13c-note" style={{ marginTop: 4 }}>
+                      Jadwal pemeliharaan belum dibuat untuk folder target ini atau pipeline Step 3 belum dijalankan.
+                    </div>
+                    <div style={{ marginTop: 8 }}>
+                      <button type="button" className="t13c-btn primary" onClick={handleGenerateSchedule} disabled={generating}>
+                        {generating ? 'Sedang menyusun jadwal…' : 'Buat otomatis sekarang'}
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <span>Tidak ada data jadwal yang cocok dengan kata kunci atau filter yang dipilih.</span>
+                )}
+              </div>
+            ) : (
+              <table className="t13c-table" aria-label="Tabel jadwal pekerjaan">
+                <thead>
+                  <tr>
+                    <th>Tanggal</th>
+                    <th>Tim</th>
+                    <th>Aset</th>
+                    <th>Mulai</th>
+                    <th>Selesai</th>
+                    <th>Kategori</th>
+                    <th>Berkas</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {filteredRows.map((r) => {
+                    const key = rowKey(r);
+                    const isSel = key === selectedKey;
+                    return (
+                      <tr
+                        key={key}
+                        className={isSel ? 'selected' : ''}
+                        aria-selected={isSel}
+                        onClick={() => selectRow(r)}
+                      >
+                        <td>{r.date}</td>
+                        <td><span className={`t13c-status ${r.tim === 1 ? 'ok' : r.tim === 2 ? 'warn' : 'note'}`}>Tim {r.tim}</span></td>
+                        <td title={r.detail_aset}>{r.detail_aset}</td>
+                        <td>{r.jam0 !== '-' ? r.jam0 : '-'}</td>
+                        <td>{r.jam100 !== '-' ? r.jam100 : '-'}</td>
+                        <td>{r.category}</td>
+                        <td className="t13c-muted" title={r.file}>{r.file}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
-        )}
+        </section>
+
+        <aside className="t13c-side" aria-label="Jadwal terpilih">
+          <h3>Jadwal terpilih</h3>
+          <h2 className="t13c-title">{selectedRow ? selectedRow.detail_aset : 'Pilih jadwal'}</h2>
+          {selectedRow && (
+            <small className="t13c-note">
+              {selectedRow.date} · Tim {selectedRow.tim} · {selectedRow.btp}
+            </small>
+          )}
+          <div className="t13c-field">
+            <label htmlFor="t13c-sched-date">Tanggal</label>
+            <input
+              id="t13c-sched-date"
+              type="date"
+              value={editDraft.date}
+              disabled={!canEditSelected}
+              onChange={(e) => setEditDraft((d) => ({ ...d, date: e.target.value }))}
+            />
+          </div>
+          <div className="t13c-field">
+            <label htmlFor="t13c-sched-tim">Tim</label>
+            <select
+              id="t13c-sched-tim"
+              value={editDraft.tim}
+              disabled={!canEditSelected}
+              onChange={(e) => setEditDraft((d) => ({ ...d, tim: Number(e.target.value) }))}
+            >
+              <option value={1}>Tim 1</option>
+              <option value={2}>Tim 2</option>
+              <option value={3}>Tim 3</option>
+            </select>
+          </div>
+          <div className="t13c-field-row">
+            <div className="t13c-subfield">
+              <label htmlFor="t13c-sched-start">Mulai</label>
+              <input
+                id="t13c-sched-start"
+                type="time"
+                value={editDraft.start}
+                disabled={!canEditSelected}
+                onChange={(e) => setEditDraft((d) => ({ ...d, start: e.target.value }))}
+              />
+            </div>
+            <div className="t13c-subfield">
+              <label htmlFor="t13c-sched-end">Selesai</label>
+              <input
+                id="t13c-sched-end"
+                type="time"
+                value={editDraft.end}
+                disabled={!canEditSelected}
+                onChange={(e) => setEditDraft((d) => ({ ...d, end: e.target.value }))}
+              />
+            </div>
+          </div>
+          <button
+            type="button"
+            className="t13c-btn primary full"
+            disabled={!canEditSelected || savingEdit}
+            onClick={handleSaveSchedule}
+          >
+            {savingEdit ? 'Menyimpan jadwal…' : 'Simpan jadwal'}
+          </button>
+          <small className="t13c-note">
+            Menyimpan membuka dialog berkas schedule.json melalui layanan ekspor yang tersedia.
+          </small>
+
+          <div className="t13c-section">
+            <label className="t13c-check">
+              <input
+                type="checkbox"
+                checked={splitMultiAssetRows}
+                onChange={(e) => setSplitMultiAssetRows(e.target.checked)}
+              />
+              <span>Bagi jam per OTB (Serat Optik) &amp; multi-row PDSE</span>
+            </label>
+            <div className="t13c-grid2">
+              <button
+                type="button"
+                className="t13c-btn compact"
+                onClick={handleExportScheduleJson}
+                disabled={exportDisabled}
+                title="Ekspor dan simpan struktur jadwal (schedule.json) ke berkas eksternal"
+              >
+                Ekspor schedule.json
+              </button>
+              <button
+                type="button"
+                className="t13c-btn compact"
+                onClick={handleExportExcel}
+                disabled={exporting || rows.length === 0}
+            >
+                Ekspor Jadwal Pekerjaan (.xlsx)
+              </button>
+            </div>
+          </div>
+        </aside>
       </div>
+
+      <footer className="t13c-foot">
+        <div className="t13c-foot-links">
+          <button type="button" className="t13c-link" onClick={() => onSubTabChange && onSubTabChange('gallery')}>Periksa foto</button>
+          <button type="button" className="t13c-link" onClick={() => onSubTabChange && onSubTabChange('pipeline')}>Proses Timemark</button>
+          <button type="button" className="t13c-link" onClick={() => onSubTabChange && onSubTabChange('export')}>Export Data Checklist</button>
+        </div>
+        <span className="t13c-spacer" />
+        <small className="t13c-note">{rows.length} rekod jadwal · {sourcePath ? baseName(sourcePath) : 'schedule.json'}</small>
+      </footer>
+
+      {explorerOpen && (
+        <FolderExplorer
+          open
+          inline={false}
+          active={isActive && explorerOpen}
+          onClose={() => setExplorerOpen(false)}
+          title="Lokasi Jadwal"
+          mode="maintenance"
+          dual={1}
+          showModeToggle={false}
+          showOverwrite={false}
+          showExample={false}
+          availableRoleKeys={['source']}
+          roleLabels={{
+            source: {
+              label: 'Lokasi jadwal',
+              title: 'Lokasi jadwal',
+              desc: 'Folder PDF target dan berkas schedule.json.'
+            }
+          }}
+          roles={{ source: activeTargetDir || '' }}
+          manual={{}}
+          autoPaths={{}}
+          initialPath={activeTargetDir || ''}
+          initialRole="source"
+          onAssignRole={(role, path) => {
+            if (role !== 'source') return { ok: false, error: 'Peran tidak dikenal.' };
+            setActiveTargetDir(path);
+            setIsCustomMode(true);
+            if (onTargetDirChange) onTargetDirChange(path);
+            setExplorerOpen(false);
+            fetchScheduleList(path, undefined, undefined);
+            return { ok: true };
+          }}
+        />
+      )}
     </div>
   );
 }

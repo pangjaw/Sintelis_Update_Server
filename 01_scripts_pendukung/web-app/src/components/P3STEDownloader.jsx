@@ -1,4 +1,12 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, forwardRef, useImperativeHandle } from 'react';
+import './Task13aPanels.css';
+
+function compatiblePdfFiles(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map(item => (typeof item === 'string' ? { name: item, path: '' } : item))
+    .filter(item => item && typeof item.name === 'string' && /\.pdf$/i.test(item.name.trim()));
+}
 
 const INITIAL_ACCOUNTS = [
   {
@@ -36,7 +44,7 @@ function InfoTooltip({ text }) {
   );
 }
 
-export default function P3STEDownloader({ onSendToOCR, onProgress }) {
+const P3STEDownloader = forwardRef(function P3STEDownloader({ onSendToOCR, onSendToDoc, onSendToTimemark, onProgress }, ref) {
   // Accounts CRUD state (Multi-Akun NIPP & Password)
   const [accounts, setAccounts] = useState(() => {
     try {
@@ -130,10 +138,18 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
   const [progress, setProgress] = useState({ current: 0, total: 0, percentage: 0 });
   const [logs, setLogs] = useState([]);
   const [downloadedFiles, setDownloadedFiles] = useState([]);
+  const [completedJob, setCompletedJob] = useState(null); // {id, folder, files, finishedAt}
+  const [handoffReview, setHandoffReview] = useState(null); // {target, folder, files}
+  const [jobOutcome, setJobOutcome] = useState('idle'); // idle | running | done | error | cancelled
+  const [jobMeta, setJobMeta] = useState(null); // {mode, assets, label, tipe}
+  const [logOpen, setLogOpen] = useState(false);
+  const [lastFailedConfig, setLastFailedConfig] = useState(null);
+  const [queueQuery, setQueueQuery] = useState('');
   const [copiedLog, setCopiedLog] = useState(false);
   const pollIntervalRef = useRef(null);
   const sessionSeqRef = useRef(0); // membatalkan respons start/status usang
   const pollingRef = useRef(false); // cegah polling tumpang tindih
+  const currentJobRef = useRef(null); // snapshot pekerjaan aktif (folder & konfigurasi)
   const logTerminalRef = useRef(null);
 
   // Load accounts from backend file on mount (persistent across restarts)
@@ -177,6 +193,11 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
       }
     }
   }, [logs]);
+
+  // Log otomatis terbuka saat ada aktivitas baru agar pesan penting terlihat.
+  useEffect(() => {
+    if (logs.length > 0) setLogOpen(true);
+  }, [logs.length]);
 
   // Clean up polling interval on unmount
   useEffect(() => {
@@ -369,6 +390,54 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
     setRawAssetText(remaining.join('\n'));
   };
 
+  // Jalankan pekerjaan unduhan dengan snapshot konfigurasi + folder milik pekerjaan ini.
+  const beginDownload = async (jobConfig) => {
+    const mySeq = ++sessionSeqRef.current;
+    currentJobRef.current = { seq: mySeq, config: jobConfig, folder: jobConfig.folder, files: [] };
+    setCompletedJob(null);
+    setJobOutcome('running');
+    setJobMeta({
+      mode: jobConfig.payload.mode,
+      assets: jobConfig.payload.asset_numbers || [],
+      label: jobConfig.label,
+      tipe: jobConfig.payload.type === '1' ? 'Pemeriksaan' : jobConfig.payload.type === '3' ? 'Gangguan' : 'Perawatan',
+    });
+    setLastFailedConfig(null);
+    setIsDownloading(true);
+    setProgress({ current: 0, total: 0, percentage: 0 });
+    setLogs([]);
+    setDownloadedFiles([]);
+    addLog('info', `Memulai sesi login & unduh [${jobConfig.label}] menggunakan ${jobConfig.accountName} (NIPP: ${jobConfig.nipp})...`);
+
+    try {
+      const res = await fetch('/api/p3ste/download', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(jobConfig.payload)
+      });
+
+      const data = await res.json();
+      if (mySeq !== sessionSeqRef.current) return; // dibatalkan / sesi baru saat start tertunda
+      if (!res.ok) {
+        throw new Error(data.error || 'Gagal memulai download.');
+      }
+
+      addLog('success', 'Permintaan dikirim ke layanan Unduh Checklist P3-STE. Memulai pemindaian PDF...');
+      startPollingStatus(mySeq);
+
+    } catch (err) {
+      if (mySeq !== sessionSeqRef.current) return;
+      setIsDownloading(false);
+      setJobOutcome('error');
+      setErrorMsg(err.message);
+      setLastFailedConfig(jobConfig);
+      addLog('error', `Error: ${err.message}`);
+      if (typeof onProgress === 'function') {
+        onProgress('downloader', { running: false, current: 0, total: 0, percentage: 0 });
+      }
+    }
+  };
+
   // Start download batch
   const handleStartDownload = async () => {
     setErrorMsg(null);
@@ -397,53 +466,48 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
       return;
     }
 
-    const mySeq = ++sessionSeqRef.current; // sesi baru: abaikan semua respons lama
-    setIsDownloading(true);
-    setProgress({ current: 0, total: 0, percentage: 0 });
-    setLogs([]);
-    setDownloadedFiles([]);
     const modeLabel = downloadMode === 'report_asset'
       ? `Download per Aset (${parsedAssetList.length} aset)`
       : 'Download per Tanggal (Rekap)';
-    addLog('info', `Memulai sesi login & unduh [${modeLabel}] menggunakan ${activeAccount.name} (NIPP: ${activeAccount.nipp})...`);
+    const jobFolder = targetFolder;
+    const payload = {
+      nipp: activeAccount.nipp.trim(),
+      password: activeAccount.password.trim(),
+      awal: finalAwal,
+      akhir: finalAkhir,
+      type: tipeChecklist,
+      folder: jobFolder,
+      start_id: downloadMode === 'rekap' && startId ? parseInt(startId) : null,
+      end_id: downloadMode === 'rekap' && endId ? parseInt(endId) : null,
+      show_browser: showBrowser,
+      mode: downloadMode,
+      asset_numbers: downloadMode === 'report_asset' ? parsedAssetList : [],
+      hasil: filterHasil,
+      resort: filterResort,
+      daop: '1'
+    };
+    await beginDownload({
+      payload,
+      folder: jobFolder,
+      label: modeLabel,
+      accountName: activeAccount.name,
+      nipp: activeAccount.nipp.trim(),
+    });
+  };
 
-    try {
-      const res = await fetch('/api/p3ste/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          nipp: activeAccount.nipp.trim(),
-          password: activeAccount.password.trim(),
-          awal: finalAwal,
-          akhir: finalAkhir,
-          type: tipeChecklist,
-          folder: targetFolder,
-          start_id: downloadMode === 'rekap' && startId ? parseInt(startId) : null,
-          end_id: downloadMode === 'rekap' && endId ? parseInt(endId) : null,
-          show_browser: showBrowser,
-          mode: downloadMode,
-          asset_numbers: downloadMode === 'report_asset' ? parsedAssetList : [],
-          hasil: filterHasil,
-          resort: filterResort,
-          daop: '1'
-        })
-      });
+  const handleRetryFailed = async () => {
+    if (!lastFailedConfig) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    await beginDownload(lastFailedConfig);
+  };
 
-      const data = await res.json();
-      if (mySeq !== sessionSeqRef.current) return; // dibatalkan / sesi baru saat start tertunda
-      if (!res.ok) {
-        throw new Error(data.error || 'Gagal memulai download.');
-      }
-
-      addLog('success', 'Permintaan dikirim ke engine downloader. Memulai pemindaian PDF...');
-      startPollingStatus(mySeq);
-
-    } catch (err) {
-      if (mySeq !== sessionSeqRef.current) return;
-      setIsDownloading(false);
-      setErrorMsg(err.message);
-      addLog('error', `Error: ${err.message}`);
-    }
+  // Snapshot hasil selesai: hanya pekerjaan yang selesai tanpa error dan berkas PDF kompatibel.
+  const getCompletedHandoff = () => {
+    if (!completedJob || completedJob.status !== 'done') return null;
+    const files = compatiblePdfFiles(completedJob.files);
+    if (!files.length) return null;
+    return { files, folder: completedJob.folder || '' };
   };
 
   const startPollingStatus = (seq) => {
@@ -470,8 +534,13 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
             onProgress('downloader', { running: true, current: cur, total: tot, percentage: pct });
           }
 
+          const filesFromStatus = compatiblePdfFiles(status.downloaded_files || []);
           if (status.downloaded_files) {
-            setDownloadedFiles(status.downloaded_files);
+            setDownloadedFiles(filesFromStatus);
+          }
+          if (currentJobRef.current && currentJobRef.current.seq === seq) {
+            if (status.downloaded_files) currentJobRef.current.files = filesFromStatus;
+            if (currentJobRef.current.config) currentJobRef.current.config = currentJobRef.current.config;
           }
 
           if (!status.running) {
@@ -483,10 +552,24 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
             }
 
             if (status.error) {
+              setJobOutcome('error');
               setErrorMsg(status.error);
+              setLastFailedConfig(currentJobRef.current?.config || null);
               addLog('error', `Download terhenti dengan error: ${status.error}`);
             } else {
-              setStatusMsg(`Selesai! Berhasil mengunduh ${status.downloaded_files?.length || 0} file PDF.`);
+              const finalFiles = compatiblePdfFiles(
+                status.downloaded_files || currentJobRef.current?.files || []
+              );
+              setDownloadedFiles(finalFiles);
+              setCompletedJob({
+                id: seq,
+                status: 'done',
+                folder: currentJobRef.current?.folder || '',
+                files: finalFiles,
+                finishedAt: Date.now(),
+              });
+              setJobOutcome('done');
+              setStatusMsg(`Selesai! Berhasil mengunduh ${finalFiles.length} file PDF.`);
               addLog('success', 'Semua proses pengunduhan telah selesai.');
             }
           }
@@ -499,22 +582,38 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
     }, 1000);
   };
 
-  const handleCancelDownload = async () => {
+  // Jalur pembatalan bersama: tombol Hentikan Proses dan halaman Aktivitas.
+  const cancelDownloadSession = async () => {
     const mySeq = ++sessionSeqRef.current; // batalkan respons start/status yang tertunda
-    try {
-      // 1. Hentikan timer polling di frontend seketika
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
-      }
-      pollingRef.current = false;
-      setIsDownloading(false);
-      setStatusMsg('🛑 Unduhan P3-STE telah dihentikan.');
-      addLog('warn', '🛑 Menghentikan unduhan P3-STE. Proses menu lain tetap berjalan.');
+    const wasRunning = isDownloading;
+    const restoreOnFail = () => {
+      if (!wasRunning || mySeq !== sessionSeqRef.current) return;
+      if (currentJobRef.current) currentJobRef.current.seq = mySeq;
+      setIsDownloading(true);
+      setJobOutcome('running');
       if (typeof onProgress === 'function') {
-        onProgress('downloader', { running: false, current: 0, total: 0, percentage: 0 });
+        onProgress('downloader', { running: true, current: 0, total: 0, percentage: 0 });
       }
+      startPollingStatus(mySeq);
+    };
+    if (pollIntervalRef.current) {
+      clearInterval(pollIntervalRef.current);
+      pollIntervalRef.current = null;
+    }
+    pollingRef.current = false;
+    setIsDownloading(false);
+    setJobOutcome('cancelled');
+    setCompletedJob(null);
+    setHandoffReview(null);
+    setLastFailedConfig(currentJobRef.current?.config || null);
+    setStatusMsg('🛑 Unduhan P3-STE telah dihentikan.');
+    addLog('warn', '🛑 Menghentikan unduhan P3-STE. Proses menu lain tetap berjalan.');
+    if (typeof onProgress === 'function') {
+      onProgress('downloader', { running: false, current: 0, total: 0, percentage: 0 });
+    }
 
+    let reported = false;
+    try {
       // Hanya hentikan unduhan menu ini — jangan membatalkan Rename/Timemark.
       const cancelRes = await fetch('/api/p3ste/cancel', { method: 'POST' });
       if (!cancelRes.ok) {
@@ -523,101 +622,229 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
           const body = await cancelRes.json();
           detail = body.error || detail;
         } catch (_) {}
+        reported = true;
         setErrorMsg(`Gagal menghentikan unduhan: ${detail}`);
         addLog('error', `✗ Gagal menghentikan unduhan P3-STE: ${detail}`);
-        // Backend belum berhenti: pulihkan pemantauan sesi ini bila belum diganti.
-        if (mySeq === sessionSeqRef.current) {
-          setIsDownloading(true);
-          if (typeof onProgress === 'function') {
-            onProgress('downloader', { running: true, current: 0, total: 0, percentage: 0 });
-          }
-          startPollingStatus(mySeq);
-        }
+        throw new Error(detail);
       }
     } catch (err) {
-      setErrorMsg(`Gagal menghentikan unduhan: ${err.message}`);
-      addLog('error', `✗ Gagal menghentikan unduhan P3-STE: ${err.message}`);
+      if (!reported) {
+        const message = err?.message || String(err);
+        setErrorMsg(`Gagal menghentikan unduhan: ${message}`);
+        addLog('error', `✗ Gagal menghentikan unduhan P3-STE: ${message}`);
+      }
+      restoreOnFail();
+      throw err;
     }
   };
 
-  const handleSendToOCR = () => {
-    if (onSendToOCR && targetFolder) {
-      onSendToOCR(downloadedFiles, targetFolder);
+  const handleCancelDownload = async () => {
+    try {
+      await cancelDownloadSession();
+    } catch (_) {}
+  };
+
+  useImperativeHandle(ref, () => ({
+    cancel: cancelDownloadSession,
+    isRunning: () => isDownloading,
+  }), [isDownloading]);
+
+  const handleSendToOCR = () => emitHandoff('rename');
+
+  const emitHandoff = (target) => {
+    const handoff = getCompletedHandoff();
+    if (!handoff) {
+      setErrorMsg('Belum ada hasil unduhan selesai yang kompatibel (PDF) untuk dialihkan.');
+      addLog('warn', 'Handoff ditolak: belum ada hasil unduhan selesai yang kompatibel.');
+      setHandoffReview(null);
+      return;
+    }
+    setHandoffReview(null);
+    if (target === 'rename') {
+      if (typeof onSendToOCR === 'function') onSendToOCR(handoff.files, handoff.folder);
+    } else if (target === 'doc') {
+      if (typeof onSendToDoc === 'function') onSendToDoc(handoff.files, handoff.folder);
+      else {
+        setErrorMsg('Editor Dokumen belum siap menerima handoff.');
+        addLog('warn', 'Handoff ke Editor Dokumen ditolak: penerima belum tersedia.');
+      }
+    } else if (target === 'process') {
+      if (typeof onSendToTimemark === 'function') onSendToTimemark(handoff.files, handoff.folder);
+      else {
+        setErrorMsg('Proses Timemark belum siap menerima handoff.');
+        addLog('warn', 'Handoff ke Proses Timemark ditolak: penerima belum tersedia.');
+      }
     }
   };
+
+  const requestHandoffReview = (target) => {
+    const handoff = getCompletedHandoff();
+    if (!handoff) {
+      setErrorMsg('Belum ada hasil unduhan selesai yang kompatibel (PDF) untuk dialihkan.');
+      addLog('warn', 'Handoff ditolak: belum ada hasil unduhan selesai yang kompatibel.');
+      setHandoffReview(null);
+      return;
+    }
+    setErrorMsg(null);
+    setHandoffReview({ target, folder: handoff.folder, files: handoff.files });
+  };
+
+  const completedHandoff = getCompletedHandoff();
+  const completedFiles = completedHandoff?.files || [];
+  const tipeLabel = jobMeta?.tipe || (tipeChecklist === '1' ? 'Pemeriksaan' : tipeChecklist === '3' ? 'Gangguan' : 'Perawatan');
+  let queueRows = [];
+  if (jobMeta?.mode === 'report_asset' && (jobMeta.assets || []).length > 0) {
+    queueRows = jobMeta.assets.map((asset, idx) => {
+      const file = completedFiles[idx] || null;
+      let status = 'Menunggu';
+      if (file) status = 'Selesai';
+      else if (jobOutcome === 'done' || jobOutcome === 'error') status = 'Gagal';
+      else if (jobOutcome === 'cancelled') status = 'Dihentikan';
+      else if (jobOutcome === 'running') {
+        if (idx < (progress.current || 0)) status = 'Selesai';
+        else if (idx === (progress.current || 0)) status = 'Mengunduh';
+      }
+      return { key: `${asset}-${idx}`, asset, job: tipeLabel, file: file ? file.name : '—', status };
+    });
+  } else if (completedFiles.length > 0) {
+    queueRows = completedFiles.map((file, idx) => ({
+      key: `${file.name}-${idx}`,
+      asset: 'Rekap',
+      job: tipeLabel,
+      file: file.name,
+      status: 'Selesai',
+    }));
+  } else if (jobMeta) {
+    const status = isDownloading ? 'Mengunduh' : jobOutcome === 'cancelled' ? 'Dihentikan' : jobOutcome === 'error' ? 'Gagal' : jobOutcome === 'done' ? 'Selesai' : 'Menunggu';
+    queueRows = [{ key: 'job', asset: '—', job: tipeLabel, file: '—', status }];
+  }
+  const queueFiltered = queueRows.filter(row => !queueQuery.trim() || `${row.asset} ${row.job} ${row.file} ${row.status}`.toLowerCase().includes(queueQuery.trim().toLowerCase()));
+  const queueDone = queueRows.filter(row => row.status === 'Selesai').length;
+  const statusClass = (value) => (value === 'Selesai' ? 'ok' : value === 'Gagal' ? 'bad' : (value === 'Mengunduh' || value === 'Menunggu' || value === 'Dihentikan') ? 'warn' : '');
 
   return (
-    <div className="p3ste-downloader-container">
-      {/* Header Info Banner */}
-      <div className="banner info-banner">
-        <div className="banner-icon">📥</div>
-        <div className="banner-text">
-          <h3>Downloader Checklist P3-STE</h3>
-          <p>
-            Unduh file PDF ceklis langsung dari portal P3-STE secara otomatis berdasarkan periode tanggal atau banyak Nomor Aset sekaligus.
-          </p>
+    <div className="t13a-page t13a-download" data-panel="download">
+      <div className="t13a-toolbar">
+        <div className="t13a-group" role="tablist" aria-label="Mode Unduh Checklist P3-STE">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={downloadMode === 'rekap'}
+            aria-pressed={downloadMode === 'rekap'}
+            className={downloadMode === 'rekap' ? 'active' : ''}
+            onClick={() => handleSwitchMode('rekap')}
+            disabled={isDownloading}
+          >
+            Periode
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={downloadMode === 'report_asset'}
+            aria-pressed={downloadMode === 'report_asset'}
+            className={downloadMode === 'report_asset' ? 'active' : ''}
+            onClick={() => handleSwitchMode('report_asset')}
+            disabled={isDownloading}
+          >
+            Nomor aset
+          </button>
         </div>
-      </div>
-
-      {/* Submenu Mode Switcher */}
-      <div className="p3ste-submode-bar" role="tablist" aria-label="Mode Downloader P3-STE">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={downloadMode === 'rekap'}
-          className={`p3ste-submode-tab ${downloadMode === 'rekap' ? 'active' : ''}`}
-          onClick={() => handleSwitchMode('rekap')}
-          disabled={isDownloading}
-        >
-          📅 Download per Tanggal
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={downloadMode === 'report_asset'}
-          className={`p3ste-submode-tab ${downloadMode === 'report_asset' ? 'active' : ''}`}
-          onClick={() => handleSwitchMode('report_asset')}
-          disabled={isDownloading}
-        >
-          🔍 Download per Aset
-        </button>
+        <div className="t13a-spacer" />
+        <input
+          type="search"
+          className="t13a-search"
+          placeholder="Cari di tabel…"
+          aria-label="Cari di tabel antrean unduhan"
+          value={queueQuery}
+          onChange={e => setQueueQuery(e.target.value)}
+        />
       </div>
 
       {errorMsg && (
-        <div className="banner alert-banner error-banner">
-          ⚠️ <strong>Error:</strong> {errorMsg}
+        <div className="t13a-banner error" role="alert">
+          <strong>Error:</strong> {errorMsg}
         </div>
       )}
 
       {statusMsg && (
-        <div className="banner alert-banner success-banner">
-          ✅ {statusMsg}
+        <div className="t13a-banner success" role="status">
+          {statusMsg}
         </div>
       )}
 
-      <div className="downloader-grid">
-        {/* Left Panel: Form Controls */}
-        <div className="form-card">
-          <div className="card-title-row">
-            <h4 className="card-title">
-              1. Akun Login P3-STE
-              <InfoTooltip text="Pilih akun login yang digunakan. Sistem akan mengisi NIPP, Kata Sandi, dan Captcha secara otomatis." />
-            </h4>
+      <div className="t13a-split">
+        {/* Kolom utama: folder tujuan + antrean unduhan */}
+        <div className="t13a-center">
+          <div className="t13a-folder">
+            <svg className="t13a-ico folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h8l2 3h10v12H2zM2 10h20" /></svg>
+            <div className="t13a-grow">
+              <b>Simpan unduhan</b>
+              <input
+                type="text"
+                className="t13a-path-input"
+                placeholder="Path folder penyimpanan (misal: D:\Checklist_Juli)"
+                aria-label="Path folder penyimpanan"
+                value={targetFolder || ''}
+                onChange={e => setTargetFolder(e.target.value)}
+                disabled={isDownloading}
+              />
+            </div>
             <button
               type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={handleOpenNewAccountModal}
+              className="t13a-btn"
+              onClick={handleSelectFolder}
               disabled={isDownloading}
             >
-              ➕ Tambah Akun
+              Pilih Folder Penyimpanan
             </button>
           </div>
 
-          <div className="field-group">
-            <div className="account-select-row">
+          <div className="t13a-row spread">
+            <h2 className="t13a-title">Antrean unduhan</h2>
+            <small className="t13a-note">
+              {queueRows.length} checklist · {queueDone} selesai
+            </small>
+          </div>
+
+          <div className="t13a-table-wrap">
+            <table className="t13a-table">
+              <thead>
+                <tr>
+                  <th>No. aset</th>
+                  <th>Pekerjaan</th>
+                  <th>Berkas</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {queueFiltered.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="t13a-empty">
+                      {queueRows.length === 0 ? 'Belum ada antrean unduhan.' : 'Tidak ada baris yang cocok dengan pencarian.'}
+                    </td>
+                  </tr>
+                ) : queueFiltered.map(row => (
+                  <tr key={row.key}>
+                    <td>{row.asset}</td>
+                    <td className="t13a-muted">{row.job}</td>
+                    <td>{row.file}</td>
+                    <td><span className={`t13a-status ${statusClass(row.status)}`}>{row.status}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Panel kanan: konfigurasi unduhan */}
+        <aside className="t13a-side" aria-label="Unduh checklist">
+          <h3>Unduh checklist</h3>
+
+          <div className="t13a-field">
+            <label htmlFor="accountSelect">Akun login P3-STE</label>
+            <div className="t13a-inline">
               <select
                 id="accountSelect"
-                className="select-input"
                 value={selectedAccountId}
                 onChange={(e) => setSelectedAccountId(e.target.value)}
                 disabled={isDownloading}
@@ -630,7 +857,7 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
               </select>
               <button
                 type="button"
-                className="btn btn-secondary btn-sm"
+                className="t13a-btn compact"
                 title="Edit data NIPP dan Kata Sandi akun ini"
                 onClick={() => {
                   const acc = accounts.find(a => a.id === selectedAccountId);
@@ -638,65 +865,169 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
                 }}
                 disabled={isDownloading}
               >
-                ✏️ Edit
+                Edit
+              </button>
+              <button
+                type="button"
+                className="t13a-btn compact"
+                onClick={handleOpenNewAccountModal}
+                disabled={isDownloading}
+              >
+                Tambah Akun
               </button>
             </div>
-
             {activeAccount && activeAccount.nipp ? (
-              <div className="account-status-badge ready">
-                <span>✓</span> Akun Terpasang: NIPP <strong>{activeAccount.nipp}</strong>
-              </div>
+              <small className="t13a-ok">Akun terpasang: NIPP {activeAccount.nipp}</small>
             ) : (
-              <div className="account-status-badge warning">
-                <span>⚠️</span> NIPP & Kata Sandi belum diisi. Klik "✏️ Edit" untuk melengkapi.
-              </div>
+              <small className="t13a-warn">NIPP &amp; Kata Sandi belum diisi. Klik "Edit" untuk melengkapi.</small>
             )}
           </div>
 
-          <h4 className="card-title" style={{ marginTop: '18px' }}>
-            2. Filter Tanggal & Tipe Checklist
-          </h4>
-          
-          <div className="form-row">
-            <div className="field-group">
-              <label htmlFor="datePickerAwal" className="field-label">
-                Tanggal Awal
-                <InfoTooltip text="Batas awal periode checklist dokumen perawatan atau pemeriksaan yang ingin diunduh." />
+          <div className="t13a-field">
+            <label>{downloadMode === 'report_asset' ? 'Rentang tanggal checklist' : 'Periode'}</label>
+            <div className="t13a-field-row">
+              <label className="t13a-subfield" htmlFor="datePickerAwal">
+                <span>Tanggal Awal</span>
+                <input
+                  id="datePickerAwal"
+                  type="date"
+                  value={dateAwal}
+                  onChange={(e) => setDateAwal(e.target.value)}
+                  disabled={isDownloading}
+                />
               </label>
-              <input
-                id="datePickerAwal"
-                type="date"
-                className="date-picker-single"
-                value={dateAwal}
-                onChange={(e) => setDateAwal(e.target.value)}
-                disabled={isDownloading}
-              />
-            </div>
-
-            <div className="field-group">
-              <label htmlFor="datePickerAkhir" className="field-label">
-                Tanggal Akhir
-                <InfoTooltip text="Batas akhir periode checklist dokumen yang ingin diunduh." />
+              <label className="t13a-subfield" htmlFor="datePickerAkhir">
+                <span>Tanggal Akhir</span>
+                <input
+                  id="datePickerAkhir"
+                  type="date"
+                  value={dateAkhir}
+                  onChange={(e) => setDateAkhir(e.target.value)}
+                  disabled={isDownloading}
+                />
               </label>
-              <input
-                id="datePickerAkhir"
-                type="date"
-                className="date-picker-single"
-                value={dateAkhir}
-                onChange={(e) => setDateAkhir(e.target.value)}
-                disabled={isDownloading}
-              />
             </div>
           </div>
 
-          <div className="field-group" style={{ marginTop: '10px' }}>
-            <label className="field-label">
-              Jenis Checklist:
-              <InfoTooltip text={downloadMode === 'report_asset'
-                ? "Pilih jenis laporan di report_asset: Perawatan (2), Pemeriksaan (1), atau Gangguan (3)."
-                : "Pilih jenis laporan yang ingin ditarik dari P3-STE: Tipe 2 untuk Perawatan atau Tipe 1 untuk Pemeriksaan."} />
-            </label>
-            <div className="radio-segmented">
+          {downloadMode === 'report_asset' && (
+            <div className="t13a-field">
+              <label htmlFor="assetNumbersInput">Daftar Nomor Aset</label>
+              <div className="asset-preset-bar t13a-preset-bar">
+                <select
+                  value={selectedPresetId}
+                  onChange={(e) => handleSelectPreset(e.target.value)}
+                  disabled={isDownloading}
+                  aria-label="Preset daftar aset"
+                >
+                  <option value="">-- Muat Preset Daftar Aset ({assetPresets.length}) --</option>
+                  {assetPresets.map(p => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.assets.length} aset)
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="t13a-btn compact"
+                  onClick={() => setIsSavingPreset(prev => !prev)}
+                  disabled={isDownloading || parsedAssetList.length === 0}
+                  title="Simpan daftar Nomor Aset saat ini sebagai Preset lokal"
+                >
+                  Simpan Preset
+                </button>
+                {selectedPresetId && (
+                  <button
+                    type="button"
+                    className="t13a-btn compact danger"
+                    onClick={handleDeletePreset}
+                    disabled={isDownloading}
+                    title="Hapus preset terpilih"
+                  >
+                    Hapus
+                  </button>
+                )}
+              </div>
+              {isSavingPreset && (
+                <div className="asset-preset-save-row t13a-inline">
+                  <input
+                    type="text"
+                    className="t13a-input"
+                    placeholder="Nama Preset (misal: WS 3 & 6 Bulanan BOO)"
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleConfirmSavePreset();
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="t13a-btn compact primary"
+                    onClick={handleConfirmSavePreset}
+                    disabled={!newPresetName.trim()}
+                  >
+                    Simpan
+                  </button>
+                  <button
+                    type="button"
+                    className="t13a-btn compact"
+                    onClick={() => {
+                      setIsSavingPreset(false);
+                      setNewPresetName('');
+                    }}
+                  >
+                    Batal
+                  </button>
+                </div>
+              )}
+              <textarea
+                id="assetNumbersInput"
+                className="curl-textarea t13a-textarea"
+                rows={2}
+                placeholder={"Tempel Nomor Aset dari Excel atau ketik dipisah koma/baris baru:\nTLK10305\nTLK10667"}
+                value={rawAssetText}
+                onChange={(e) => setRawAssetText(e.target.value)}
+                disabled={isDownloading}
+              />
+              <div className="asset-chips-header t13a-row spread">
+                <small className="t13a-note">{parsedAssetList.length} Nomor Aset unik terdeteksi</small>
+                {parsedAssetList.length > 0 && (
+                  <button
+                    type="button"
+                    className="t13a-btn compact"
+                    onClick={() => setRawAssetText('')}
+                    disabled={isDownloading}
+                  >
+                    Kosongkan
+                  </button>
+                )}
+              </div>
+              {parsedAssetList.length > 0 && (
+                <div className="asset-chips-wrap t13a-chips">
+                  {parsedAssetList.map(code => (
+                    <span key={code} className="asset-chip">
+                      {code}
+                      <button
+                        type="button"
+                        className="asset-chip-remove"
+                        onClick={() => handleRemoveAssetChip(code)}
+                        disabled={isDownloading}
+                        title={`Hapus ${code}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="t13a-field">
+            <label>Jenis pekerjaan</label>
+            <div className="radio-segmented t13a-segmented">
               <label className={`segmented-option ${tipeChecklist === '2' ? 'active' : ''}`}>
                 <input
                   type="radio"
@@ -706,7 +1037,7 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
                   onChange={() => setTipeChecklist('2')}
                   disabled={isDownloading}
                 />
-                🔴 Perawatan (Tipe 2)
+                Perawatan (2)
               </label>
               <label className={`segmented-option ${tipeChecklist === '1' ? 'active' : ''}`}>
                 <input
@@ -717,7 +1048,7 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
                   onChange={() => setTipeChecklist('1')}
                   disabled={isDownloading}
                 />
-                🔵 Pemeriksaan (Tipe 1)
+                Pemeriksaan (1)
               </label>
               {downloadMode === 'report_asset' && (
                 <label className={`segmented-option ${tipeChecklist === '3' ? 'active' : ''}`}>
@@ -729,40 +1060,31 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
                     onChange={() => setTipeChecklist('3')}
                     disabled={isDownloading}
                   />
-                  🔧 Gangguan (Tipe 3)
+                  Gangguan (3)
                 </label>
               )}
             </div>
           </div>
 
-          <div className="form-row" style={{ marginTop: '10px' }}>
-            <div className="field-group">
-              <label htmlFor="filterHasilSelect" className="field-label">
-                Hasil Penilaian:
-                <InfoTooltip text="Filter status hasil checklist: ✅ Baik (default), 📋 Semua (termasuk yang belum dinilai '-'), atau ⚠️ Tidak Baik." />
-              </label>
+          <div className="t13a-field-row">
+            <label className="t13a-field" htmlFor="filterHasilSelect">
+              <span>Hasil penilaian</span>
               <select
                 id="filterHasilSelect"
-                className="select-input"
                 value={filterHasil}
                 onChange={(e) => setFilterHasil(e.target.value)}
                 disabled={isDownloading}
               >
-                <option value="baik">✅ Baik</option>
-                <option value="null">📋 Semua Hasil</option>
-                <option value="tidak baik">⚠️ Tidak Baik</option>
+                <option value="baik">Baik</option>
+                <option value="null">Semua Hasil</option>
+                <option value="tidak baik">Tidak Baik</option>
               </select>
-            </div>
-
+            </label>
             {downloadMode === 'report_asset' && (
-              <div className="field-group">
-                <label htmlFor="filterResortSelect" className="field-label">
-                  UPT Resor Sintelis:
-                  <InfoTooltip text="Default UPT STL 1.21 BOO (170), atau pilih Semua Resor jika aset berada di luar resor BOO." />
-                </label>
+              <label className="t13a-field" htmlFor="filterResortSelect">
+                <span>UPT Resor Sintelis</span>
                 <select
                   id="filterResortSelect"
-                  className="select-input"
                   value={filterResort}
                   onChange={(e) => setFilterResort(e.target.value)}
                   disabled={isDownloading}
@@ -770,332 +1092,214 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
                   <option value="170">UPT STL 1.21 BOO (170)</option>
                   <option value="">Semua Resor (DAOP 1)</option>
                 </select>
-              </div>
+              </label>
             )}
           </div>
 
-          {downloadMode === 'report_asset' && (
-            <>
-              <div className="field-group" style={{ marginTop: '12px' }}>
-                <label htmlFor="assetNumbersInput" className="field-label">
-                  Daftar Nomor Aset (Multi-Aset):
-                  <InfoTooltip text="Tempel (paste) daftar Nomor Aset langsung dari Excel, dipisah baris baru, koma, titik koma, atau spasi. Satu ID checklist gabungan tetap hanya diunduh 1x." />
-                </label>
-
-                {/* Preset Bar */}
-                <div className="asset-preset-bar">
-                  <select
-                    className="select-input"
-                    value={selectedPresetId}
-                    onChange={(e) => handleSelectPreset(e.target.value)}
-                    disabled={isDownloading}
-                  >
-                    <option value="">-- Muat Preset Daftar Aset ({assetPresets.length}) --</option>
-                    {assetPresets.map(p => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.assets.length} aset)
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => setIsSavingPreset(prev => !prev)}
-                    disabled={isDownloading || parsedAssetList.length === 0}
-                    title="Simpan daftar Nomor Aset saat ini sebagai Preset lokal"
-                  >
-                    💾 Simpan Preset
-                  </button>
-                  {selectedPresetId && (
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={handleDeletePreset}
-                      disabled={isDownloading}
-                      title="Hapus preset terpilih"
-                    >
-                      🗑️
-                    </button>
-                  )}
-                </div>
-
-                {isSavingPreset && (
-                  <div className="asset-preset-save-row">
+          <details className="dev-options-box t13a-details">
+            <summary>{downloadMode === 'rekap' ? 'Opsi pengembang & filter ID khusus' : 'Opsi pengembang'}</summary>
+            <div className="dev-options-content t13a-details-body">
+              {downloadMode === 'rekap' && (
+                <div className="t13a-field-row">
+                  <label className="t13a-subfield" htmlFor="startIdInput">
+                    <span>ID Awal (Manual)</span>
                     <input
-                      type="text"
-                      className="text-input"
-                      placeholder="Nama Preset (misal: WS 3 & 6 Bulanan BOO)"
-                      value={newPresetName}
-                      onChange={(e) => setNewPresetName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          handleConfirmSavePreset();
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={handleConfirmSavePreset}
-                      disabled={!newPresetName.trim()}
-                    >
-                      Simpan
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => {
-                        setIsSavingPreset(false);
-                        setNewPresetName('');
-                      }}
-                    >
-                      Batal
-                    </button>
-                  </div>
-                )}
-
-                <textarea
-                  id="assetNumbersInput"
-                  className="curl-textarea"
-                  rows={3}
-                  placeholder={"Tempel langsung dari Excel atau ketik dipisah koma/baris baru:\nTLK10305\nTLK10667\nTLK11003"}
-                  value={rawAssetText}
-                  onChange={(e) => setRawAssetText(e.target.value)}
-                  disabled={isDownloading}
-                />
-
-                <div className="asset-chips-header">
-                  <span className="asset-count-badge">
-                    {parsedAssetList.length} Nomor Aset unik terdeteksi
-                  </span>
-                  {parsedAssetList.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn btn-xs btn-secondary"
-                      onClick={() => setRawAssetText('')}
+                      id="startIdInput"
+                      type="number"
+                      placeholder="Misal: 778961"
+                      value={startId}
+                      onChange={(e) => setStartId(e.target.value)}
                       disabled={isDownloading}
-                    >
-                      🗑️ Kosongkan
-                    </button>
-                  )}
+                    />
+                  </label>
+                  <label className="t13a-subfield" htmlFor="endIdInput">
+                    <span>ID Akhir (Manual)</span>
+                    <input
+                      id="endIdInput"
+                      type="number"
+                      placeholder="Misal: 780000"
+                      value={endId}
+                      onChange={(e) => setEndId(e.target.value)}
+                      disabled={isDownloading}
+                    />
+                  </label>
                 </div>
-
-                {parsedAssetList.length > 0 && (
-                  <div className="asset-chips-wrap">
-                    {parsedAssetList.map(code => (
-                      <span key={code} className="asset-chip">
-                        {code}
-                        <button
-                          type="button"
-                          className="asset-chip-remove"
-                          onClick={() => handleRemoveAssetChip(code)}
-                          disabled={isDownloading}
-                          title={`Hapus ${code}`}
-                        >
-                          ×
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          <h4 className="card-title" style={{ marginTop: '18px' }}>
-            3. Folder Penyimpanan
-            <InfoTooltip text="Folder lokal di komputer Anda tempat seluruh file PDF hasil unduhan akan disimpan." />
-          </h4>
-          
-          <div className="field-group">
-            <div className="folder-picker-box">
-              <button
-                type="button"
-                className="btn btn-secondary folder-btn"
-                onClick={handleSelectFolder}
-                disabled={isDownloading}
-              >
-                📂 Pilih Folder Penyimpanan
-              </button>
-              <div style={{ marginTop: '4px' }}>
+              )}
+              <label className="t13a-check">
                 <input
-                  type="text"
-                  className="form-input"
-                  style={{ fontSize: '0.82rem', width: '100%', fontFamily: 'monospace' }}
-                  placeholder="Path folder penyimpanan (misal: D:\Checklist_Juli)"
-                  value={targetFolder || ''}
-                  onChange={(e) => setTargetFolder(e.target.value)}
+                  type="checkbox"
+                  checked={showBrowser}
+                  onChange={(e) => setShowBrowser(e.target.checked)}
                   disabled={isDownloading}
                 />
-              </div>
+                <span>Tampilkan jendela Browser Edge (debug visual)</span>
+              </label>
             </div>
-          </div>
+          </details>
 
-          {/* Sub Menu / Collapsible Dev Options */}
-          <div className="dev-options-box">
-            <button
-              type="button"
-              className="dev-options-toggle"
-              onClick={() => setShowDevOptions(!showDevOptions)}
-            >
-              <span>⚙️ {downloadMode === 'rekap' ? 'Opsi Pengembang & Filter ID Khusus' : 'Opsi Pengembang'}</span>
-              <span>{showDevOptions ? '▲ Tutup' : '▼ Buka'}</span>
-            </button>
-            {showDevOptions && (
-              <div className="dev-options-content">
-                {downloadMode === 'rekap' && (
-                  <div className="form-row" style={{ marginBottom: '10px' }}>
-                    <div className="field-group">
-                      <label htmlFor="startIdInput" className="field-label" style={{ fontSize: '0.78rem' }}>
-                        ID Awal (Manual):
-                        <InfoTooltip text="Kosongkan untuk otomatis mengunduh semua. Isi hanya jika ingin menyaring rentang ID tertentu." />
-                      </label>
-                      <input
-                        id="startIdInput"
-                        type="number"
-                        className="text-input"
-                        placeholder="Misal: 778961"
-                        value={startId}
-                        onChange={(e) => setStartId(e.target.value)}
-                        disabled={isDownloading}
-                      />
-                    </div>
-                    <div className="field-group">
-                      <label htmlFor="endIdInput" className="field-label" style={{ fontSize: '0.78rem' }}>
-                        ID Akhir (Manual):
-                        <InfoTooltip text="Batas atas nomor ID checklist untuk penyaringan rentang ID manual." />
-                      </label>
-                      <input
-                        id="endIdInput"
-                        type="number"
-                        className="text-input"
-                        placeholder="Misal: 780000"
-                        value={endId}
-                        onChange={(e) => setEndId(e.target.value)}
-                        disabled={isDownloading}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <label className="dev-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={showBrowser}
-                    onChange={(e) => setShowBrowser(e.target.checked)}
-                    disabled={isDownloading}
-                  />
-                  <span>🖥️ Tampilkan Jendela Browser Edge (Debug Visual)</span>
-                  <InfoTooltip text="Buka jendela browser nyata di layar untuk melihat navigasi halaman dan login secara visual." />
-                </label>
-              </div>
-            )}
-          </div>
-
-          <div className="action-buttons" style={{ marginTop: '16px' }}>
+          <div className="t13a-button-stack">
             {!isDownloading ? (
               <button
                 type="button"
-                className="btn btn-primary btn-large"
+                className="t13a-btn primary full"
                 onClick={handleStartDownload}
               >
                 {downloadMode === 'report_asset'
-                  ? `▶ Mulai Download (${parsedAssetList.length} Aset)`
-                  : '▶ Mulai Download per Tanggal'}
+                  ? `Mulai Download (${parsedAssetList.length} Aset)`
+                  : 'Mulai Download per Tanggal'}
               </button>
             ) : (
               <button
                 type="button"
-                className="btn btn-danger btn-large"
+                className="t13a-btn danger full"
                 onClick={handleCancelDownload}
               >
-                ⏹ Hentikan Proses
+                Hentikan Proses
               </button>
             )}
-
-            {downloadedFiles.length > 0 && !isDownloading && (
+            {lastFailedConfig && !isDownloading && (
               <button
                 type="button"
-                className="btn btn-success btn-large"
-                onClick={handleSendToOCR}
-                style={{ marginTop: '10px' }}
+                className="t13a-btn full"
+                onClick={handleRetryFailed}
               >
-                ⚡ Langsung Rename di Menu 1 ({downloadedFiles.length} PDF)
+                Ulangi yang gagal
               </button>
             )}
           </div>
-        </div>
 
-        {/* Right Panel: Progress & Real-time Logs */}
-        <div className="status-card">
-          <h4 className="card-title">📊 Real-Time Download Status</h4>
-          
-          <div className="progress-section">
-            <div className="progress-label-row">
-              <span>Progres Download:</span>
-              <span className="progress-pct">
+          {(isDownloading || progress.current > 0 || jobOutcome !== 'idle') && (
+            <div className="t13a-progress" aria-label="Progres unduhan">
+              <div className="t13a-row spread">
+                <span>Progres download</span>
+                <strong>{progress.total > 0 ? `${progress.percentage}%` : (progress.current > 0 ? `${progress.current} file` : '0%')}</strong>
+              </div>
+              <div className="t13a-progress-track">
+                <div
+                  className={progress.total === 0 && isDownloading ? 'indeterminate' : ''}
+                  style={{ width: `${progress.total > 0 ? progress.percentage : (progress.current > 0 ? 100 : 0)}%` }}
+                />
+              </div>
+              <small className="t13a-note">
                 {progress.total > 0
-                  ? `${progress.percentage}%`
-                  : (progress.current > 0 ? `${progress.current} file` : '0%')}
-              </span>
+                  ? `Terunduh / terproses: ${progress.current} dari ${progress.total} file (${progress.percentage}%)`
+                  : `Terunduh / terproses: ${progress.current} file${isDownloading ? ' (menghitung total data...)' : ''}`}
+              </small>
             </div>
-            <div className="progress-bar-bg">
-              <div
-                className={`progress-bar-fill ${progress.total === 0 && isDownloading ? 'indeterminate' : ''}`}
-                style={{ width: `${progress.total > 0 ? progress.percentage : (progress.current > 0 ? 100 : 0)}%` }}
-              />
-            </div>
-            <div className="progress-subtext">
-              {progress.total > 0 ? (
-                <>Terunduh / Terproses: <strong>{progress.current}</strong> dari <strong>{progress.total}</strong> file ({progress.percentage}%)</>
-              ) : (
-                <>Terunduh / Terproses: <strong>{progress.current}</strong> file {isDownloading && <span style={{ opacity: 0.7 }}>(menghitung total data...)</span>}</>
-              )}
-            </div>
-          </div>
+          )}
+        </aside>
+      </div>
 
-          <div className="card-title-row" style={{ marginTop: '10px' }}>
-            <h4 className="card-title">🖥️ Log Terminal Engine</h4>
-            {logs.length > 0 && (
+      <details
+        className="t13a-log"
+        open={logOpen}
+        onToggle={(e) => setLogOpen(e.currentTarget.open)}
+      >
+        <summary>
+          <span>Log aktivitas</span>
+          <small>{logs.length > 0 ? `${logs.length} baris` : 'belum ada log'}</small>
+        </summary>
+        <div className="t13a-log-body">
+          {logs.length > 0 && (
+            <div className="t13a-row">
+              <div className="t13a-spacer" />
               <button
                 type="button"
-                className={`btn btn-xs ${copiedLog ? 'btn-success' : 'btn-secondary'}`}
+                className="t13a-btn compact"
                 onClick={handleCopyLogs}
               >
-                {copiedLog ? '✓ Disalin ke Clipboard!' : '📋 Salin Log'}
+                {copiedLog ? 'Tersalin' : 'Salin Log'}
               </button>
-            )}
-          </div>
-
-          <div className="log-terminal" ref={logTerminalRef}>
+            </div>
+          )}
+          <div className="t13a-log-terminal" ref={logTerminalRef}>
             {logs.length === 0 ? (
-              <div className="log-empty">Menunggu perintah download...</div>
+              <div className="t13a-log-empty">Menunggu perintah download...</div>
             ) : (
               logs.map((item, idx) => (
-                <div key={idx} className={`log-item log-${item.type}`}>
-                  <span className="log-time">[{item.ts}]</span> {item.msg}
+                <div key={idx} className={`t13a-log-item ${item.type || 'info'}`}>
+                  <span className="t13a-log-time">[{item.ts}]</span> {item.msg}
                 </div>
               ))
             )}
           </div>
-
-          {downloadedFiles.length > 0 && (
-            <div className="downloaded-list-box">
-              <h5>Daftar File PDF Terunduh ({downloadedFiles.length}):</h5>
-              <ul className="downloaded-ul">
-                {downloadedFiles.map((file, i) => (
-                  <li key={i} className="downloaded-li">
-                    📄 <span>{file.name}</span> <small>({Math.round(file.size / 1024)} KB)</small>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
+      </details>
+
+      {handoffReview && (
+        <div className="t13a-handoff-review" role="region" aria-label="Tinjau handoff unduhan">
+          <div className="t13a-hint">
+            <strong>
+              Tinjau sebelum kirim ke {handoffReview.target === 'doc' ? 'Editor Dokumen' : 'Proses Timemark'}
+            </strong>
+            <div className="t13a-path-text">Sumber: {handoffReview.folder || '(folder sumber)'}</div>
+            <ul className="t13a-handoff-files">
+              {handoffReview.files.map(f => (
+                <li key={f.path} title={f.path}>{f.name}</li>
+              ))}
+            </ul>
+            <small className="t13a-note">
+              Hanya hasil unduhan selesai di folder di atas yang dibawa. Daftar dan tujuan aktif di menu tujuan tidak diganti otomatis.
+            </small>
+          </div>
+          <div className="t13a-inline t13a-inline-wrap">
+            <button
+              type="button"
+              className="t13a-btn primary compact"
+              onClick={() => emitHandoff(handoffReview.target)}
+            >
+              Konfirmasi kirim ke {handoffReview.target === 'doc' ? 'Editor Dokumen' : 'Proses Timemark'}
+            </button>
+            <button
+              type="button"
+              className="t13a-btn compact"
+              onClick={() => setHandoffReview(null)}
+            >
+              Batal
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="t13a-foot">
+        <small className="t13a-note">
+          {completedHandoff
+            ? `Gunakan ${completedFiles.length} PDF selesai`
+            : 'Hasil selesai yang kompatibel belum tersedia'}
+        </small>
+        <div className="t13a-spacer" />
+        {completedHandoff && (
+          <>
+            <button
+              type="button"
+              className="t13a-btn"
+              onClick={handleSendToOCR}
+              disabled={isDownloading}
+            >
+              Langsung Rename ({completedFiles.length} PDF)
+            </button>
+            <button
+              type="button"
+              className="t13a-btn"
+              onClick={() => requestHandoffReview('doc')}
+              disabled={isDownloading}
+            >
+              Editor Dokumen ({completedFiles.length} PDF)
+            </button>
+            <button
+              type="button"
+              className="t13a-btn"
+              onClick={() => requestHandoffReview('process')}
+              disabled={isDownloading}
+            >
+              Proses Timemark ({completedFiles.length} PDF)
+            </button>
+          </>
+        )}
       </div>
 
       {/* Account CRUD Modal */}
+
       {showAccountModal && (
         <div className="modal-overlay">
           <div className="modal-content">
@@ -1206,4 +1410,6 @@ export default function P3STEDownloader({ onSendToOCR, onProgress }) {
       )}
     </div>
   );
-}
+});
+
+export default P3STEDownloader;

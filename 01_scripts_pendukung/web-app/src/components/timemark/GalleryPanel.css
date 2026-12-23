@@ -1,0 +1,162 @@
+/* GalleryPanel — Editor Posisi Tanggal per File (Task 11) */
+.posShell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-primary, #eef0f3);
+  font-size: 14px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.posShell button,
+.posShell input,
+.posShell select {
+  color: inherit;
+  font: inherit;
+  border: 1px solid #454951;
+  border-radius: 4px;
+  background: #2b2e34;
+  padding: 5px 10px;
+  max-width: 100%;
+}
+.posShell button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  line-height: 1.35;
+  font-weight: 500;
+  cursor: pointer;
+}
+.posShell button:hover:not(:disabled) { background: #363a42; color: #fff; }
+.posShell button:disabled { opacity: 0.45; cursor: not-allowed; }
+.posShell button:focus-visible,
+.posShell input:focus-visible,
+.posShell select:focus-visible { outline: 2px solid var(--accent, #ff9a54); outline-offset: 1px; }
+.posShell input:not([type=checkbox]):not([type=range]),
+.posShell select { background: #191b1e; min-height: 31px; min-width: 0; }
+.posShell input[type=search] { min-width: min(240px, 100%); }
+.posShell input[type=checkbox] { accent-color: #ed904f; width: 15px; height: 15px; margin: 0 6px 2px 0; vertical-align: middle; }
+.posShell input[type=range] { accent-color: #ed904f; padding: 0; border: 0; background: transparent; }
+.posShell h2 { font-size: 15px; font-weight: 600; margin: 0; line-height: 1.3; }
+.posShell h3 { color: #c6cbd4; font-size: 11px; text-transform: uppercase; letter-spacing: 1.2px; font-weight: 600; margin: 0; }
+.posShell p { margin: 0; }
+.posShell small, .posShell .note { color: var(--text-secondary, #adb2bd); font-size: 12px; }
+.posShell hr { border: 0; border-top: 1px solid var(--border-color, #36393f); width: 100%; margin: 3px 0; }
+.posShell .row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.posShell .row:has(.photo) { flex-wrap: nowrap; align-items: stretch; gap: 10px; }
+.posShell .stack { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.posShell .grow { flex: 1; min-width: 0; }
+.posShell .spacer { margin-left: auto; }
+.posShell .warn { color: #ebbe78; }
+.posShell .posThumbEmpty { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 1.6; background: #0f1012; color: #94a3b8; font-size: 10px; }
+
+.posToolbar { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border-color, #36393f); background: #23262b; min-height: 0; }
+.posToolbar button { min-height: 28px; padding: 3px 8px; font-size: 12px; }
+.posToolbarAdvanced { padding: 5px 12px; gap: 6px; min-height: 0; background: #1f2226; }
+.posToolbarGroup { flex-wrap: wrap; gap: 6px; }
+.posFolderChip, .posScheduleChip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; border: 1px solid var(--border-color, #36393f); background: var(--bg-secondary, #22252a); border-radius: 5px; font-size: 11px; max-width: 175px; min-height: 28px; }
+.posFolderChip span:last-child, .posScheduleChip span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.posScheduleChip.active { border-color: #6366f1; background: rgba(99, 102, 241, 0.18); color: #c7d2fe; }
+.posSelectedTotal { white-space: nowrap; font-size: 11px; }
+.posAdvToggle[aria-expanded=true] { border-color: #b47648; color: #ffb17a; }
+
+.posShell .group { display: inline-flex; flex-wrap: wrap; gap: 0; }
+.posShell .group button { border-radius: 0; background: #1b1d21; color: #bcc1cc; padding: 5px 11px; }
+.posShell .group button + button { margin-left: -1px; }
+.posShell .group button:first-child { border-radius: 4px 0 0 4px; }
+.posShell .group button:last-child { border-radius: 0 4px 4px 0; }
+.posShell .group button[aria-pressed=true] { background: #41342a; color: #ffc89e; border-color: #a66c42; z-index: 1; }
+
+.posFilters { flex: none; border-bottom: 1px solid var(--border-color, #36393f); padding: 6px 12px; display: grid; gap: 5px; max-height: 36dvh; overflow: auto; }
+.posFilters .row { flex-wrap: wrap; gap: 6px; }
+.posFilters #query { flex: 1; min-width: min(240px, 100%); min-height: 28px; }
+.posFilters button { font-size: 13px; min-height: 30px; }
+.posFilters #expandFilters[aria-expanded=true] { border-color: #b47648; color: #ffb17a; }
+.posFilters #criteria { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 7px 12px; }
+.posFilters #criteria[hidden] { display: none; }
+.posFilters #criteria label { font-size: 12px; color: #c5cbd4; display: grid; gap: 3px; min-width: 0; }
+.posFilters #criteria select { font-size: 13px; width: 100%; color: #fff; background: #191b1e; }
+.posFilters #tags { overflow-wrap: anywhere; gap: 6px; }
+.posFilters #tags:empty { display: none; }
+.posFilters #tags button { padding: 1px 7px; min-height: 25px; font-size: 12px; }
+.posShell .posResetLink { border: 0; background: none; color: #ffad74; }
+.posShell .posResetLink:hover:not(:disabled) { background: transparent; color: #ffc89e; }
+
+.posWorkspace { flex: 1; min-height: 0; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(265px, 25vw, 340px); }
+.posView { overflow: auto; padding: 10px 12px; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.posSide { background: var(--bg-secondary, #22252a); border-left: 1px solid var(--border-color, #36393f); padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 11px; min-height: 0; min-width: 0; }
+
+.posShell .posFrameHeader { flex-wrap: wrap; }
+.posShell .posFrameHeader h2 { margin-right: 4px; }
+.posShell .posEditorPhotos { flex: 1; min-height: 190px; min-width: 0; }
+.posShell .posPhotoCol { display: flex; flex-direction: column; gap: 3px; min-width: 0; min-height: 0; }
+.posShell .posPhotoCol > small { font-size: 11.5px; }
+.posShell .photo { position: relative; background: #0f1012; width: 100%; overflow: hidden; display: flex; align-items: center; justify-content: center; border-radius: 4px; border: 1px solid #2b2e34; min-height: 0; flex: 1; max-height: min(56vh, 540px); }
+.posShell .photoField { position: relative; flex: none; max-width: 100%; max-height: 100%; overflow: hidden; border-radius: 2px; line-height: 0; }
+.posShell .photoField > img { width: 100%; height: 100%; max-height: 100%; object-fit: contain; display: block; cursor: grab; user-select: none; }
+.posShell .photoField > img:active { cursor: grabbing; }
+.posShell .posPhotoOverlay { position: absolute; inset: 0; background: rgba(245, 158, 11, 0.9); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #fff; z-index: 10; pointer-events: none; }
+.posShell .posEditorActions { flex-wrap: wrap; gap: 5px; }
+.posShell .posEditorActions button, .posShell .posEditorActions .posFileBtn { font-size: 11px; min-height: 26px; padding: 3px 7px; }
+.posShell .posFileBtn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid #454951; border-radius: 4px; background: #2b2e34; cursor: pointer; }
+.posShell .posFileBtn:hover { background: #363a42; color: #fff; }
+.posHiddenInput { display: none; }
+.posShell .posWarnBtn { border-color: #ef4444; color: #fca5a5; background: rgba(239, 68, 68, 0.15); }
+
+.posShell .strip { display: flex; gap: 8px; overflow-x: auto; overflow-y: hidden; padding-bottom: 4px; scrollbar-width: thin; flex: none; }
+.posShell .thumb { flex: none; width: 106px; display: flex; flex-direction: column; gap: 3px; padding: 3px; font-size: 10.5px; line-height: 1.15; background: #1b1d21; color: #bcc1cc; border: 1px solid #454951; border-radius: 4px; min-height: 0; align-items: stretch; justify-content: flex-start; cursor: pointer; text-align: left; }
+.posShell .thumb:hover:not(:disabled) { background: #2a2d33; color: #fff; }
+.posShell .thumb.active { border-color: var(--accent, #ff9a54); color: var(--accent, #ff9a54); background: #45372c; }
+.posShell .thumb img { width: 100%; aspect-ratio: 1.6; object-fit: contain; display: block; border-radius: 2px; background: #0f1012; }
+.posShell .posThumbImg { display: block; width: 100%; overflow: hidden; }
+.posShell .posThumbCaption { display: block; font-size: 10.5px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.posShell .posSelectAll { display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.posShell .posAssetBlock { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid #303339; }
+.posShell .entry { display: flex; align-items: center; gap: 10px; padding: 4px 0; min-height: 32px; }
+.posShell .entry input { flex: none; }
+.posShell .entry b { font-weight: 600; }
+.posShell .entry small { text-align: left; }
+.posShell .entry small.spacer { text-align: right; }
+.posShell .posAssetTools { flex-wrap: wrap; gap: 6px; }
+.posShell .posAssetTools button { font-size: 11.5px; min-height: 28px; padding: 4px 8px; }
+.posShell .posPdfBadge { color: #93c5fd; background: rgba(59, 130, 246, 0.15); padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(59, 130, 246, 0.25); font-size: 11px; overflow-wrap: anywhere; }
+.posShell .posSourceBadge { color: #cbd5e1; background: rgba(100, 116, 139, 0.2); padding: 2px 6px; border-radius: 4px; border: 1px solid rgba(100, 116, 139, 0.3); font-size: 11px; overflow-wrap: anywhere; }
+.posShell .photoGrid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(min(158px, 100%), 1fr)); }
+.posShell .photoGrid .thumb { width: 100%; }
+.posShell .galleryMode .posThumbCaption { font-size: 11px; }
+
+.posSide .ranges { display: grid; grid-template-columns: 18px 1fr 40px; align-items: center; gap: 8px; font-size: 12px; }
+.posSide .ranges input { width: 100%; }
+.posSide .ranges output { text-align: right; }
+.posShell .posSideInfo { gap: 6px; }
+.posShell .posSide > button.primary { width: 100%; background: #f58c44; color: #21160d; border-color: transparent; font-weight: 650; }
+.posShell .posSide > button.primary:hover:not(:disabled) { background: #ffab6d; color: #170c03; }
+
+.posFeedback { flex: none; margin: 0 14px; padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+.posFeedback.success { background: #14532d; color: #86efac; border: 1px solid #22c55e; }
+.posFeedback.error { background: #7f1d1d; color: #fca5a5; border: 1px solid #ef4444; }
+.posLoading { text-align: center; padding: 28px; color: var(--text-secondary, #adb2bd); font-size: 13px; }
+.posShell .hint { padding: 10px 12px; background: #1c1e22; border: 1px solid var(--border-color, #36393f); border-radius: 4px; font-size: 13px; overflow-wrap: anywhere; }
+
+@media (min-width: 1100px) {
+  .posFilters #criteria { grid-template-columns: 1fr 1.45fr 1fr 1fr; }
+  .posFilters #criteria label:last-child { grid-column: 3 / 5; }
+}
+@media (max-width: 1080px) {
+  .posWorkspace { grid-template-columns: minmax(0, 1fr) 250px; }
+  .posView { padding: 10px 12px; }
+  .posSide { padding: 12px; }
+  .posShell .thumb { width: 91px; }
+}
+@media (max-width: 900px) {
+  .posWorkspace { display: block; overflow: auto; }
+  .posView, .posSide { overflow: visible; }
+  .posSide { border-left: 0; border-top: 1px solid var(--border-color, #36393f); }
+}

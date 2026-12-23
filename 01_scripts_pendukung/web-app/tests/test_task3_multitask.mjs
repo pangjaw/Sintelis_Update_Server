@@ -21,13 +21,39 @@ assert(handoffBlock.includes('onProgress='), 'App perlu menerima progres downloa
 assert(!handoffBlock.includes('onStopAllProcesses='), 'App tidak boleh mengirim pembatalan lintas menu');
 assert(app.includes('const handleCancel = useCallback'), 'pembatalan Rename tetap tersedia');
 
-// Indikator memakai progres aktual (pipeline dan batch), tanpa polling tambahan.
-assert(header.includes("const progressIds = item.id === 'timemark' ? ['timemark', 'timemark_batch'] : [item.id]"));
+// Indikator memakai progres aktual (Task 3), tanpa polling tambahan.
+assert(header.includes("download: ['downloader']"));
+assert(header.includes("rename: ['ocr']"));
+assert(header.includes("process: ['timemark']"));
+assert(header.includes("photo: ['timemark_batch']"));
 assert(header.includes('job?.running'));
+assert(!timemark.includes('floating-pill-container'), 'sub-tab lama diganti navigasi kiri');
 assert(app.includes("updateMenuProgress('ocr'"));
 assert(downloader.includes("onProgress('downloader'"));
 assert(timemark.includes("onProgress('timemark'"));
 assert(batch.includes("onProgress('timemark_batch'"));
+
+// Navigasi 14 tujuan + halaman Aktivitas memakai kontrol nyata Task 3.
+for (const label of [
+  'Unduh Checklist P3-STE', 'Rename PDF', 'Editor Dokumen', 'Editor Core Serat Optik',
+  'Cek Kelengkapan Aset', 'Proses Timemark', 'Editor Posisi Tanggal per File',
+  'Editor Tanggal Per Foto', 'Jadwal Pekerjaan', 'Export Data Checklist',
+  'Data Pegawai', 'Aktivitas', 'Pengaturan', 'Tentang & Pembaruan',
+]) assert(header.includes(`'${label}'`), `label navigasi hilang: ${label}`);
+const panels = read('components/WorkspacePanels.jsx');
+assert(app.includes('onCancelDownloader={handleCancelDownloader}'));
+assert(app.includes('onCancelTimemark={handleCancelTimemark}'));
+assert(app.includes('onPause={handlePause}'));
+assert(app.includes('onResume={handleResume}'));
+assert(app.includes('onCancel={handleCancel}'));
+assert(app.includes('downloaderRef.current.cancel()'), 'Aktivitas memakai jalur batal Downloader bersama');
+assert(app.includes('timemarkRef.current.cancelTimemark()'), 'Aktivitas memakai jalur batal Timemark bersama');
+assert(downloader.includes('useImperativeHandle') && downloader.includes('cancelDownloadSession'));
+assert(downloader.includes("fetch('/api/p3ste/cancel'"), 'downloader harus tetap membatalkan unduhannya');
+assert(timemark.includes("fetch('/api/timemark/cancel'"), 'Timemark harus tetap membatalkan prosesnya sendiri');
+assert(timemark.includes('statusEpochRef') && timemark.includes('suppressRunningRef'), 'status Timemark usang harus diabaikan sesudah batal');
+assert(panels.includes("onCancelDownloader") && panels.includes("onCancelTimemark"));
+assert(panels.includes('Jeda Proses') && panels.includes('Lanjutkan Proses') && panels.includes('Batalkan Rename'));
 
 // Panel tersembunyi tidak memindai saat mount awal maupun pindah tab.
 assert(timemark.includes("isActive={isActive && activeSubTab === 'gallery'}"));

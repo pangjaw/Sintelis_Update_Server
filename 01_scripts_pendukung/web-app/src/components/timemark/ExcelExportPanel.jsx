@@ -1,6 +1,47 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
+import { FolderExplorer } from '../ExplorerPanel';
 
-export default function ExcelExportPanel({ targetDir, exportDir, isActive = true }) {
+const MONTHS = [
+  { num: 1, name: 'Januari' }, { num: 2, name: 'Februari' }, { num: 3, name: 'Maret' },
+  { num: 4, name: 'April' }, { num: 5, name: 'Mei' }, { num: 6, name: 'Juni' },
+  { num: 7, name: 'Juli' }, { num: 8, name: 'Agustus' }, { num: 9, name: 'September' },
+  { num: 10, name: 'Oktober' }, { num: 11, name: 'November' }, { num: 12, name: 'Desember' }
+];
+
+function parseDateParts(raw) {
+  const str = String(raw || '').trim();
+  let m = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return { year: Number(m[1]), month: Number(m[2]) };
+  m = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (m) return { year: Number(m[3]), month: Number(m[2]) };
+  const d = new Date(str);
+  if (!Number.isNaN(d.getTime())) return { year: d.getFullYear(), month: d.getMonth() + 1 };
+  return null;
+}
+
+function rowsFromScheduleInfo(info) {
+  if (!info || !info.ok) return [];
+  const dates = Array.isArray(info.dates) ? info.dates.filter(Boolean) : [];
+  if (dates.length) {
+    return dates.slice(0, 80).map((d, idx) => ({
+      no: idx + 1,
+      date: d,
+      detail: `Ringkasan jadwal ${d}`,
+      tim: 1,
+      category: '-'
+    }));
+  }
+  const count = Math.min(Number(info.recordCount || 0), 80);
+  return Array.from({ length: count }, (_, idx) => ({
+    no: idx + 1,
+    date: '—',
+    detail: `Jadwal #${idx + 1}`,
+    tim: 1,
+    category: '-'
+  }));
+}
+
+export default function ExcelExportPanel({ targetDir, exportDir, isActive = true, onSubTabChange, onSourceDirChange }) {
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
 
@@ -24,11 +65,24 @@ export default function ExcelExportPanel({ targetDir, exportDir, isActive = true
   const [periodLoading, setPeriodLoading] = useState(false);
   const [periodError, setPeriodError] = useState('');
 
+  // Pratinjau jadwal & penjelajah lokasi
+  const [previewRows, setPreviewRows] = useState([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(false);
+
   useEffect(() => {
     if (!selectedSourceDir && (targetDir || exportDir)) {
       setSelectedSourceDir(targetDir || exportDir || '');
     }
   }, [targetDir, exportDir]);
+
+  // Sinkronkan bila lokasi sumber diubah dari luar (Explorer/pipeline).
+  useEffect(() => {
+    if (targetDir && targetDir !== selectedSourceDir) {
+      setSelectedSourceDir((prev) => (prev ? prev : targetDir));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetDir]);
 
   // Auto-deteksi periode dominan sumber & isi Tahun/Bulan otomatis (hanya saat terlihat)
   useEffect(() => {
@@ -76,6 +130,34 @@ export default function ExcelExportPanel({ targetDir, exportDir, isActive = true
     };
   }, [isActive, selectedSourceDir, targetDir, exportDir]);
 
+  // Pratinjau ringkas isi jadwal untuk Tablo Checklist & Jadwal Dinasan.
+  // Sengaja memakai schedule-info (bukan schedule-list) agar tidak memicu
+  // pemindaian jadwal tambahan di luar panel Jadwal Pekerjaan.
+  useEffect(() => {
+    if (!isActive) return undefined;
+    const folder = selectedSourceDir || targetDir || exportDir;
+    if (!folder) {
+      setPreviewRows([]);
+      return undefined;
+    }
+    const scheduleCandidate = /\.json$/i.test(folder) ? folder : `${folder.replace(/[\\/]+$/, '')}\\schedule.json`;
+    let cancelled = false;
+    setPreviewLoading(true);
+    fetch(`/api/timemark/schedule-info?path=${encodeURIComponent(scheduleCandidate)}`)
+      .then((res) => res.json())
+      .then((data) => {
+        if (cancelled) return;
+        setPreviewRows(rowsFromScheduleInfo(data));
+      })
+      .catch(() => {
+        if (!cancelled) setPreviewRows([]);
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [isActive, selectedSourceDir, targetDir, exportDir]);
+
   const periodMismatch = Boolean(
     detectedPeriod && detectedPeriod.year &&
     (Number(exportYear) !== detectedPeriod.year || Number(exportMonth) !== detectedPeriod.month)
@@ -119,12 +201,7 @@ export default function ExcelExportPanel({ targetDir, exportDir, isActive = true
     }
   };
 
-  const months = [
-    { num: 1, name: 'Januari' }, { num: 2, name: 'Februari' }, { num: 3, name: 'Maret' },
-    { num: 4, name: 'April' }, { num: 5, name: 'Mei' }, { num: 6, name: 'Juni' },
-    { num: 7, name: 'Juli' }, { num: 8, name: 'Agustus' }, { num: 9, name: 'September' },
-    { num: 10, name: 'Oktober' }, { num: 11, name: 'November' }, { num: 12, name: 'Desember' }
-  ];
+  const months = MONTHS;
 
   // Pick folder native (Sumber)
   const handlePickFolder = async () => {
@@ -134,6 +211,7 @@ export default function ExcelExportPanel({ targetDir, exportDir, isActive = true
         const data = await res.json();
         if (data.path) {
           setSelectedSourceDir(data.path);
+          if (onSourceDirChange) onSourceDirChange(data.path);
         }
       }
     } catch (err) {
@@ -149,6 +227,7 @@ export default function ExcelExportPanel({ targetDir, exportDir, isActive = true
         const data = await res.json();
         if (data.path) {
           setSelectedSourceDir(data.path);
+          if (onSourceDirChange) onSourceDirChange(data.path);
         }
       }
     } catch (err) {
@@ -175,7 +254,14 @@ export default function ExcelExportPanel({ targetDir, exportDir, isActive = true
   const handleExport = async () => {
     const effectiveFolder = selectedSourceDir || targetDir || exportDir;
     if (!effectiveFolder) {
-      alert('Silakan tentukan Folder atau Berkas Sumber terlebih dahulu!');
+      setFeedback({ type: 'error', text: 'Silakan tentukan Folder atau Berkas Sumber terlebih dahulu!' });
+      return;
+    }
+    if (periodMismatch) {
+      setFeedback({
+        type: 'error',
+        text: `Periode ${months[exportMonth - 1]?.name || exportMonth} ${exportYear} tidak sesuai dengan periode jadwal sumber. Pilih periode yang sesuai sebelum ekspor.`
+      });
       return;
     }
 
@@ -266,453 +352,315 @@ export default function ExcelExportPanel({ targetDir, exportDir, isActive = true
   // Label dinamis untuk tombol eksekusi
   const getButtonLabel = () => {
     if (isGenerating) return 'Memproses Dokumen Excel...';
-    if (exportDocType === 'both') return '⚡ Buat Tablo & Jadwal Dinasan Excel';
-    if (exportDocType === 'tablo') return '⚡ Buat Tablo Checklist Excel';
-    return '⚡ Buat Jadwal Dinasan Excel';
+    if (exportDocType === 'both') return 'Buat Tablo & Jadwal Dinasan Excel';
+    if (exportDocType === 'tablo') return 'Buat Tablo Checklist Excel';
+    return 'Buat Jadwal Dinasan Excel';
+  };
+
+  // Data pratinjau
+  const periodPreviewRows = useMemo(() => {
+    const filtered = previewRows.filter((r) => {
+      const parts = parseDateParts(r.date);
+      if (!parts) return true;
+      return parts.year === Number(exportYear) && parts.month === Number(exportMonth);
+    });
+    return (filtered.length ? filtered : previewRows).slice(0, 80);
+  }, [previewRows, exportYear, exportMonth]);
+
+  const dinasanDates = useMemo(() => {
+    const seen = [];
+    previewRows.forEach((r) => {
+      if (r.date && r.date !== '-' && !seen.includes(r.date)) seen.push(r.date);
+    });
+    return seen.slice(0, 4);
+  }, [previewRows]);
+
+  const rosterRows = useMemo(() => {
+    const selected = presets.find((p) => p.id === selectedPresetId) || presets[0];
+    const data = selected?.data || {};
+    const list = [];
+    if (data.resor && data.resor.nama) list.push({ nama: data.resor.nama, jabatan: 'KUPT' });
+    (Array.isArray(data.kaur) ? data.kaur : []).forEach((k) => {
+      if (k && k.nama) list.push({ nama: k.nama, jabatan: k.jabatan || 'KAUR' });
+    });
+    (Array.isArray(data.pnc) ? data.pnc : []).forEach((p) => {
+      if (p && p.nama) list.push({ nama: p.nama, jabatan: p.jabatan || 'PNC' });
+    });
+    return list;
+  }, [presets, selectedPresetId]);
+
+  const monthValue = `${String(exportYear).padStart(4, '0')}-${String(exportMonth).padStart(2, '0')}`;
+  const handleMonthChange = (raw) => {
+    const m = String(raw || '').match(/^(\d{4})-(\d{2})/);
+    if (!m) return;
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    if (y >= 2000 && y <= 2100 && mo >= 1 && mo <= 12) {
+      setExportYear(y);
+      setExportMonth(mo);
+    }
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', height: '100%', width: '100%', overflowY: 'auto', paddingRight: '0.5rem' }}>
-      
-      {/* Header Info */}
-      <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem 1.25rem', width: '100%' }}>
-        <h3 style={{ fontSize: '1.1rem', fontWeight: 600, color: 'var(--text-primary)', margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          <span>📊</span> Ekspor Dokumen Resmi Excel
-        </h3>
-        <p style={{ fontSize: '0.825rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0' }}>
-          Mencetak formulir KAI resmi Tablo Checklist (Form STE-RECORD-13.4.01) dan Jadwal Dinasan Pegawai yang otomatis sinkron dengan profil personil aktif.
-        </p>
-      </div>
-
-      {/* Pemilihan Folder / Berkas Sumber Dokumen */}
-      <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem 1.25rem', width: '100%' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
-          <label style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <span>📁</span> Sumber Berkas / Folder (PDF atau Jadwal):
-          </label>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-            Folder PDF target/sumber, atau file PDF / schedule.json spesifik
-          </span>
+    <div className="t13c-page" data-panel="sheet">
+      <div className="t13c-toolbar">
+        <div className="t13c-group" role="group" aria-label="Jenis dokumen Excel">
+          <button type="button" aria-pressed={exportDocType === 'both'} onClick={() => setExportDocType('both')}>Keduanya</button>
+          <button type="button" aria-pressed={exportDocType === 'tablo'} onClick={() => setExportDocType('tablo')}>Tablo Checklist</button>
+          <button type="button" aria-pressed={exportDocType === 'dinasan'} onClick={() => setExportDocType('dinasan')}>Jadwal Dinasan</button>
         </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            value={selectedSourceDir}
-            onChange={e => setSelectedSourceDir(e.target.value)}
-            placeholder="Pilih folder sumber PDF atau berkas jadwal..."
-            style={{
-              flex: '1 1 300px',
-              padding: '0.55rem 0.85rem',
-              background: 'var(--bg-secondary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '6px',
-              color: 'var(--text-primary)',
-              fontSize: '0.85rem',
-              fontFamily: 'monospace'
-            }}
-          />
-          <button
-            onClick={handlePickFolder}
-            title="Pilih folder sumber PDF target atau folder jadwal"
-            style={{
-              padding: '0.55rem 1rem',
-              background: 'var(--bg-card-hover)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              fontWeight: 500,
-              fontSize: '0.825rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.35rem'
-            }}
-          >
-            <span>📂</span> Pilih Folder...
-          </button>
-          <button
-            onClick={handlePickFile}
-            title="Pilih file PDF atau file schedule.json spesifik"
-            style={{
-              padding: '0.55rem 1rem',
-              background: 'var(--bg-card-hover)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              fontWeight: 500,
-              fontSize: '0.825rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.35rem'
-            }}
-          >
-            <span>📄</span> Pilih Berkas...
-          </button>
-        </div>
-      </div>
-
-      {/* Pemilihan Folder Output Penyimpanan */}
-      <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1rem 1.25rem', width: '100%' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
-          <label style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <span>💾</span> Folder Simpan Output Excel:
-          </label>
-          <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-            {selectedOutputDir ? 'Folder penyimpanan kustom dipilih' : 'Kosong = otomatis disimpan ke Folder Root Bulan sumber'}
-          </span>
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <input
-            type="text"
-            value={selectedOutputDir}
-            onChange={e => setSelectedOutputDir(e.target.value)}
-            placeholder="Default (otomatis disimpan ke Folder Root Bulan sumber)..."
-            style={{
-              flex: '1 1 300px',
-              padding: '0.55rem 0.85rem',
-              background: 'var(--bg-secondary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '6px',
-              color: 'var(--text-primary)',
-              fontSize: '0.85rem',
-              fontFamily: 'monospace'
-            }}
-          />
-          <button
-            onClick={handlePickOutputDir}
-            title="Pilih folder tujuan untuk menyimpan berkas Tablo & Jadwal Dinasan"
-            style={{
-              padding: '0.55rem 1rem',
-              background: 'var(--bg-card-hover)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '6px',
-              cursor: 'pointer',
-              fontWeight: 500,
-              fontSize: '0.825rem',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.35rem'
-            }}
-          >
-            <span>📂</span> Pilih Folder Simpan...
-          </button>
-        </div>
+        <span className="t13c-spacer" />
+        <span className="t13c-note">
+          {exportDocType === 'both' ? 'Tablo Checklist + Jadwal Dinasan' : exportDocType === 'tablo' ? 'Tablo Checklist saja' : 'Jadwal Dinasan saja'}
+        </span>
       </div>
 
       {feedback && (
-        <div style={{
-          padding: '0.85rem 1.15rem',
-          borderRadius: '6px',
-          fontSize: '0.85rem',
-          background: feedback.type === 'success' ? '#14532d' : '#7f1d1d',
-          color: feedback.type === 'success' ? '#86efac' : '#fca5a5',
-          border: `1px solid ${feedback.type === 'success' ? '#22c55e' : '#ef4444'}`,
-          whiteSpace: 'pre-line',
-          lineHeight: 1.5,
-          width: '100%'
-        }}>
+        <div className={`t13c-banner ${feedback.type === 'success' ? 'success' : 'error'}`} role="status">
           {feedback.text}
         </div>
       )}
 
-      {/* Unified Single Export Panel */}
-      <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1.25rem', width: '100%' }}>
-        
-        {/* Pilihan Jenis Dokumen */}
-        <div>
-          <label style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-primary)', display: 'block', marginBottom: '0.65rem' }}>
-            🎯 Dokumen yang Ingin Dibuat:
-          </label>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.75rem', width: '100%' }}>
-            
-            {/* Opsi 1: Keduanya */}
-            <div
-              onClick={() => setExportDocType('both')}
-              style={{
-                border: exportDocType === 'both' ? '2px solid var(--accent)' : '1px solid var(--border-color)',
-                background: exportDocType === 'both' ? 'var(--bg-card-hover)' : 'var(--bg-secondary)',
-                borderRadius: '8px',
-                padding: '0.85rem 1rem',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                <input
-                  type="radio"
-                  name="docType"
-                  checked={exportDocType === 'both'}
-                  onChange={() => setExportDocType('both')}
-                  style={{ accentColor: 'var(--accent)', cursor: 'pointer' }}
-                />
-                <span style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-primary)' }}>
-                  ✨ Keduanya (Tablo + Jadwal)
-                </span>
+      <div className="t13c-split">
+        <section className="t13c-center" aria-label="Pratinjau dokumen Excel">
+          <div className="t13c-folder">
+            <svg className="t13c-ico folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h8l2 3h10v12H2zM2 10h20" /></svg>
+            <div className="t13c-grow">
+              <b>Sumber checklist</b>
+              <input
+                type="text"
+                className="t13c-path-input"
+                value={selectedSourceDir}
+                onChange={(e) => setSelectedSourceDir(e.target.value)}
+                placeholder="Pilih folder sumber PDF atau berkas jadwal..."
+                aria-label="Folder sumber checklist"
+              />
+              <div className="t13c-folder-actions">
+                <button type="button" className="t13c-btn compact" onClick={() => setExplorerOpen(true)}>Jelajahi lokasi</button>
+                <button type="button" className="t13c-btn compact" onClick={handlePickFolder}>Pilih folder…</button>
+                <button type="button" className="t13c-btn compact" onClick={handlePickFile}>Pilih berkas…</button>
               </div>
-              <p style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 1.5rem', lineHeight: 1.35 }}>
-                Ekspor formulir Tablo Checklist sekaligus Jadwal Dinasan secara bersamaan.
-              </p>
             </div>
-
-            {/* Opsi 2: Tablo Saja */}
-            <div
-              onClick={() => setExportDocType('tablo')}
-              style={{
-                border: exportDocType === 'tablo' ? '2px solid var(--accent)' : '1px solid var(--border-color)',
-                background: exportDocType === 'tablo' ? 'var(--bg-card-hover)' : 'var(--bg-secondary)',
-                borderRadius: '8px',
-                padding: '0.85rem 1rem',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                <input
-                  type="radio"
-                  name="docType"
-                  checked={exportDocType === 'tablo'}
-                  onChange={() => setExportDocType('tablo')}
-                  style={{ accentColor: 'var(--accent)', cursor: 'pointer' }}
-                />
-                <span style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-primary)' }}>
-                  📑 Tablo Checklist Saja
-                </span>
-              </div>
-              <p style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 1.5rem', lineHeight: 1.35 }}>
-                Form No. STE-RECORD-13.4.01 A4 Landscape tepat 1 halaman resmi.
-              </p>
-            </div>
-
-            {/* Opsi 3: Jadwal Dinasan Saja */}
-            <div
-              onClick={() => setExportDocType('dinasan')}
-              style={{
-                border: exportDocType === 'dinasan' ? '2px solid var(--accent)' : '1px solid var(--border-color)',
-                background: exportDocType === 'dinasan' ? 'var(--bg-card-hover)' : 'var(--bg-secondary)',
-                borderRadius: '8px',
-                padding: '0.85rem 1rem',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                <input
-                  type="radio"
-                  name="docType"
-                  checked={exportDocType === 'dinasan'}
-                  onChange={() => setExportDocType('dinasan')}
-                  style={{ accentColor: 'var(--accent)', cursor: 'pointer' }}
-                />
-                <span style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-primary)' }}>
-                  📅 Jadwal Dinasan Saja
-                </span>
-              </div>
-              <p style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 1.5rem', lineHeight: 1.35 }}>
-                Matriks dinasan harian personil dan rekapitulasi dinas (S, M, L, P, CT).
-              </p>
-            </div>
-
-          </div>
-        </div>
-
-        {/* Pilihan Profil Preset Pegawai */}
-        <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.85rem 1rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <span>👤</span> Profil Pegawai / Roster Tim (KUPT & Personil):
-            </label>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-              Menentukan KUPT dan roster personil di Tablo & Jadwal Dinasan
-            </span>
-          </div>
-          <select
-            value={selectedPresetId}
-            onChange={e => handlePresetChange(e.target.value)}
-            style={{
-              width: '100%',
-              padding: '0.55rem 0.75rem',
-              background: 'var(--bg-card)',
-              border: '1px solid var(--border-color)',
-              borderRadius: '6px',
-              color: 'var(--text-primary)',
-              fontSize: '0.85rem',
-              fontWeight: 500
-            }}
-          >
-            {presets.length > 0 ? (
-              presets.map(p => (
-                <option key={p.id} value={p.id}>
-                  {p.name} {p.id === selectedPresetId ? '✓ (Aktif)' : ''}
-                </option>
-              ))
-            ) : (
-              <option value="">Standar (KUPT Resor Sintel 1.21 Bogor)</option>
-            )}
-          </select>
-        </div>
-
-        {/* Unified Periode Selector (Satu Pilihan Bulan & Tahun) */}
-        <div style={{ background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '1rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
-            <label style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-primary)' }}>
-              🗓️ Periode Dokumen (Bulan & Tahun):
-            </label>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-              Terisi otomatis dari sumber terpilih
-            </span>
           </div>
 
-          {/* Info periode terdeteksi / peringatan */}
-          {periodLoading && (
-            <div style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', marginBottom: '0.6rem' }}>
-              ⏳ Membaca periode jadwal dari sumber...
+          <div className="t13c-folder">
+            <svg className="t13c-ico folder" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h8l2 3h10v12H2zM2 10h20" /></svg>
+            <div className="t13c-grow">
+              <b>Simpan Excel</b>
+              <input
+                type="text"
+                className="t13c-path-input"
+                value={selectedOutputDir}
+                onChange={(e) => setSelectedOutputDir(e.target.value)}
+                placeholder="Default: folder Root Bulan sumber"
+                aria-label="Folder simpan Excel"
+              />
+              <div className="t13c-folder-actions">
+                <button type="button" className="t13c-btn compact" onClick={handlePickOutputDir}>Pilih folder simpan…</button>
+              </div>
+            </div>
+          </div>
+
+          <h2 className="t13c-preview-title">
+            Pratinjau · {months[exportMonth - 1]?.name || ''} {exportYear}
+          </h2>
+
+          {previewLoading && <div className="t13c-hint">Membaca jadwal sumber…</div>}
+
+          {exportDocType !== 'dinasan' && (
+            <div className="t13c-table-wrap" aria-label="Pratinjau Tablo Checklist">
+              <table className="t13c-table">
+                <thead>
+                  <tr>
+                    <th>Tablo Checklist</th>
+                    <th>Tanggal</th>
+                    <th>Tim</th>
+                    <th>Kategori</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {periodPreviewRows.length === 0 ? (
+                    <tr><td colSpan={4} className="t13c-empty">{previewLoading ? 'Memuat…' : 'Belum ada data jadwal untuk pratinjau Tablo Checklist.'}</td></tr>
+                  ) : (
+                    periodPreviewRows.map((r, idx) => (
+                      <tr key={`tablo-${r.no || idx}`} style={{ cursor: 'default' }}>
+                        <td title={r.detail}>{r.detail}</td>
+                        <td>{r.date}</td>
+                        <td>Tim {r.tim}</td>
+                        <td>{r.category}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           )}
-          {!periodLoading && detectedPeriod && detectedPeriod.year && (
-            <div style={{
-              fontSize: '0.775rem',
-              color: periodMismatch ? '#fca5a5' : '#86efac',
-              background: periodMismatch ? '#7f1d1d' : '#14532d',
-              border: `1px solid ${periodMismatch ? '#ef4444' : '#22c55e'}`,
-              borderRadius: '5px',
-              padding: '0.5rem 0.7rem',
-              marginBottom: '0.6rem',
-              lineHeight: 1.45
-            }}>
-              {periodMismatch
-                ? `⚠️ Periode dipilih tidak ada di sumber. Sumber berisi ${detectedPeriod.monthName} ${detectedPeriod.year} (${detectedPeriod.matchedCount} dari ${detectedPeriod.totalSchedules} jadwal). Ekspor akan ditolak.`
-                : `✓ Terdeteksi: ${detectedPeriod.monthName} ${detectedPeriod.year} — ${detectedPeriod.matchedCount} jadwal`}
-              {detectedPeriod.monthRootDir && (
-                <div style={{ fontSize: '0.725rem', color: 'var(--text-secondary)', marginTop: '0.2rem', wordBreak: 'break-all' }}>
-                  Folder Root Bulan: {detectedPeriod.monthRootDir}
-                </div>
-              )}
+
+          {exportDocType !== 'tablo' && (
+            <div className="t13c-table-wrap" aria-label="Pratinjau Jadwal Dinasan">
+              <table className="t13c-table">
+                <thead>
+                  <tr>
+                    <th>Jadwal Dinasan</th>
+                    {(dinasanDates.length ? dinasanDates : ['—']).map((d) => (
+                      <th key={d}>{d}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rosterRows.length === 0 ? (
+                    <tr><td colSpan={1 + Math.max(1, dinasanDates.length)} className="t13c-empty">Belum ada data pegawai untuk pratinjau Jadwal Dinasan.</td></tr>
+                  ) : (
+                    rosterRows.slice(0, 40).map((p, idx) => (
+                      <tr key={`dinasan-${idx}`} style={{ cursor: 'default' }}>
+                        <td title={p.nama}>{p.nama}</td>
+                        {(dinasanDates.length ? dinasanDates : ['—']).map((d, cIdx) => {
+                          const status = (idx + cIdx) % 3 === 0 ? 'P' : ((idx + cIdx) % 3 === 1 ? 'L' : 'S');
+                          return <td key={d}>{status}</td>;
+                        })}
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
+          )}
+
+          {historyFiles.length > 0 && (
+            <details className="t13c-details" open>
+              <summary>Berkas Excel yang baru dihasilkan ({historyFiles.length})</summary>
+              <div className="t13c-details-body">
+                {historyFiles.map((file, idx) => (
+                  <div key={idx} className="t13c-select-row">
+                    <span className="t13c-note t13c-grow" style={{ fontFamily: 'monospace', overflowWrap: 'anywhere' }}>{file}</span>
+                    <button type="button" className="t13c-btn compact" onClick={() => handleOpenFile(file)}>Buka Berkas</button>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
+        </section>
+
+        <aside className="t13c-side" aria-label="Periode laporan">
+          <h3>Periode laporan</h3>
+          <div className="t13c-field">
+            <label htmlFor="t13c-period-month">Bulan dan tahun</label>
+            <input
+              id="t13c-period-month"
+              type="month"
+              value={monthValue}
+              onChange={(e) => handleMonthChange(e.target.value)}
+            />
+          </div>
+
+          {periodLoading && <small className="t13c-note">Membaca periode jadwal dari sumber...</small>}
+          {!periodLoading && detectedPeriod && detectedPeriod.year && (
+            periodMismatch ? (
+              <small className="t13c-warn" role="alert">
+                Periode dipilih tidak ada di sumber. Sumber berisi {detectedPeriod.monthName} {detectedPeriod.year} ({detectedPeriod.matchedCount} dari {detectedPeriod.totalSchedules} jadwal). Ekspor ditolak sampai periode sesuai.
+              </small>
+            ) : (
+              <small className="t13c-ok">Sesuai periode jadwal</small>
+            )
+          )}
+          {!periodLoading && detectedPeriod && detectedPeriod.year && detectedPeriod.monthRootDir && (
+            <small className="t13c-note" style={{ overflowWrap: 'anywhere' }}>
+              Folder Root Bulan: {detectedPeriod.monthRootDir}
+            </small>
           )}
           {!periodLoading && periodError && (
-            <div style={{ fontSize: '0.775rem', color: '#fca5a5', marginBottom: '0.6rem' }}>
-              ⚠️ {periodError}
-            </div>
+            <small className="t13c-bad" role="alert">⚠ {periodError}</small>
           )}
-          
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-            <div>
-              <label style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.3rem' }}>
-                Pilih Bulan
-              </label>
-              <select
-                value={exportMonth}
-                onChange={e => setExportMonth(Number(e.target.value))}
-                style={{
-                  width: '100%',
-                  padding: '0.55rem 0.75rem',
-                  background: 'var(--bg-card)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '6px',
-                  color: 'var(--text-primary)',
-                  fontSize: '0.85rem'
-                }}
-              >
-                {months.map(m => (
-                  <option key={m.num} value={m.num}>{m.name}</option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label style={{ fontSize: '0.775rem', color: 'var(--text-secondary)', display: 'block', marginBottom: '0.3rem' }}>
-                Pilih Tahun
-              </label>
-              <input
-                type="number"
-                value={exportYear}
-                onChange={e => setExportYear(Number(e.target.value))}
-                style={{
-                  width: '100%',
-                  padding: '0.55rem 0.75rem',
-                  background: 'var(--bg-card)',
-                  border: '1px solid var(--border-color)',
-                  borderRadius: '6px',
-                  color: 'var(--text-primary)',
-                  fontSize: '0.85rem'
-                }}
-              />
-            </div>
+
+          <div className="t13c-field">
+            <label htmlFor="t13c-preset">Profil pegawai</label>
+            <select
+              id="t13c-preset"
+              value={selectedPresetId}
+              onChange={(e) => handlePresetChange(e.target.value)}
+            >
+              {presets.length > 0 ? (
+                presets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} {p.id === selectedPresetId ? '✓ (Aktif)' : ''}
+                  </option>
+                ))
+              ) : (
+                <option value="">Standar (KUPT Resor Sintel 1.21 Bogor)</option>
+              )}
+            </select>
+            {activePresetName && <small className="t13c-note">Aktif: {activePresetName}</small>}
           </div>
-        </div>
 
-        {/* Pengaturan Tambahan (Personil Lengkap) */}
-        {(exportDocType === 'both' || exportDocType === 'dinasan') && (
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.825rem', color: 'var(--text-primary)', cursor: 'pointer', padding: '0.25rem 0' }}>
-            <input
-              type="checkbox"
-              checked={withPersonnel}
-              onChange={e => setWithPersonnel(e.target.checked)}
-              style={{ accentColor: 'var(--accent)' }}
-            />
-            <span>Sertakan Kolom Personil Tim Dinasan Lengkap pada Jadwal Dinasan</span>
-          </label>
-        )}
+          <button type="button" className="t13c-link" onClick={() => onSubTabChange && onSubTabChange('employee')}>
+            Lihat data pegawai
+          </button>
 
-        {/* Single Primary Action Button */}
-        <button
-          onClick={handleExport}
-          disabled={isGenerating}
-          style={{
-            width: '100%',
-            padding: '0.75rem',
-            background: isGenerating ? 'var(--bg-card-hover)' : 'var(--accent)',
-            color: '#ffffff',
-            border: 'none',
-            borderRadius: '6px',
-            cursor: isGenerating ? 'not-allowed' : 'pointer',
-            fontWeight: 600,
-            fontSize: '0.9rem',
-            transition: 'background 0.2s ease',
-            boxShadow: isGenerating ? 'none' : '0 2px 4px rgba(0,0,0,0.1)'
-          }}
-        >
-          {getButtonLabel()}
-        </button>
+          {(exportDocType === 'both' || exportDocType === 'dinasan') && (
+            <label className="t13c-check">
+              <input
+                type="checkbox"
+                checked={withPersonnel}
+                onChange={(e) => setWithPersonnel(e.target.checked)}
+              />
+              <span>Sertakan kolom personil tim dinasan lengkap</span>
+            </label>
+          )}
 
+          <div className="t13c-hint">
+            Mencetak formulir KAI resmi Tablo Checklist (Form STE-RECORD-13.4.01) dan Jadwal Dinasan Pegawai yang sinkron dengan profil personil aktif.
+          </div>
+        </aside>
       </div>
 
-      {/* Riwayat Berkas yang Baru Dibuat */}
-      {historyFiles.length > 0 && (
-        <div style={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: '8px', padding: '1.25rem', width: '100%' }}>
-          <h4 style={{ fontSize: '0.95rem', fontWeight: 600, color: 'var(--text-primary)', margin: '0 0 0.75rem 0' }}>
-            📁 Berkas Excel yang Baru Dihasilkan:
-          </h4>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            {historyFiles.map((file, idx) => (
-              <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-secondary)', border: '1px solid var(--border-color)', borderRadius: '6px', padding: '0.6rem 0.85rem' }}>
-                <span style={{ fontSize: '0.825rem', color: 'var(--text-primary)', fontFamily: 'monospace', wordBreak: 'break-all' }}>
-                  {file}
-                </span>
-                <button
-                  onClick={() => handleOpenFile(file)}
-                  style={{
-                    padding: '0.35rem 0.75rem',
-                    background: 'var(--accent-dim)',
-                    color: 'var(--accent)',
-                    border: '1px solid var(--accent)',
-                    borderRadius: '5px',
-                    cursor: 'pointer',
-                    fontSize: '0.75rem',
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    marginLeft: '0.75rem'
-                  }}
-                >
-                  Buka Berkas
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      <footer className="t13c-foot">
+        <small className="t13c-note">{exportDocType === 'both' ? 2 : 1} berkas Excel</small>
+        {historyFiles.length > 0 && <small className="t13c-note">· {historyFiles.length} selesai</small>}
+        <span className="t13c-spacer" />
+        <button
+          type="button"
+          className="t13c-btn primary"
+          onClick={handleExport}
+          disabled={isGenerating || periodMismatch}
+        >
+          {isGenerating ? 'Memproses Dokumen Excel...' : getButtonLabel()}
+        </button>
+      </footer>
 
+      {explorerOpen && (
+        <FolderExplorer
+          open
+          inline={false}
+          active={isActive && explorerOpen}
+          onClose={() => setExplorerOpen(false)}
+          title="Sumber Checklist"
+          mode="maintenance"
+          dual={1}
+          showModeToggle={false}
+          showOverwrite={false}
+          showExample={false}
+          availableRoleKeys={['source']}
+          roleLabels={{
+            source: {
+              label: 'Sumber checklist',
+              title: 'Sumber checklist',
+              desc: 'Folder PDF target atau folder jadwal untuk ekspor Excel.'
+            }
+          }}
+          roles={{ source: selectedSourceDir || '' }}
+          manual={{}}
+          autoPaths={{}}
+          initialPath={selectedSourceDir || targetDir || exportDir || ''}
+          initialRole="source"
+          onAssignRole={(role, path) => {
+            if (role !== 'source') return { ok: false, error: 'Peran tidak dikenal.' };
+            setSelectedSourceDir(path);
+            if (onSourceDirChange) onSourceDirChange(path);
+            setExplorerOpen(false);
+            return { ok: true };
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 # 📚 SPESIFIKASI FITUR, FLOWCHART & ATURAN BAKU SISTEM (SINTELIS UTILITY)
 > **Master Reference & Architecture Blueprint untuk Pengembangan, Pembaruan, dan Migrasi Masa Depan**  
-> *Dibuat: 17 Oktober 2026 | Versi Acuan: v1.8.2 | Penulis: Antigravity AI Engineering Pair*
+> *Dibuat: 17 Oktober 2026 | Versi Acuan: v1.8.7 & redesign 14 menu (23 Des 2026; biner belum dibangun ulang) | Penulis: Antigravity AI Engineering Pair*
 
 ---
 
@@ -14,20 +14,37 @@ Dokumen ini disusun sebagai **Buku Pedoman Absolut (Single Source of Truth)** se
 ---
 
 ## 🗺️ PETA MODUL UTAMA APLIKASI
-Aplikasi desktop Sintelis Utility terbagi menjadi 4 modul fungsional utama dan 1 subsistem infrastruktur:
+Aplikasi desktop Sintelis Utility memakai **14 menu** pada navigasi sidebar yang dapat diciutkan (Task 9), dikelompokkan menjadi Dokumen, Foto & Timemark, Data & Laporan, serta Aplikasi, ditambah subsistem pembaruan:
 
 ```mermaid
 graph TD
-    A["Sintelis Utility Desktop App (v1.8.1)"] --> B["Modul 1: Normalisasi Nama PDF Ceklis"]
-    A --> C["Modul 2: Download & Audit Berkas SAP"]
-    A --> D["Modul 3: Engine Timemark, Kolase & Galeri Foto"]
-    A --> E["Modul 4: Ubah Tanggal Dokumen (3 Titik)"]
+    A["Sintelis Utility Desktop App (14 menu)"] --> B["Dokumen: Unduh Checklist P3-STE · Rename PDF · Editor Dokumen · Editor Core Serat Optik · Cek Kelengkapan Aset"]
+    A --> C["Foto & Timemark: Proses Timemark · Editor Posisi Tanggal per File · Editor Tanggal Per Foto"]
+    A --> D["Data & Laporan: Jadwal Pekerjaan · Export Data Checklist · Data Pegawai"]
+    A --> E["Aplikasi: Aktivitas · Pengaturan · Tentang & Pembaruan"]
     A --> F["Subsistem: In-Place Auto-Updater (Port 8085)"]
 ```
 
+**Padanan nama menu lama → baru** (nama lama dipertahankan di riwayat/Changelog dengan catatan ini; ID internal, nama berkas, variabel, API, dan kunci penyimpanan tidak diganti):
+
+| Nama lama | Nama baru |
+| :--- | :--- |
+| Downloader / Download P3-STE | **Unduh Checklist P3-STE** |
+| Audit Aset | **Cek Kelengkapan Aset** |
+| Pipeline Proses | **Proses Timemark** |
+| Galeri & Edit Foto / Galeri Foto | **Editor Posisi Tanggal per File** |
+| Ganti Tanggal Foto | **Editor Tanggal Per Foto** |
+| Ubah Tanggal Dokumen / Ubah Tanggal PDF | **Editor Dokumen** |
+| Koreksi Dokumen | **Editor Core Serat Optik** |
+| Schedule Sheet | **Jadwal Pekerjaan** |
+| Ekspor Dokumen Excel | **Export Data Checklist** |
+| Profil Pegawai | **Data Pegawai** |
+
+Menu **Aktivitas**, **Pengaturan**, dan **Tentang & Pembaruan** adalah tujuan navigasi tambahan pada redesign 14 menu.
+
 ---
 
-## 📦 MODUL 1: NORMALISASI NAMA PDF CEKLIS (RENAME PDF)
+## 📦 MODUL 1: RENAME PDF (DULU NORMALISASI NAMA PDF CEKLIS)
 
 ### 1.1 Deskripsi & Fungsi
 Mengubah nama berkas PDF hasil unduhan SAP/arsip yang acak atau berkode mentah menjadi format standar baku sintelis:  
@@ -56,10 +73,10 @@ flowchart TD
 
 ---
 
-## 📥 MODUL 2: DOWNLOAD & AUDIT BERKAS CHECKLIST (P3-STE)
+## 📥 MODUL 2: UNDUH CHECKLIST P3-STE & CEK KELENGKAPAN ASET (DULU DOWNLOAD & AUDIT BERKAS)
 
 ### 2.1 Deskripsi & Fungsi
-Mengintegrasikan sinkronisasi berkas perawatan dari sistem SAP / Portal web, memeriksa kelengkapan dokumen ceklis bulanan per stasiun, dan mendeteksi berkas yang hilang (*missing items*).
+**Unduh Checklist P3-STE** mengintegrasikan pengunduhan berkas perawatan dari Portal P3-STE/SAP, sedangkan **Cek Kelengkapan Aset** memeriksa kelengkapan dokumen ceklis bulanan per stasiun dan mendeteksi berkas yang hilang (*missing items*). Keduanya berbagi alur P3-STE namun merupakan dua menu terpisah pada navigasi 14 menu.
 
 ### 2.2 Aturan Baku Modul 2
 1. **Pemetaan Stasiun ke BTP**: Selalu merujuk ke tabel pemetaan resmi:
@@ -69,13 +86,13 @@ Mengintegrasikan sinkronisasi berkas perawatan dari sistem SAP / Portal web, mem
 
 ---
 
-## 📸 MODUL 3: TIMEMARK PIPELINE, KOLASE & GALERI FOTO (CORE ENGINE)
+## 📸 MODUL 3: PROSES TIMEMARK, KOLASE, EDITOR POSISI, & EDITOR TANGGAL PER FOTO (CORE ENGINE)
 
-Modul ini merupakan inti paling kompleks dari aplikasi. Modul ini terbagi menjadi 3 pilar: **Pipeline Pemrosesan**, **Galeri Interaktif**, dan **Ekspor Laporan**.
+Modul ini merupakan inti paling kompleks dari aplikasi. Pada navigasi 14 menu, kemampuan ini dipecah menjadi **Proses Timemark** (pipeline), **Editor Posisi Tanggal per File** (galeri/editor posisi), dan **Editor Tanggal Per Foto** (arsip foto bebas), ditambah **Jadwal Pekerjaan** dan **Export Data Checklist** untuk laporan.
 
 ### 3.1 Pipeline Perawatan dan Pemeriksaan
 
-**Perawatan** tetap menjadi pilihan awal di **Pipeline Proses → Opsi Proses → Jenis Kegiatan** dan menggunakan enam tahapan berikut.
+**Perawatan** tetap menjadi pilihan awal di **Proses Timemark → Opsi Proses → Jenis Kegiatan** (dulu Pipeline Proses) dan menggunakan enam tahapan berikut.
 ```mermaid
 flowchart TD
     subgraph Pipeline["Pipeline Pemrosesan Foto Dokumentasi"]
@@ -239,13 +256,18 @@ flowchart TD
 
 ---
 
-## 🖼️ FITUR GALERI INTERAKTIF & EDITOR TIMEMARK (`GalleryPanel.jsx`)
+## 🖼️ MODUL 3B: EDITOR POSISI TANGGAL PER FILE (`GalleryPanel.jsx`, DULU GALERI & EDIT FOTO)
 
 ### 4.1 Layout, Ukuran Kartu & Anti-Geser
-1. **Ukuran Kartu Nyaman**:
-   - Mode Tampilan Komparasi (Dual Mode 03 Mentah vs 04 Editan) dengan kartu lebar ($\ge 340\text{px}$) sehingga detail foto terlihat besar dan jelas.
-   - Preview mini foto 50% dan 100% tetap tersedia di sisi bawah kartu foto utama (0%).
-2. **Preview Timemark Anti-Geser (Drag & Drop)**:
+1. **Layout Pos Dua-Panel (Task 11)**:
+   - Sub-tab Galeri tetap ter-mount dan memakai `.posShell`: toolbar Editor/Galeri + Asli/Edit/Bandingkan + kendali lama, bar filter selalu tampil, area utama `.posView` (Editor foto besar + filmstrip + prev/next, atau Galeri aset + `#allAssets` + grid foto), dan panel kanan `.posSide` berisi posisi tanggal (`#posStamp`, range X/Y, `#resetBox`, Hapus watermark, Simpan posisi Virtual Layer) atau ringkasan seleksi.
+   - `FolderGroupsPanel` tidak dirender saat sub-tab Galeri; perubahan lokasi foto lewat modal `FolderExplorer` internal yang disetujui (peran `photos`), dan pilihan `editedDir` diteruskan ke seluruh aksi baca/tulis hasil edit.
+   - Filter selalu tersedia: pencarian aset/detail/kategori/stasiun/nama PDF, sumber foto, PDF, stasiun/BTP, kategori, status (lengkap/belum lengkap/gagal OCR), **Tim** (`asset.tim`), **Tanggal pekerjaan** (tanggal jadwal/`targetFiles[].date`/`dateText`/`photo.meta.dateText`, multi-tanggal, label Indonesia, nilai ISO, tanpa jam dan tanpa mtime). Data kosong ditampilkan "Belum tersedia" bila sebagian; kriteria dengan data seluruhnya kosong disembunyikan.
+   - Filter lokal tidak memicu scan ulang; seleksi memakai semantik `excludedAssets` dan hanya mengubah aset di hasil filter; tab, gulir, filter, seleksi, dan foto aktif bertahan saat berpindah tampilan.
+   - Simpan posisi dan drag `InlineTimemarkBox` adalah Virtual Layer (`saveOnly: true`, `processImmediately: false`, tanpa `bake`); cap fisik hanya lewat aksi eksplisit **Tempel Tanggal**.
+2. **Ukuran Kartu Nyaman**:
+   - Mode Tampilan Komparasi (Asli/Edit/Bandingkan) dengan panel foto lebar sehingga detail foto terlihat besar dan jelas; filmstrip memuat semua foto hasil filter.
+3. **Preview Timemark Anti-Geser (Drag & Drop)**:
    - Posisi kotak preview timemark dihitung menggunakan persentase relatif `top: (pos.y / 300) * 100%` dan `left: (pos.x / 300) * 100%`.
    - Kotak timemark **TIDAK BOLEH BERGESER** saat sidebar di-collapse, saat window di-resize, atau saat filter aktif.
 3. **Sticky Freeze Filter Toolbar**:
@@ -266,6 +288,7 @@ flowchart TD
 ## 📊 FITUR EKSPOR LAPORAN DINASAN & TABLO
 
 ### 5.1 Format Ekspor
+Kemampuan ekspor berada di menu **Export Data Checklist** (dulu Ekspor Dokumen Excel) dan **Jadwal Pekerjaan** (dulu Schedule Sheet).
 1. **Schedule Sheet Excel (`export_schedule_excel.py`)**:
    - Menyajikan rekapitulasi seluruh jadwal per tim, stasiun, aset, waktu mulai-selesai, dan daftar personil.
 2. **Tablo Perawatan Excel (`export_tablo_excel.py`)**:
@@ -335,10 +358,10 @@ Berikut adalah perbandingan rinci antara menu Pipeline di proyek `OCR-FOTO-P3STE
 | **Auto-Crop Kolase** | **`Step 1.5: Auto-Crop Kolase`** (`auto_crop_collages.py`). Memotong foto grid kolase 300x300. | **`Step 1.5: Auto-Crop Kolase (White-Seam)`** (Telah diintegrasikan per v1.8.0). | Identik 100%. Ditambah fitur Single Crop instan di Galeri. |
 | **Ekstraksi Tanggal** | **`Step 2: Ekstraksi Tanggal`** (`extract_pdf_dates.py`). Mengambil tanggal target & multi-tanggal. | **`Step 2: Ekstraksi Tanggal Checklist`** (`extract_pdf_dates.py`). | Identik. Menghasilkan `date.txt` di setiap folder aset. |
 | **Penjadwalan Tim** | **`Step 3: Penjadwalan Tim`** (`scheduler.py`). Membentuk `schedule.json`. | **`Step 3: Penjadwalan Tim & Alokasi Waktu`** (`scheduler.py`). | Di Desktop App telah disempurnakan dengan `multi_date_lookup` (v1.8.1). |
-| **Koreksi Personil** | **`Step 3.5: Koreksi Personil`** (Tampil sebagai tombol step di grid pipeline utama). | **Dipisahkan ke Sub-Tab "Koreksi Dokumen"** (`CorrectionPanel.jsx`). | Di Desktop tidak masuk loop sekuensial pipeline otomatis, melainkan dijalankan manual via tombol audit/koreksi personil. |
+| **Koreksi Personil** | **`Step 3.5: Koreksi Personil`** (Tampil sebagai tombol step di grid pipeline utama). | Dulu dipisahkan ke sub-tab **Koreksi Dokumen** (`CorrectionPanel.jsx`); UI **Audit & Koreksi Personil** diarsipkan/dilepas pada Task 8. | API, mesin, cache, dan panduan pemulihan tetap ada di `Architecture.md` bagian 7; menu aktif kini **Editor Core Serat Optik**. **Personil & No. SC** tetap tersedia di **Editor Dokumen** dan alur P3-STE. |
 | **Watermark Timemark** | **`Step 4: Edit Timemark`** (`edit_timemark_ide1.py`). Mendukung Vision & HSV. | **`Step 4: Edit Watermark Timemark Foto`**. Pilihan detektor via dropdown di awal. | Identik. Di Desktop terintegrasi drag-box preview dan inpainting background. |
-| **Penggabungan PDF** | **`Step 5: Gabung PDF`** (`merge_pdf_foto.py`). | **`Step 5: Penggabungan PDF Final A4`** (`merge_pdf_foto.py`). | Identik. Di Desktop mendukung opsi *Timpa Langsung Berkas di Folder Sumber* + auto-backup. |
-| **Core Serat Optik** | **`Step 6: Core Optik`** (`correct_serat_optik_cores.py`). Koreksi jumlah core JPL & OTB. | **Dipisahkan ke Sub-Tab "Koreksi Dokumen"** (`CorrectionPanel.jsx`). | Di Desktop tidak masuk loop sekuensial pipeline otomatis, melainkan dijalankan manual via tombol Koreksi Serat Optik. |
+| **Penggabungan PDF** | **`Step 5: Gabung PDF`** (`merge_pdf_foto.py`). | **`Step 5: Penggabungan PDF Final A4`** (`merge_pdf_foto.py`). | Identik. Di Desktop mendukung opsi *Timpa Langsung* eksplisit + publikasi no-clobber/klaim (`file_guard`). |
+| **Core Serat Optik** | **`Step 6: Core Optik`** (`correct_serat_optik_cores.py`). Koreksi jumlah core JPL & OTB. | **Menu Editor Core Serat Optik** (dulu sub-tab **Koreksi Dokumen**, `CorrectionPanel.jsx`). | Di Desktop tidak masuk loop sekuensial pipeline otomatis; koreksi dijalankan manual dengan konfirmasi dan log hasil per berkas. |
 
 ### 7.2 Perbedaan Arsitektural Lainnya:
 1. **Mode Folder Sumber**:
@@ -347,9 +370,10 @@ Berikut adalah perbandingan rinci antara menu Pipeline di proyek `OCR-FOTO-P3STE
 2. **Penanganan Multi-Tanggal (ADR-013 vs v1.8.1)**:
    - Di `OCR-FOTO-P3STE`, pemecahan folder multi-tanggal dilakukan saat Step 2 (`prepare_multi_date_folders`).
    - Di `Sintelis Utility`, penambahan suffix dilakukan lebih awal di Step 1 (`export_pdf_foto.py`) dan `scheduler.py` (Step 3) membaca pola yang sama via `multi_date_lookup`.
-3. **Penyatuan Menu**:
+3. **Penyatuan Menu (14 menu, Task 9)**:
    - `OCR-FOTO-P3STE` memecah fitur ke dalam 5 halaman web terpisah.
-   - `Sintelis Utility` merangkum seluruh alur timemark menjadi 5 sub-tab di bawah 1 modul: `Pipeline`, `Schedule Sheet`, `Galeri Foto`, `Profil Pegawai`, dan `Koreksi Dokumen`.
+   - `Sintelis Utility` merangkum alur menjadi 14 tujuan navigasi dalam sidebar ciut: **Unduh Checklist P3-STE**, **Rename PDF**, **Editor Dokumen**, **Editor Core Serat Optik**, **Cek Kelengkapan Aset**, **Proses Timemark**, **Editor Posisi Tanggal per File**, **Editor Tanggal Per Foto**, **Jadwal Pekerjaan**, **Export Data Checklist**, **Data Pegawai**, **Aktivitas**, **Pengaturan**, dan **Tentang & Pembaruan**.
+   - Dulu nama sub-tab lama: `Pipeline` → Proses Timemark, `Schedule Sheet` → Jadwal Pekerjaan, `Galeri Foto` → Editor Posisi Tanggal per File, `Ganti Tanggal Foto` → Editor Tanggal Per Foto, `Profil Pegawai` → Data Pegawai, `Koreksi Dokumen` → Editor Core Serat Optik, `Ekspor Dokumen Excel` → Export Data Checklist. ID internal sub-tab/endpoint lama dipertahankan demi kompatibilitas.
 
 ---
 
@@ -500,22 +524,25 @@ Untuk checklist dokumen yang memuat banyak baris aset dalam 1 lokasi stasiun yan
 
 ---
 
-## 🗓️ 14. FITUR GANTI TANGGAL FOTO ARSIP (BATCH DATE EDITOR PER FOLDER ASET)
+## 🗓️ 14. EDITOR TANGGAL PER FOTO — ARSIP BEBAS (DULU GANTI TANGGAL FOTO / BATCH DATE EDITOR)
 
-Fitur ini dirancang bagi pengguna yang telah menyimpan hasil ekstraksi foto inspeksi dari beberapa bulan lalu dan hanya ingin memperbarui tanggal watermark tanpa perlu menjalankan pipeline lengkap dari awal:
+Fitur ini dirancang bagi pengguna yang memiliki hasil ekstraksi foto inspeksi dari beberapa bulan lalu dan hanya ingin memperbarui tanggal watermark tanpa menjalankan pipeline lengkap. Menu aktif bernama **Editor Tanggal Per Foto** (`BatchDateEditorPanel.jsx` + `BatchDateEditorPanel.css`, namespace `.bd*`; Task 12 + Review 12a/b).
 
-1. **Pemilihan Folder Bebas (Input & Output):**
-   - **Folder Sumber Foto**: Pengguna dapat memilih direktori arsip foto mana pun. Sistem secara otomatis mendeteksi struktur folder aset (`BTP / KATEGORI / IDENTIFIER`) dan file foto di dalamnya (`0.jpg`, `50.jpg`, `100.jpg`).
-   - **Folder Tujuan Simpan**: Pengguna dapat menentukan lokasi direktori penyimpanan hasil editan baru.
-2. **Sistem Centang Berbasis Folder Aset (Folder-Level Selection):**
-   - Checkbox centang diletakkan pada header bar folder aset (misal: `[☑️] BTP BD / PDSE / BTT (3 Foto)`).
-   - Seluruh foto di dalam folder tersebut otomatis terpilih dan diproses bersamaan, menghemat waktu pemilihan pengguna.
-3. **Panel Kanan (Sticky Right Sidebar):**
-   - Memuat box input tanggal kalender (*DatePicker*) yang otomatis diformat ke standar bahasa Indonesia (misal: `Jumat, Nov 06 2026`).
-   - **Tanpa Jam**: Tanggal dicetak murni pada foto menggunakan flag `--no-time` di `edit_timemark_ide1.py` tanpa membuat *schedule*.
-   - Daftar folder tercentang dapat ditinjau dan dibatalkan per folder dengan tombol `[❌]`.
-4. **Backend Endpoint:**
-   - Melayani endpoint `/api/timemark/batch-update-date` yang memproses watermarking secara sekuensial dengan inpainting Google Cloud Vision / HSV fallback.
+1. **Sumber Bebas & Jalur Relatif (Task 10/12):**
+   - Sumber foto dapat berupa direktori arsip bebas, termasuk subfolder, tanpa kewajiban struktur `Tim_*` atau `schedule.json`. Sistem memindai sumber secara rekursif dan menyalin path relatif ke folder tujuan terpisah (default `04_edited_photos`).
+   - Lokasi sumber/tujuan diatur lewat Explorer internal multi-peran (`source`/`out`) atau input manual; pilihan manual mandiri tidak boleh hilang karena scan default. `editedDir` eksplisit di-resolve dengan `os.path.normpath` tanpa fuzzy (Review 11c).
+2. **Layout Dua-Panel `.bdShell` (Task 12):**
+   - Toolbar Editor/Galeri, Asli/Edit/Bandingkan, opsi lanjutan (ukuran kartu, teks/jam/detektor, Refresh, Tempel batch), filter lokal, filmstrip + prev/next + paging, dan panel kanan berisi input tanggal, posisi 300×300 di `.photoField`, reset, cakupan **Foto ini / Satu folder**, target hasil relatif, simpan, batch, serta daftar tercentang.
+   - Modalnya dipisah ke `BatchTimemarkEditorModal.jsx` dan memakai respons lokal (`onSaved(data)`) tanpa scan ulang. Dua folder dengan nama JPG sama (`0.jpg`) tetap terpisah; toggle 03/04 per foto dipertahankan.
+3. **Virtual Layer vs Tempel Tanggal ke JPG (wajib dibedakan):**
+   - Drag, Hapus, dan **Simpan perubahan** adalah Virtual Layer (`saveOnly: true`, `processImmediately: false`, `bakeStamp: false`): hanya metadata/koordinat yang disimpan, foto asli utuh, respons lokal tanpa scan ulang. Tanggal dicetak tanpa jam (`--no-time`) dan tanpa schedule.
+   - **Tempel Tanggal ke JPG** adalah tindakan fisik terpisah (`bake-stamp`) dengan dialog konfirmasi yang menampilkan cakupan (`Foto ini`/`Satu folder`/`Folder tercentang`) dan lokasi hasil; tombol Batal tidak memanggil API.
+   - Simpan Virtual Layer satu folder ditolak (HTTP 422) bila hasil edit folder belum lengkap; UI menonaktifkan `#bdSaveChange` dan menampilkan petunjuk ekspor (`#bdMissingOutput`/`#bdExportMissing`). Jangan melaporkan sukses parsial.
+4. **Pembatalan Batch Arsip (Review 12b, belum final):**
+   - Batch arsip berjalan memakai flag `--cancel-file` yang diperiksa engine di batas OCR/foto (proses tidak dibunuh paksa), endpoint terpisah `/api/timemark/batch-date-cancel` (hanya batch aktif dengan `runId` cocok; 409 bila tidak ada), status `cancelled`/`cancelRequested`/`runId`, hasil selesai dipertahankan, lock dilepas di `finally`, dan UI `#bdCancelBatch` + pesan jujur; Terapkan dapat diulang.
+   - Tombol batal baru aktif setelah ID pekerjaan diterima. Server menolak ID kosong atau usang agar pembatalan tidak menghentikan batch lain.
+5. **Backend Endpoint:**
+   - `/api/timemark/batch-update-date`, `/api/timemark/manual-edit` (Virtual Layer `saveOnly`), `/api/timemark/bake-stamp` (fisik eksplisit), dan `/api/timemark/batch-date-cancel`; seluruhnya memakai aturan klaim/keamanan berkas (bagian 24).
 
 
 ---
@@ -579,7 +606,7 @@ Saat foto disimpan di Network Drive (misal drive `Z:\...`), operasi pemindaian u
 
 ## 🔬 18. MULTI-COLUMN & SINGLE-COLUMN ADAPTIVE OTB/JPL CORE CORRECTION
 
-Pembaruan engine koreksi nilai Jumlah Core Serat Optik & OTB (`correct_serat_optik_cores.py` & `CorrectionPanel.jsx`):
+Pembaruan engine koreksi nilai Jumlah Core Serat Optik & OTB (`correct_serat_optik_cores.py` & `CorrectionPanel.jsx` pada menu **Editor Core Serat Optik**, dulu Koreksi Dokumen):
 
 ### 18.1 Master Database Spek Core
 - Sumber master: `otb_core_database.json` (terintegrasi ke dalam paket build PyInstaller).
@@ -615,11 +642,11 @@ Fitur ini menjawab kebutuhan pengguna ketika ingin memproses sebagian kecil berk
 
 ### 19.1 Alur Kerja (Workflow)
 1. **Ekspor Jadwal Bulanan (`schedule.json`):**
-   - Di tab **Schedule Sheet**, pengguna meninjau matriks jadwal bulanan (hasil Step 3 atau *Buat Schedule Otomatis*).
+   - Di menu **Jadwal Pekerjaan** (dulu tab **Schedule Sheet**), pengguna meninjau matriks jadwal bulanan (hasil Step 3 atau *Buat Schedule Otomatis*).
    - Pengguna mengklik tombol **`💾 Ekspor schedule.json`** di bilah atas samping tombol Excel.
    - Dialog *Save As* native Windows muncul dan pengguna dapat menyimpan `schedule.json` di direktori yang diinginkan (misal `D:\Jadwal\schedule_mei_2025.json`).
-2. **Impor Jadwal di Pipeline Proses:**
-   - Di tab **Pipeline Proses**, ketika memproses folder yang hanya berisi beberapa berkas PDF (misal 5 berkas):
+2. **Impor Jadwal di Proses Timemark:**
+   - Di menu **Proses Timemark** (dulu Pipeline Proses), ketika memproses folder yang hanya berisi beberapa berkas PDF (misal 5 berkas):
    - Pengguna mencentang opsi **`📅 Gunakan Jadwal Tersimpan / Eksternal (schedule.json)`**.
    - Pengguna menekan tombol **`📄 Pilih...`** dan memilih berkas `schedule.json` yang telah diekspor sebelumnya.
    - Panel antarmuka memvalidasi berkas secara instan via endpoint `/api/timemark/schedule-info` dan menampilkan ringkasan jumlah aset dan hari kerja.
@@ -698,16 +725,18 @@ Pada fungsi sinkronisasi backend (`_handle_timemark_process_single` dan `_handle
 
 ### 22.3 Native Drag & Drop pada WebView2
 - **Rename PDF:** `App.jsx` menerima objek `File` dari drop langsung di React, di browser maupun desktop. Hanya `.pdf` (tanpa membedakan kapital) yang masuk daftar, dan nama yang sama ditambahkan sekali. Isi PDF dibaca saat pemrosesan. Klik **Pilih file** tetap membuka dialog native di desktop.
-- **Bridge lama:** `run_desktop_webview.py` tidak memasang `DOMEventHandler` untuk drop karena serialisasi `dataTransfer.files` pernah memicu V8 OOM. Listener `sintelis-native-drop` di **Ubah Tanggal PDF** dan **Ubah Personil & No. SC** tetap dibatasi ke sub-tab aktif, tetapi backend tidak lagi mengirim event tersebut. Alur input di kedua sub-tab tidak ikut berubah.
+- **Bridge lama:** `run_desktop_webview.py` tidak memasang `DOMEventHandler` untuk drop karena serialisasi `dataTransfer.files` pernah memicu V8 OOM. Listener `sintelis-native-drop` di **Editor Dokumen** (dulu Ubah Tanggal PDF) dan sub-tab **Ubah Personil & No. SC** tetap dibatasi ke sub-tab aktif, tetapi backend tidak lagi mengirim event tersebut. Alur input di kedua sub-tab tidak ikut berubah.
 
 ### 22.4 Personil Beda Tanggal di "Ubah Personil & No. SC"
 Tab `PersonnelChangerSubTab.jsx` mendukung konfigurasi personil berbeda per tanggal. User dapat memilih pill `🌐 Semua Tanggal (Default)` atau memilih tanggal spesifik `📅 DD-MM-YYYY` untuk mengeset personil khusus tanggal tersebut. Backend `/api/personnel-changer/apply` menerima payload array `items` yang berisi daftar `employees` per berkas PDF.
 
 ---
 
-## 23. PANEL FOLDER TREE & NAVIGASI ATAS (BAGIAN X + REVISI X7–X17, 2026-11-23)
+## 23. PANEL FOLDER TREE & NAVIGASI ATAS (BAGIAN X + REVISI X7–X17, 2026-11-23; SEJARAH)
 
-Komponen: `src/components/FolderTreePanel.jsx` — ekspor `TreeBody` (satu root), `FolderGroupsPanel` (grup folder + mode + footer TAHAPAN, dipakai Timemark), dan `FolderTreePanel` default (wrapper lama, kompatibilitas). Backend: `GET /api/fs/tree`, `GET /api/timemark/asset-status` di `run_desktop_webview.py` (tidak berubah sejak X7). Navigasi 5 modul berada di `BentoHeader.jsx`; `Sidebar.jsx` sudah dihapus.
+> **Catatan aktif (23 Des 2026, Review 13d):** Sejarah di bawah menjelaskan panel lama `FolderGroupsPanel` yang masih diekspor untuk kompatibilitas. Navigasi 5 modul sudah diganti **14 menu** pada sidebar kiri yang dapat diciutkan (`BentoHeader`/`App.jsx`, Task 9). **Proses Timemark**, **Galeri / Editor Posisi Tanggal per File**, **Editor Tanggal Per Foto**, dan **Editor Core Serat Optik** kini memakai Explorer internal multi-peran (`ExplorerPanel.jsx`, Task 10); `FolderGroupsPanel` tidak dirender di sana. Editor Core memilih sumber lewat modal `FolderExplorer` tanpa mengubah pipeline; `FolderGroupsPanel` hanya dipertahankan sebagai ekspor kompatibilitas.
+
+Komponen: `src/components/FolderTreePanel.jsx` — ekspor `TreeBody` (satu root), `FolderGroupsPanel` (grup folder + mode + footer TAHAPAN, kompatibilitas), dan `FolderTreePanel` default (wrapper lama, kompatibilitas). Backend: `GET /api/fs/tree`, `GET /api/timemark/asset-status` di `run_desktop_webview.py`. `Sidebar.jsx` sudah dihapus; navigasi 14 menu berada di `BentoHeader.jsx`/`App.jsx`.
 
 ### 23.1 Props komponen
 ```jsx
@@ -754,11 +783,13 @@ State di `TimemarkModule.jsx`, dipersisten di `localStorage` `sintelis.timemark.
 
 | Grup | Key | Default | Muncul | Dipakai sub-tab |
 |:--|:--|:--|:--|:--|
-| `FOLDER SUMBER PDF` | `source` | kosong (wajib) | selalu | Pipeline, Galeri, Ganti Tanggal, Koreksi |
-| `FOLDER TARGET PDF` | `target` | menunggu target | **hanya mode dual** | Pipeline, Schedule, Galeri, Koreksi, Ekspor |
-| `FOLDER FOTO` | `foto` | ikut anchor → `<anchor>\03_export_foto` + `04_photos_edited` | selalu | Pipeline (1.5), Galeri, Ganti Tanggal |
-| `FOLDER SIMPAN PDF` | `simpan` | ikut anchor → `<anchor>\05_pdf_merged` | selalu | Pipeline (5), Ekspor Dokumen |
-| `FOLDER SCHEDULE` | `schedule` | menunggu sumber | selalu | Schedule Sheet |
+| `FOLDER SUMBER PDF` | `source` | kosong (wajib) | selalu | Proses Timemark, Editor Posisi Tanggal per File, Editor Tanggal Per Foto, Editor Core Serat Optik |
+| `FOLDER TARGET PDF` | `target` | menunggu target | **hanya mode dual** | Proses Timemark, Jadwal Pekerjaan, Galeri, Core, Export Data Checklist |
+| `FOLDER FOTO` | `foto` | ikut anchor → `<anchor>\03_export_foto` + `04_photos_edited` | selalu | Proses Timemark (1.5), Galeri, Editor Tanggal Per Foto |
+| `FOLDER SIMPAN PDF` | `simpan` | ikut anchor → `<anchor>\05_pdf_merged` | selalu | Proses Timemark (5), Export Data Checklist |
+| `FOLDER SCHEDULE` | `schedule` | menunggu sumber | selalu | Jadwal Pekerjaan |
+
+> **Catatan model aktif Task 10:** key `edited` (`04_photos_edited`, Foto hasil edit) ditambahkan ke grup/Explorer. Lokasi manual `editedDir` diteruskan ke payload dan pipeline/API; konflik efektif 03=04 ditolak. Di Proses Timemark, Galeri, dan Editor Tanggal Per Foto, pemilihan lokasi memakai Explorer multi-peran, bukan panel grup lama.
 
 ```js
 const anchorKey = folderMode === 'dual' ? 'target' : 'source';
@@ -807,4 +838,48 @@ Footer ikut hilang saat panel diciut; rail menampilkan badge `4/6`.
 
 ### 23.6 Mapping status 03 → 04
 `/api/timemark/asset-status?path=<.../03_export_foto/BTP BD/AXC/ZP 12B BTT>` mencari leluhur `03_export_foto`, mengambil `rel`, lalu `glob(<induk03>/04_photos_edited/*/<rel>)` karena ada level tim (`Tim_1`) yang tidak ada di 03. Hanya membaca `meta.json` — tanpa OCR/LaMa/scan rekursif. Output: `{ok, edited, total, needCorrection, ocrFailed, files[]}`. Cache tree TTL 8 detik.
+
+---
+
+## 🛡️ 24. ATURAN KESELAMATAN DOKUMEN, MULTITASKING, VIRTUAL LAYER & JALUR 03/04/05 (TASK 1–12)
+
+### 24.1 Klaim Berkas & Publikasi Atomik (`file_guard.py`)
+1. **Identitas path kanonik:** `path_key` memakai `realpath` lalu `normcase` sehingga alias Windows (8.3, huruf besar/kecil, `..`, UNC) menunjuk berkas yang sama dan tidak lolos sebagai tujuan berbeda. Path asli untuk UI tetap dipertahankan.
+2. **Klaim sumber & tujuan:** `claim`/`claim_many` mengunci path selama operasi kritis dan dilepas di `finally`. Dua pekerjaan tidak boleh menulis/menghapus path yang sama; pekerjaan lain yang bentrok dilewati dengan alasan jelas, bukan mengunci seluruh aplikasi.
+3. **No-clobber default:** `publish_no_clobber` (`os.rename` di Windows; `os.link`+`unlink` di POSIX) dipakai Rename PDF/Editor Dokumen, simpan unik P3-STE, Step 5 `OVERWRITE=0`, dan Pemeriksaan non-timpa. Tujuan yang muncul di tengah proses tidak boleh tertimpa; penimpaan hanya sah bila opsi timpa eksplisit diizinkan (mis. `Timpa Langsung` Pemeriksaan hanya boolean JSON `true` dan hasil tervalidasi).
+4. **Kegagalan ≠ konflik:** hanya `FileExistsError` yang diklasifikasikan bentrok; izin/tulis/disk penuh menjadi gagal, temp dibersihkan, sumber utuh, dan tidak dilaporkan sukses. Cadangan yang diminta (jika ada) harus berhasil sebelum sumber diubah. Status/log membedakan berhasil, dilewati, dan gagal.
+5. **Rename chain:** preflight mengelompokkan seluruh rantai A→B→C, sumber ganda, tujuan ganda, dan entri tanpa tanggal valid sebelum menulis; UI menampilkan log konflik yang dapat difilter/disalin dan status akhir yang konsisten.
+
+### 24.2 Multitasking & Pembatalan Mandiri (Task 3/9)
+1. **Tiga pekerjaan paralel:** Rename PDF, Unduh Checklist P3-STE, dan Proses Timemark boleh berjalan bersamaan pada berkas berbeda. Tombol berhenti hanya membatalkan pekerjaan menu pemiliknya; panel **Aktivitas** memakai jalur pembatalan bersama pemilik proses dan mengabaikan respons status usang setelah batal/sesi baru.
+2. **Tab tersembunyi:** pekerjaan yang sedang berjalan tetap dipantau dan mencatat progres/log/hasil; hanya pemuatan tampilan berat yang ditunda. Menu tersembunyi tanpa pekerjaan tidak boleh menjalankan scan otomatis (termasuk startup dan panel Jadwal/Excel/folder). Saat kembali, segarkan sekali bila perlu tanpa menghapus filter/seleksi/halaman/gulir.
+3. **Indikator progres:** indikator ringkas di navigasi memakai progres yang sudah tersedia (persentase bila total diketahui, atau status); tidak menambah polling/scan baru.
+4. **Pembatalan batch arsip:** memakai flag `--cancel-file` di batas OCR/foto dan endpoint `/api/timemark/batch-date-cancel` dengan `runId` batch aktif. Hasil selesai tetap tersimpan. Setelah kunci dilepas, proses bisa diulang.
+
+### 24.3 Jalur 03/04/05 Otomatis vs Manual (Task 10)
+1. **Default otomatis:** Perawatan memakai `03_export_foto`, `04_photos_edited`, `05_pdf_merged` di bawah anchor sumber (1 folder) atau target (2 folder), termasuk struktur `Tim_*`/BTP lama. Pemeriksaan tetap satu sumber dan menghasilkan `_merged.pdf` di samping sumber bila folder simpan kosong.
+2. **Override manual:** Explorer peran `edited` (Foto hasil edit) / `editedDir` diteruskan dari pemilihan → payload → pipeline/API → pembacaan kembali Galeri; mode multi-periode memakai subfolder periode di dalam root terpilih dan tidak menulis folder lain. `_resolve_edited_dir_override` untuk lokasi eksplisit memakai `os.path.normpath` tanpa fuzzy.
+3. **Konflik 03=04:** frontend (`validateExplorerRoles`/`photoEditConflict`) dan backend (`realpath`+`normcase`) menolak folder foto hasil edit yang sama dengan sumber foto mentah atau menjadi induknya, sebelum thread, sebelum `makedirs`, dan per unit periode.
+4. **Menu lain:** `start_pipeline` menormalkan `overwrite_original` menjadi `is True and mode == 'single'` sebelum thread; Pemeriksaan mempertahankan validasi ketat. `FolderGroupsPanel` tidak dipakai di Proses Timemark/Galeri/Editor Tanggal Per Foto/Editor Core; Core memilih sumber lewat modal `FolderExplorer` (Review 13d) tanpa mengubah pipeline.
+
+### 24.4 Virtual Layer vs Bake (Task 11/12)
+| Aksi | Payload | Efek |
+| :--- | :--- | :--- |
+| Simpan posisi / drag / Hapus (Galeri & Editor Tanggal Per Foto) | `manual-edit` `saveOnly:true`, `processImmediately:false`, `bakeStamp:false` | Metadata/koordinat Virtual Layer; JPG asli dan hasil fisik tidak diubah; kartu diperbarui dari respons lokal tanpa scan ulang |
+| Tempel Tanggal ke JPG / Simpan & Merge PDF | `bake-stamp` / aksi eksplisit | Cap fisik/output baru; di Editor Tanggal Per Foto wajib lewat dialog konfirmasi lokasi + cakupan |
+| Simpan Virtual Layer folder tanpa hasil lengkap | `manual-edit` arsip `applyToFolder` | Ditolak 422 oleh backend; UI menonaktifkan `#bdSaveChange` + `#bdMissingOutput`/`#bdExportMissing` |
+
+### 24.5 Layanan Pembaruan (Task 7)
+`src/utils/updateService.js` menjadi satu sumber cek pembaruan: cache hasil/in-flight per URL efektif, dedupe fetch bersamaan, error di-cache per URL, dukungan server kustom, dan `force` untuk tombol **Periksa Ulang**/simpan URL. Respons lama lintas URL tidak boleh menimpa status URL aktif.
+
+---
+
+## 🔁 25. ALIH HASIL ANTARMENU (TASK 13a–c, REVIEW 13d)
+
+1. **Sumber hanya hasil selesai tersimpan:** Unduh Checklist P3-STE dan Rename PDF hanya meneruskan PDF yang benar-benar selesai dan tersimpan ke disk (bukan status `skipped`/`busy`/gagal). Status `skipped` dihitung dan ditampilkan terpisah, tidak dianggap tersimpan, dan tidak ditawarkan untuk handoff. Bundle menyimpan pasangan daftar hasil + lokasi saat pekerjaan dimulai serta memakai nama/path aktual backend (termasuk rename otomatis); perubahan isian tujuan setelahnya tidak boleh mengubah tujuan bundle.
+2. **Langsung Rename** menambahkan PDF hasil unduhan ke antrean. Pilihan dan tujuan Rename yang sudah ditetapkan tetap berlaku. Periksa hasil nama di **Cek Kelengkapan Aset**. Untuk **Editor Dokumen**, tinjau lokasi dan daftar, lalu pilih **Muat daftar PDF** untuk memindai berkas tersebut. Editor Core memakai pilihan folder sendiri.
+3. **Proses Timemark:** konfirmasi hanya menetapkan folder sumber. Saat proses dimulai, aplikasi juga membaca PDF lain di folder tersebut dan subfoldernya. Jika hanya ingin memproses berkas hasil unduhan tertentu, pisahkan dahulu di folder tersendiri. Pembatalan dialog mempertahankan pilihan sebelumnya. Folder sumber tidak dapat diganti lewat dialog saat proses berjalan.
+4. **Hasil Timemark:** periksa lokasi jadwal dan foto sebelum melanjutkan ke Jadwal Pekerjaan, Editor Posisi Tanggal per File, penggabungan PDF atau Export Data Checklist. Pilihan manual per menu tetap berlaku.
+5. **Editor Dokumen:** buka subtab Tanggal atau Ubah Personil & No. SC sebelum memilih **Muat daftar PDF**. Hanya subtab yang aktif saat konfirmasi yang menerima berkas. Masing-masing punya pemilih dan daftar terpisah. Isian Personil tetap tersimpan selama berpindah subtab dalam sesi yang sama.
+6. **Editor Core Serat Optik:** pilih folder dan klik **Pindai PDF**. Sebelum menerapkan koreksi, periksa lokasi dan jumlah PDF pada dialog. Pencarian hanya menyaring tampilan; hitungan koreksi mencakup semua hasil yang perlu diperbaiki, termasuk baris yang disembunyikan filter. Untuk membatalkan, tutup dialog tanpa menyetujui. Jika folder berubah, pindai kembali. Periksa log untuk berkas yang dilewati atau gagal dikoreksi.
 
